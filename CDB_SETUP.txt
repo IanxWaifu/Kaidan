@@ -1,0 +1,76 @@
+KAIDAN TCG — CARD DATABASE (.cdb) SETUP
+========================================
+
+This build adds the card database engine. It reads EdoPro-format .cdb files
+(the same ones Project Ignis / EdoPro / Percy use) and powers the deck-editor
+search. It needs one new library: SQLite.
+
+STEP 1 — INSTALL SQLITE + SDL2_IMAGE (one-time, via vcpkg)
+---------------------------------------------------------
+    C:\vcpkg\vcpkg install sqlite3:x64-windows
+    C:\vcpkg\vcpkg install "sdl2-image[libjpeg-turbo]":x64-windows
+
+(You already ran "vcpkg integrate install", so CMake finds them automatically.)
+sdl2-image loads the card-art images. IMPORTANT: the default sdl2-image build
+only supports PNG. The [libjpeg-turbo] feature above adds JPG/JPEG support — if
+you skip it, .jpg card pics will silently fail to load while .png works fine.
+If you already installed plain sdl2-image, re-run the command above to add JPG:
+    C:\vcpkg\vcpkg install "sdl2-image[libjpeg-turbo]":x64-windows
+
+STEP 2 — GET PROJECT IGNIS CARD DATABASES
+-----------------------------------------
+The card databases and scripts are public. Easiest source:
+
+  1. Install EdoPro (from https://projectignis.github.io/download.html), OR
+  2. Grab the database repo directly:
+     https://github.com/ProjectIgnis/BabelCDB   (the .cdb files)
+     https://github.com/ProjectIgnis/CardScripts (the c<id>.lua scripts)
+
+From BabelCDB, download the .cdb files you want (e.g. cards.cdb and any
+release packs). If you installed EdoPro, the .cdb files are in its folder
+under  repositories/  or  expansions/.
+
+STEP 3 — DROP THEM IN
+---------------------
+Copy the .cdb files into the Expansions/ folder:
+
+    Expansions/
+    ├── cards.cdb              ← drop them here (any number of .cdb files)
+    ├── <release-pack>.cdb
+    ├── pics/   <id>.png       ← card art (optional, for later)
+    └── scripts/ c<id>.lua     ← effect scripts (optional, for the duel sim)
+
+The engine scans Expansions/ (including subfolders) on launch and loads every
+.cdb it finds. Multiple .cdb files merge into one card pool. Drop in your own
+custom .cdb later the same way — no code changes needed.
+
+STEP 4 — BUILD
+--------------
+    cmake .. -G "Visual Studio 18 2026" -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+    cmake --build . --config Release
+
+The build automatically copies Expansions/ next to the exe (just like assets/),
+so the card database is found at runtime. Drop new .cdb files into the project's
+Expansions/ folder and rebuild — they'll be copied over and loaded on launch.
+
+HOW SEARCHING MAPS TO THE .cdb DATA
+-----------------------------------
+.cdb stores type/attribute/race as DECIMAL bitmask numbers. The engine decodes
+them to the categories your dropdowns use:
+  - Category (Monster/Spell/Trap) ← TYPE_MONSTER/SPELL/TRAP bits
+  - Type (Normal/Effect/Fusion/...) ← the TYPE_* bits
+  - Attribute (DARK/LIGHT/...) ← the ATTRIBUTE bits
+  - ATK/DEF/Level ← read directly; Link monsters' markers come from the def column
+
+USING THE DECK EDITOR NOW
+-------------------------
+  - Fill in search filters, click SEARCH → results appear in the right-column list.
+  - LEFT-CLICK a result to add it to the deck (Extra-deck types auto-route to the
+    Extra Deck; everything else to Main).
+  - In the deck lists: LEFT-CLICK a card removes one copy; RIGHT-CLICK removes the
+    whole stack.
+  - Max 3 copies of any card across the whole deck is enforced.
+  - Save / Save As writes a real .ydk with the actual card ids; the DECK dropdown
+    loads them back, resolving ids to names via the database.
+
+NOTE: drag-and-drop adding is coming in a follow-up; left-click-to-add works now.

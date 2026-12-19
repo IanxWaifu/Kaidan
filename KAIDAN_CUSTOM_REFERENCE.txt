@@ -1,0 +1,870 @@
+================================================================================
+KAIDAN CUSTOM REFERENCE
+Every Kaidan-specific constant and utility function, for card scripting.
+================================================================================
+
+SCOPE. This catalogs custom CONSTANTS (core-side EFFECT_/TYPE_/REASON_/etc bits)
+and custom Lua UTILITY FUNCTIONS (Duel.*/Link.*/Pendulum.*/Card.*/Astral.*) that
+card scripts can call. It does not catalog client UI/rendering features (fonts,
+menus, animations) -- those live in the delivery history, not here.
+
+UPDATE POLICY. This file is meant to stay current. Whenever a new Kaidan custom
+constant or utility function is added, or an existing one's signature changes,
+add/update its entry here in the same delivery. Each entry below states which
+FILE it lives in and, where relevant, a build marker or session note for when
+it was introduced -- keep that habit for new entries too.
+
+Every value in this file was pulled directly from the current source, not from
+memory -- if something here ever looks wrong, the source file listed is the
+authority, and this file should be corrected to match it.
+
+================================================================================
+PART 1 -- CORE CUSTOM CONSTANTS  (third_party/ygopro-core/)
+================================================================================
+
+ALLOCATION CONVENTION. Every custom bit is taken from the TOP of its space,
+working downward, because mainline ygopro grows its own bits UPWARD. This
+leaves the widest possible buffer before a future mainline update collides with
+anything Kaidan added. The one exception already paid for this lesson:
+TYPE_ASTRAL was originally placed at 0x8000000 (the bit immediately above
+mainline's then-highest, TYPE_LINK) and had to be re-based to 0x80000000 once
+mainline threatened to grow into it -- every card using the old value needed a
+one-time migration (tools/migrate_astral_type.py). New custom bits should never
+repeat that mistake.
+
+--------------------------------------------------------------------------------
+EFFECT_ codes  (effect_constants.h)
+--------------------------------------------------------------------------------
+Free custom gap: EdoPro's own EFFECT_ codes end at 429; EVENT_ codes start at
+1000. Kaidan customs live in 500-504 (430-499 and 505-999 remain free).
+
+  EFFECT_SUMMONABLE_CARD          = 500
+      Inverse of EFFECT_UNSUMMONABLE_CARD. A card carrying this is treated as
+      Normal-Summonable by is_summonable_card(), overriding both the
+      Extra-Deck/type gate and EFFECT_UNSUMMONABLE_CARD. Used to let Gemini
+      monsters be re-Normal-Summoned while already face-up on the field.
+
+  EFFECT_UPDATE_HAND_LIMIT        = 501
+      Relative hand-size-limit modifier. Unlike EFFECT_HAND_LIMIT (which SETS
+      the limit), every EFFECT_UPDATE_HAND_LIMIT on a player is SUMMED on top
+      of the set limit, so two cards each granting +1 correctly stack to +2.
+
+  EFFECT_EXTRA_ASTRAL             = 502
+      Marks a card that may be used as an EXTRA Astralay material even though
+      it isn't itself an Astral monster (the optional bonus material an Astral
+      shift can fold into the stack). Checked by card::is_can_be_astralay.
+
+  EFFECT_USE_AS_EXMATERIAL        = 503
+      Lets a card be used as material for an Extra Deck summon from somewhere
+      OTHER than the field (e.g. the Graveyard), and declares what happens to
+      it afterward. See PART 2 (Duel.GetExMaterialDest and friends) for the
+      full mechanism -- this constant is just the marker; the real logic is
+      the SetRange/SetValue/SetTarget/SetCondition/SetCountLimit convention
+      documented there.
+        Usage on a card:
+          e1:SetCode(EFFECT_USE_AS_EXMATERIAL)
+          e1:SetRange(LOCATION_GRAVE)        -- usable FROM here
+          e1:SetValue(LOCATION_REMOVED)      -- goes TO here when used
+          e1:SetTarget(f)                    -- f(e,mc,sc,sumtype,tp): condition
+          e1:SetCountLimit(1)                -- optional, once per turn
+
+  EFFECT_EXTRA_LINK_MATERIAL      = 504
+      Lets a NON-MONSTER (a Spell/Trap) be used as Link material. EdoPro has
+      EFFECT_EXTRA_FUSION_MATERIAL / EFFECT_EXTRA_RITUAL_MATERIAL but no Link
+      equivalent; card::is_can_be_link_material's monster gate is otherwise
+      absolute. The effect's VALUE is called with the summoning card, so a
+      declaration can be specific about which Link monster it serves:
+          e1:SetCode(EFFECT_EXTRA_LINK_MATERIAL)
+          e1:SetRange(LOCATION_ONFIELD)
+          e1:SetValue(function(e,lc) return lc:IsSetCard(SET_KYOSHIN) end)
+      NOTE: this is the CARD-side declaration route. Link.AddProcedure's own
+      exloc/exfilter params (PART 4) are a separate, PROCEDURE-side route for
+      the same underlying core capability -- see PART 4 for which to use when.
+      A card allowed through either route counts as LEVEL 1 in card::get_level
+      unless it has a printed level, a Link rating, or an assumed/changed level.
+      is_can_be_link_material also takes an "allow_nonmonster" bool arg (4th
+      arg to the Lua binding IsCanBeLinkMaterial) and HONOURS COUNT LIMITS on
+      the EFFECT_EXTRA_LINK_MATERIAL declaration via check_count_limit -- the
+      core does NOT consume the limit itself; a summoning procedure must call
+      UseCountLimit on it directly if it wants that enforced.
+
+--------------------------------------------------------------------------------
+CORE BEHAVIOUR PATCH -- SpSummonRule case 23  (operations.cpp)
+--------------------------------------------------------------------------------
+Not a constant, but a Kaidan change to core behaviour that card scripts depend
+on, so it belongs here.
+
+  Stock EdoPro honours EFFECT_FLAG_SPSUM_PARAM (a summon procedure's position
+  mask + target player, carried on SetTargetRange) ONLY on the SINGULAR summon
+  path -- SpSummonRule case 4, reached via EFFECT_SPSUMMON_PROC.
+
+  The GROUP path is a different branch entirely: EFFECT_SPSUMMON_PROC_G ->
+  SpSummonRuleGroup -> SpSummonRule at Step{20} -> case 23. That case hardcoded
+      uint8_t positions = POS_FACEUP;
+  and never looked at the procedure effect, so ANY group-rule summon (Pendulum
+  Summon being the one that matters) could only ever be face-up attack/defense.
+  EFFECT_FORCE_SPSUMMON_POSITION is no substitute -- it only NARROWS the mask
+  (positions &= value), so it can subtract a position but never add one.
+
+  Kaidan adds the same SPSUM_PARAM branch (and passes targetplayer to
+  move_to_field) to case 23, deliberately identical in shape and ORDER to case
+  4 -- applied before the FORCE_SPSUMMON_POSITION narrowing, so a card that
+  force-narrows still wins over a procedure that widened.
+
+  Consequence: Pendulum.AddProcedure's `positions`/`toopponent` (PART 5) only
+  work against a core containing this patch. A stale core silently ignores them
+  -- the symptom is a position prompt offering only face-up attack + face-up
+  defense (mask 0x05).
+
+--------------------------------------------------------------------------------
+CORE BEHAVIOUR PATCH -- EVENT_SPSUMMON_SUCCESS while face-down  (operations.cpp)
+--------------------------------------------------------------------------------
+Not a constant, but a Kaidan change to core behaviour that card scripts depend
+on.
+
+  Duel.SpecialSummon's single-event raise was position-gated:
+      if(!(pcard->current.position & POS_FACEDOWN))
+          raise_single_event(pcard, ..., EVENT_SPSUMMON_SUCCESS, ...);
+  so a monster Special Summoned FACE-DOWN never received the event at all --
+  and therefore an EFFECT_TYPE_SINGLE+EFFECT_TYPE_TRIGGER_O effect listening on
+  EVENT_SPSUMMON_SUCCESS could not fire, no matter what its condition said.
+  Its condition was never even called.
+
+  That default is correct in spirit (a face-down monster's effects are dead),
+  but it was enforced in the wrong PLACE -- on the event rather than per-effect.
+  EFFECT_FLAG_SET_AVAILABLE exists precisely to say "this effect works while
+  face-down", and the core ALREADY enforces the face-down rule per-effect, in
+  BOTH effect::is_condition_check and effect::is_activateable:
+      if(!phandler->is_position(POS_FACEUP) && !is_flag(EFFECT_FLAG_SET_AVAILABLE))
+          return FALSE;
+
+  Kaidan raises the event unconditionally and lets those two existing gates
+  decide. An effect without SET_AVAILABLE is still rejected exactly as before
+  (default behaviour unchanged); an effect WITH it can finally see the event.
+
+  Consistency note: the GROUP summon path (SpSummonRule case 28) and the
+  field-event raise (SpSummon case 4) both already raised this unconditionally.
+  Only this ONE single-event raise was gated -- which is why the same card
+  triggered correctly when Pendulum Summoned face-down but not when Special
+  Summoned face-down by any other means.
+
+  Symptom if the core is stale: a monster with a SET_AVAILABLE trigger on
+  EVENT_SPSUMMON_SUCCESS works when flipped face-down (EVENT_CHANGE_POS) and
+  when summoned face-up, but silently does nothing when summoned face-down.
+
+--------------------------------------------------------------------------------
+Set-Flag Completion  (Duel.MarkSetFlag / Duel.IsSetFlagComplete, utility.lua)
+--------------------------------------------------------------------------------
+General primitive: "mark N named things, know the instant the full set is
+complete." One shared bitmask flag-effect per (tp,code) -- the label IS the
+bitmask, not a running count -- so completion is a pure membership question
+(did every bit ever get set within the reset window), with no "un-mark" concept.
+Unlike BloodOmen's Activation Count, this needs NO effect-object caching: it
+only ever stores a plain integer, so the existing code-keyed
+Duel.GetFlagEffectLabel/SetFlagEffectLabel API is sufficient alone.
+
+  Duel.MarkSetFlag(tp,code,bit,reset)
+      Marks `bit` in the shared mask, creating the flag first if needed (guarded
+      via Duel.GetFlagEffect, same live-truth check every RegisterFlagEffect path
+      in this file uses -- registering twice for one code creates a SECOND
+      effect, not a replacement). Returns the mask AFTER marking.
+
+  Duel.IsSetFlagComplete(tp,code,fullmask)
+      Is every bit in fullmask currently marked? Never errors on an absent flag
+      -- reads as an empty (0) mask, correctly incomplete.
+
+--------------------------------------------------------------------------------
+EFFECT_TYPE_QPROC  (effect_constants.h)  -- pre-existing this session, worth a
+usage note here since c998935.lua is the first card converted TO it after the
+original design work
+--------------------------------------------------------------------------------
+Fires the instant a matching EVENT is raised via Duel.RaiseEvent (verified
+directly, operations.cpp: RaiseEvent adjusts the field then immediately calls
+field::raise_qproc for the SAME event) -- not a standing quick effect the
+player holds and activates whenever some condition happens to be true.
+
+  e1:SetType(EFFECT_TYPE_FIELD+EFFECT_TYPE_QPROC)
+  e1:SetCode(EVENT_CUSTOM+id)          -- own passcode as the offset: guaranteed
+                                          collision-free, no coordination needed
+  e1:SetCondition(...)                 -- STANDARD 8-arg trigger shape (e,tp,eg,
+                                          ep,ev,re,r,rp) -- Processors::QProc
+                                          calls it exactly like a normal trigger
+  e1:SetTarget(...)                    -- (e,tp,eg,ep,ev,re,r,rp,chk,c,must,g,
+                                          min,max) -- SAME extra-args shape
+                                          EVERY OTHER rule-summon proc uses
+                                          (Fusion/Synchro/Xyz/Link/Pendulum),
+                                          verified against a REAL working
+                                          example (Aimer.DTarget/DOperation,
+                                          AimersAux.lua) since this shape is
+                                          genuinely different from a normal
+                                          chain-activated effect's Target
+  e1:SetOperation(...)                 -- same extra-args shape as Target
+
+  A QPROC drives the SAME Processors::SpSummonRule pipeline as every other
+  rule-based summon proc: do NOT call Duel.SpecialSummon or c:CompleteProcedure()
+  from Operation -- the core places the card and marks STATUS_PROC_COMPLETE
+  automatically once Operation returns (verified: SpSummonRule case 15).
+  Materials are SELECTED in Target (storing the choice via e:SetLabelObject for
+  Operation to retrieve, same pattern Aimer.DTarget/DOperation use) and
+  COMMITTED in Operation (c:SetMaterial + Duel.Overlay/SendtoGrave as
+  appropriate) -- this split matters, it is not interchangeable.
+
+  Inherently ONE summon per event and always cancellable (no chain link is
+  built at all, so nothing can respond to or negate it) -- if multiple cards'
+  QPROCs match the same event, the player picks which one via a real prompt
+  (Processors::QProc case 0), not an automatic pick.
+
+--------------------------------------------------------------------------------
+Fusion.SingMixN  (expansions/script/proc_fusion.lua)
+--------------------------------------------------------------------------------
+ONE shared basefilter across an OPEN material count (e.g. "2 or more Zombies"),
+with a `rescon` deciding validity -- the SAME "restriction condition" pattern
+EdoPro's own Auxiliary.SelectUnselectGroup already uses across ~10 other cards
+in this pool (c8958511.lua, c997750.lua, c998935.lua, ...). SingMixN is a THIN
+WRAPPER around that existing utility, not new selection/search logic -- an
+earlier draft hand-rolled its own bitmask tracking and backtracking search;
+once Auxiliary.SelectUnselectGroup was found to already do this, generally,
+proven, the hand-rolled version was deleted rather than kept alongside it.
+
+--------------------------------------------------------------------------------
+Fusion.MultiMixN  (expansions/script/proc_fusion.lua)
+--------------------------------------------------------------------------------
+SEVERAL independent SingMixN-shaped ROUTES combined into ONE interactive
+selection, instead of registering a separate EFFECT_FUSION_MATERIAL per route
+(which forces the core to ask "which route?" via SelectOption BEFORE any card
+is even picked). The player picks from a pool eligible under ANY route; as
+soon as the current selection is complete for AT LEAST ONE route, they may
+stop -- and, if confirmdesc is given, are asked to confirm before it commits.
+
+  Fusion.AddProcMultiMixN(c,routes,desc,confirmdesc)
+      routes = { {basefilter=,rescon=,minc=,maxc=}, {...}, ... }  -- same
+      basefilter/rescon shapes as SingMixN itself; a single-route call
+      behaves IDENTICALLY to SingMixN (MultiMixN is a strict generalisation).
+      confirmdesc: the calling card's OWN aux.Stringid(id,N) for a "commit
+      these N materials?" prompt shown when the player stops selecting. nil =
+      commit immediately on stop (the original, pre-confirm-step behaviour).
+      "No" at the confirm prompt cancels the WHOLE summon (Duel.SetFusion
+      Material is simply never called -- verified as a safe, side-effect-free
+      no-op in the core, libduel.cpp).
+
+      CANCELABLE, and why the confirm prompt does NOT appear before any route is
+      satisfied: Auxiliary.SelectUnselectGroup's cancelable arg was found MISSING
+      from both SingMixN and MultiMixN's own calls -- the core rejects a "stop"
+      response unless cancelable OR finishable was true at that moment
+      (playerop.cpp), and with cancelable never passed, a player who hadn't yet
+      satisfied ANY route had literally no way to back out at all. Both now pass
+      cancelable=true. Auxiliary.SelectUnselectGroup only ever treats cancelable
+      as meaningful at #sg==0, so backing out mid-selection means unselecting
+      back down to nothing first, then stopping from there -- the resulting sg is
+      empty, which MultiMixNOperation checks (alongside a defensive rescon(sg)
+      re-check) BEFORE ever reaching the confirm prompt, so an incomplete
+      cancel never shows a "commit these materials?" question that has nothing
+      to confirm.
+
+  VERIFIED, NOT ASSUMED: "does the selection window stay open toward a bigger
+  route once a smaller one is already satisfied" was tested with real
+  simulated selection sequences (not just reasoned about) before shipping --
+  including the specific case that matters: a card satisfying MULTIPLE
+  routes' shapes at once, with the routes needing genuinely different search
+  depths to complete. Confirmed: YES, already correct, with no extra
+  machinery needed beyond what Auxiliary.SelectUnselectGroup already
+  provides via its finishcon hook (passed the SAME combined function as
+  rescon). What does NOT and CANNOT work, in any implementation: switching to
+  a route that shares NO materials at all with what's already been picked,
+  without first unselecting those cards -- this is not a fixable limitation,
+  it is a true fact about the materials (a card exclusive to one route
+  genuinely cannot also serve a route it doesn't qualify for).
+
+  Fusion.AddProcMix(c,sub,insf,...)   -- PRE-EXISTING, not added this session
+      The condensed line for Fusion.ConditionMix/OperationMix (a DIFFERENT family
+      from SingMixN -- named/mixed materials, e.g. "this specific card OR any
+      generic Fusion monster", not an open range with a uniqueness constraint).
+      Was already used by 13 other cards in this pool (including real vendor
+      Fusion monsters) before this session touched anything. Returns {e1} -- a
+      table containing the created effect -- so a description can be set right
+      after: Fusion.AddProcMix(c,true,true,f1,f2)[1]:SetDescription(...).
+      Calling it TWICE on one card, with different filter lists, is how a card
+      expresses "two different valid material combinations" -- exactly the shape
+      Kaidan's Revelatia fusions (c998864/c998868/c998869/c998870) used, converted
+      this session from hand-coded Effect.CreateEffect/Clone blocks. The wrapping
+      AddProcMix applies to every filter (an EFFECT_CANNOT_BE_FUSION_MATERIAL-style
+      exclusion and a "treat as additional Fusion material" OR-condition, both real
+      passcodes referenced consistently across every Mix/MixRep helper in
+      proc_fusion.lua) is something the hand-coded versions were missing -- this
+      was a functional improvement, not just fewer lines.
+
+  Fusion.AddProcSingMixN(c,basefilter,rescon,minc,maxc,desc)
+      Condenses the usual Effect.CreateEffect/SetType/SetProperty/SetCode/
+      SetCondition/SetOperation/RegisterEffect block into ONE call, mirroring the
+      existing Fusion.AddProcMixRepUnfix convention already in this file. `desc`
+      is optional (only matters if a card ever registers a SECOND
+      EFFECT_FUSION_MATERIAL effect). Returns the created effect -- unlike
+      Pendulum.AddProcedure, which returns nothing and cannot be patched by a
+      caller afterward (a real limitation found earlier this session).
+          Fusion.AddProcSingMixN(c,s.basefilter1,Fusion.DistinctRescon(s.keyfunc1),
+              2,7,aux.Stringid(id,3))
+
+  Fusion.SingMixNCondition(basefilter,rescon,minc,maxc)
+  Fusion.SingMixNOperation(basefilter,rescon,minc,maxc)
+      The two pieces AddProcSingMixN wires together -- call these directly only if
+      you need the Condition/Operation separately (e.g. reusing one but not the
+      other).
+      basefilter(c,fc,sumtype,tp) -> bool       is `c` eligible at all
+      rescon(sg,e,tp,mg,c) -> bool [, stop]     is sg (WITH c already added) still
+                                                 a valid combination as a whole?
+      minc, maxc                                the open count range
+
+  rescon is where "uniqueness" (or any other combined restriction) lives, in ONE
+  function -- not a fixed set of independent dimensions:
+      function s.rescon(sg,e,tp,mg,c)
+          return sg:GetClassCount(Card.GetAttribute)==#sg      -- distinct Attribute
+      end
+  Group:GetClassCount(f) (core-native, libgroup.cpp) returns how many DISTINCT
+  values f(card) produces across the group; comparing that to #sg is exactly
+  "every card differs". Combine several properties in ONE rescon for a combined
+  restriction:
+      return sg:GetClassCount(Card.GetAttribute)==#sg
+         and sg:GetClassCount(Card.GetRace)==#sg
+  The optional second return value `stop` tells the search "this candidate is
+  invalid AND not worth extending further" -- most rescon functions never need it.
+
+  Fusion.DistinctRescon(keyfunc) is a one-line convenience for the common single-
+  property case (what this replaces started as); write rescon by hand for
+  anything combined.
+
+  Both wrapper signatures were verified against the CORE's actual call sites, not
+  inferred: card::fusion_check/fusion_filter_valid (card.cpp) calls a registered
+  EFFECT_FUSION_MATERIAL condition with check_condition(peffect->condition, 5) as
+  (effect, fusion_m, cg, chkf, reason_effect); Processors::SelectFusion (processor.
+  cpp) pushes (forced_materials, chkf, reason_effect) then hands off to
+  Processors::ExecuteOperation, which PREPENDS the standard 8-arg operation
+  convention (e,tp,eg,ep,ev,re,r,rp).
+
+--------------------------------------------------------------------------------
+EFFECT_TYPE_ bits  (effect_constants.h)
+--------------------------------------------------------------------------------
+  EFFECT_TYPE_QPROC      = 0x40000000
+      For a card that wants to react to a specific EVENT with a QUICK-style
+      window regardless of chain-negation state. Registered as
+      EFFECT_TYPE_FIELD+EFFECT_TYPE_QPROC with SetCode(<event>). Never
+      serialised (the flag space for EFFECT_TYPE is fully allocated by
+      mainline), so it lives at the very top bit instead.
+
+  EFFECT_TYPE_ASTRALMAT  = 0x80000000
+      Marks an effect as tracking Astralay material (kept separate from Xyz's
+      own xmaterial_effect, so Astral stacking and Xyz overlay bookkeeping
+      never collide on the same storage).
+
+--------------------------------------------------------------------------------
+EFFECT_FLAG2_ bits  (effect_constants.h)
+--------------------------------------------------------------------------------
+  EFFECT_FLAG2_ASTRAL     = 0x20000000
+      Marks an effect as part of the Astral/Astralay system generally.
+
+  EFFECT_FLAG2_MANIFEST   = 0x10000000
+      Forces an idle ACTIVATE option's menu row to read "Activate" instead of
+      the default label for the card's kind ("Use Effect" on a monster). Lets
+      a monster/Continuous-Spell hybrid show "Activate" for its spell-activation
+      half while its monster effects still read "Use Effect". Rides the SPARE
+      TOP BIT of the per-effect client-mode byte the idle message already
+      sends (EFFECT_CLIENT_MODE_* only uses 0..2) -- no protocol change.
+          e1:SetProperty(EFFECT_FLAG_CARD_TARGET,EFFECT_FLAG2_MANIFEST)
+      (SetProperty's SECOND argument, not +.)
+
+--------------------------------------------------------------------------------
+RESET_ bits  (effect_constants.h)
+--------------------------------------------------------------------------------
+  RESET_ASTRAL = RESET_OVERLAY
+      An ALIAS, not a new bit -- the 16 event-reset bits are fully allocated,
+      so this reuses RESET_OVERLAY's value ("became a material"), which is
+      exactly what an Astral stack-swap semantically is. Fires when a monster
+      enters the Astralay pile on a stack swap, wiping effects applied to a
+      rotating Astral (a blank slate for the card that just went dormant).
+
+--------------------------------------------------------------------------------
+EVENT_ codes  (effect_constants.h)
+--------------------------------------------------------------------------------
+Free custom gap: below EVENT_STARTUP (1000).
+
+  EVENT_ASTRALIZE       = 950   -- an Astral shift happened (stacked onto/into
+                                    an Astralay). Raised with REASON_ASTRAL.
+  EVENT_ASTRALIZE_END   = 951   -- the Astral shift's resolution finished.
+  EVENT_ASTRALAY_SWAP   = 952   -- fires on each stack rotation: the active
+                                    Astral drops to the bottom of its pile and
+                                    the one beneath rises to the active layer.
+                                    A SILENT swap (no summon processing);
+                                    provided for future hooks.
+
+--------------------------------------------------------------------------------
+TYPE_ bits  (ocgapi_constants.h  +  a DUPLICATE in include/card.hpp)
+--------------------------------------------------------------------------------
+  TYPE_ASTRAL = 0x80000000
+      Distinct monster typing (like Tuner/Spirit). Re-based from its original
+      0x8000000 -- see the allocation-convention note at the top of this Part.
+
+      *** DUPLICATE WARNING ***
+      The CLIENT keeps its OWN copy of this enum in include/card.hpp (it does
+      not include the core header). Any future change to TYPE_ASTRAL's value
+      must be made in BOTH places or the client silently stops recognising
+      Astral cards the core reports correctly. This has already caused one
+      real bug this session (see session history) and is the reason the
+      client.hpp copy is still commented as a known duplication hazard.
+
+--------------------------------------------------------------------------------
+REASON_ / CATEGORY_ bits  (ocgapi_constants.h)
+--------------------------------------------------------------------------------
+  REASON_ASTRAL      = 0x80000000
+      An Astral shift (Astralize) reason. NOTE: an EARLIER version of this
+      constant lived at 0x8000000 and collided with something else -- it was
+      moved to the top bit specifically to stop colliding. If you ever see
+      0x8000000 referenced for REASON_ASTRAL in old notes, it is stale.
+
+  REASON_DISPLACE    = 0x40000000
+      Reason code for the (currently unimplemented) Displace mechanic. The
+      constant exists; no card or system uses it yet.
+
+  CATEGORY_DISPLACE  = 0x1000000000
+      Category bit for the same not-yet-implemented Displace mechanic.
+
+================================================================================
+PART 2 -- EXTRA MATERIAL SYSTEM  (expansions/script/utility.lua)
+================================================================================
+Lets a card be used as Extra Deck summon material from somewhere other than
+the field (e.g. the Graveyard), and declares exactly where it goes when used.
+Built around EFFECT_USE_AS_EXMATERIAL (Part 1). All functions are Duel.*, not
+Aimer.* -- this was a deliberate choice so the mechanism reads as a shared
+Kaidan primitive rather than archetype-specific plumbing.
+
+  Duel.GetMaterialReason(sumtype)
+      Returns the correct REASON_MATERIAL|REASON_<summon type> bitmask for a
+      given SUMMON_TYPE_*. This is WHY the whole system exists as Duel.* code
+      rather than a raw IsAbleToRemove() call on each card: a material is
+      neither a cost nor an effect, and a bare IsAbleToRemove() defaults to
+      REASON_EFFECT, which asks a DIFFERENT question (card::is_removeable
+      tests the reason against EFFECT_CANNOT_REMOVE) -- a card reading
+      "cannot be banished by card effects" can still be banished AS MATERIAL.
+
+  Duel.CanReachMaterialDest(mc, dest, sumtype, tp)
+      Can `mc` actually reach `dest` (LOCATION_REMOVED / _DECK / _EXTRA /
+      _GRAVE / _HAND) as material, using the correct reason from the function
+      above? The validation this whole system turns on.
+
+  Duel.GetExMaterialDest(mc, sc, sumtype, tp)
+      If `mc` may serve as `sumtype` material for `sc` from a declared extra
+      location RIGHT NOW, returns (dest, effect); otherwise nil. Checks EVERY
+      EFFECT_USE_AS_EXMATERIAL declaration on the card, not just the first --
+      a card may legitimately offer itself from two different places.
+
+  Duel.IsExMaterial(mc, sc, sumtype, tp)
+      Group-filter wrapper around the above: true/false only.
+
+  Duel.GetExMaterialLocations(tp, sc, sumtype)
+      The extra LOCATIONS worth searching for `sc`, built by checking what's
+      actually been declared -- replaces hardcoding a location mask.
+
+  Duel.GetExMaterialLimitKey(mc, sc, sumtype, tp)
+      Returns a string key when a card's EFFECT_USE_AS_EXMATERIAL declaration
+      draws on a SHARED (hard once-per-turn) count limit, or nil if the limit
+      is per-copy. See CheckExMaterialGroup below for why this exists.
+
+  Duel.CheckExMaterialGroup(g, sc, sumtype, tp)
+      Would this GROUP of candidate materials draw on the same shared count
+      limit twice? CheckCountLimit alone cannot catch this: during selection,
+      NOTHING has been consumed yet, so two copies of a hard-once-per-turn
+      card both individually answer "yes, available" -- using both would
+      break the limit. This checks the whole group at once. Field monsters
+      and cards made usable by a DIFFERENT effect are never restricted by
+      this (no shared key = never flagged).
+
+  CONSUMED BY: Link.AddProcedure (proc_link.lua) honours EFFECT_USE_AS_EXMATERIAL
+  automatically -- a Link monster needs to declare NOTHING. The declaring CARD is
+  offered as material, routed to its declared destination, and has its CountLimit
+  spent on use. This is the card-side route; Link.AddProcedure's own exloc/exdest/
+  exf (PART 4) is the separate procedure-side route, and a card taking route 2
+  obeys its OWN declaration rather than exdest.
+
+  Duel.SendExMaterials(g, sc, sumtype, tp)
+      Routes each material in `g` to wherever IT declared it goes (defaulting
+      to the Graveyard for anything with no declaration), batched per
+      destination so each group leaves in ONE simultaneous operation. Consumes
+      a shared count limit exactly ONCE per key, not once per copy.
+
+================================================================================
+PART 3 -- BLOODOMEN ACTIVATION COUNT  (expansions/script/utility.lua)
+================================================================================
+"How many have I activated this turn" tracker for the BloodOmen archetype.
+Two things are tracked per player per turn, on ONE Duel.RegisterFlagEffect:
+label = a running INTEGER total; LabelObject = an ARRAY of the CARDS that
+contributed, one entry per increment (a card activating twice = two entries --
+a ygopro Group cannot do this, it is backed by a std::set and would silently
+collapse duplicates, which is why this uses a plain Lua array instead).
+
+  BLOODOMEN_ACTCOUNT_CODE = 999900
+      BloodOmen's own flag-effect id. An ordinary Lua number, not a core
+      constant -- flag-effect codes are a script-chosen id space, so a future
+      archetype wanting its own independent counter just picks a different
+      number; the two can never collide.
+
+  Duel.RegisterActivationCountEffect(e1, tp, code, filter)
+      Placed on a card's e1 AFTER e1:SetOperation(...). Wraps the existing
+      operation so an activation counts ONLY once it actually resolves --
+      e1's operation only ever runs post-resolution (a negated activation or
+      negated effect never reaches it), so "the operation ran" already IS
+      "resolved and not negated"; no separate check was needed. `filter` here
+      is OPERATION-shaped (the same 9 args e1's operation gets) -- NOT the
+      same shape as the filters below.
+
+  Duel.GetActivationCount(tp, filter, code)
+      Current count for `tp` this turn. No filter = the running total (O(1)).
+      With a filter (CARD-shaped: function(c)...), counts only the recorded
+      contributions that match.
+
+  Duel.IsCanRemoveActivationCount(tp, count, reason, filter, code)
+      Pure check, mutates nothing: could RemoveActivationCount remove the
+      full `count` right now? Meant to be called from a Condition, mirroring
+      RemoveActivationCount's own argument list so a card can share one set
+      of arguments between its Condition and its Operation.
+
+  Duel.AddActivationCount(tp, count, reason, code, mc)
+      Low-level increment for anything outside the normal e1-resolved case.
+      `mc` (the contributing card) is optional but strongly recommended -- a
+      contribution with no card recorded can only ever be found later by an
+      UNFILTERED removal.
+
+  Duel.RemoveActivationCount(tp, count, reason, filter, code)
+      Removes up to `count`, oldest contribution first, optionally restricted
+      to a card-shaped `filter`. Returns how much was ACTUALLY removed. Floors
+      at 0. `reason` is a REASON_* bitmask (REASON_COST/REASON_EFFECT/...) --
+      accepted throughout this system but not currently branched on anywhere;
+      it exists so a future card can react to WHY a count changed.
+
+================================================================================
+PART 4 -- LINK PROCEDURE EXTENSIONS  (expansions/script/proc_link.lua)
+================================================================================
+Link.AddProcedure gained three new TRAILING parameters. Every pre-existing
+call across the whole card pool omits them, which leaves them nil -- and nil
+means "run the ORIGINAL code path, byte-for-byte unchanged." This is a
+structural guarantee (verified against the actual core semantics of
+Duel.GetFlagEffect / effect LabelObject returning nil when never set), not
+just a default value that happens to match.
+
+  Link.AddProcedure(c, f, min, max, specialchk, desc, spcon, exloc, exdest, exf)
+      exloc  : EXTRA locations this Link may take materials from, beyond
+               LOCATION_MZONE (e.g. LOCATION_SZONE for your own backrow).
+               nil = monsters on the field only (every card that predates
+               this parameter).
+      exdest : where those EXTRA-location materials GO when used (e.g.
+               LOCATION_REMOVED to banish them). nil = wherever materials
+               normally go (the Graveyard). VALIDATED before a card is ever
+               offered -- Duel.CanReachMaterialDest (Part 2) checks it can
+               actually get there, with the correct REASON_MATERIAL, before
+               the card becomes selectable.
+      exf    : card-shaped filter (function(c)...) that REPLACES `f` for
+               extra-location materials -- `f` describes the MONSTER
+               materials, which a Spell/Trap could never satisfy. nil falls
+               back to `f`, which normally rejects a non-monster (the safe
+               default). Since the filter receives the real card, it can
+               check c:IsFaceup()/IsFacedown()/IsLocation(...) itself -- e.g.
+               different face-up/face-down rules for different locations
+               inside a combined exloc mask (LOCATION_GRAVE+LOCATION_REMOVED)
+               are fully expressible in one exf function.
+
+  Link.PoolFilter(c, exloc)
+      Pool-membership filter used when BUILDING the candidate group. MZONE
+      materials must be face-up (real Link Materials rule); a card in an
+      extra location has no such requirement -- demanding face-up there
+      would silently drop every SET Spell/Trap and every face-down card,
+      i.e. exloc would quietly offer nothing. A card that cares about
+      face-up/face-down enforces it itself via exf.
+
+  Link.IsExMaterial(c, exloc)
+      "Is `c` an extra-location material" -- i.e. not a monster, and sitting
+      in exloc. The ONE shared definition both Link.Condition and
+      Link.Operation use, so the two can never disagree about which bucket a
+      card belongs to (they did, once, before this was factored out -- a
+      Pendulum monster in the P-Zone is in LOCATION_SZONE and would have been
+      judged as a normal monster material by one path and banished under
+      exdest by the other without ever being checked against it).
+      NOTE: name collision -- this is UNRELATED to Duel.IsExMaterial (Part 2).
+      Same word, different subsystem, different signature. Do not confuse.
+
+  (Link.ConditionFilter / Link.Condition / Link.Target / Link.Operation all
+  gained exloc/exdest/exf trailing parameters threaded through to the above.
+  Not called directly by card scripts -- only Link.AddProcedure is.)
+
+================================================================================
+PART 5 -- PENDULUM PROCEDURE EXTENSIONS  (expansions/script/proc_pendulum.lua)
+================================================================================
+Pendulum.AddProcedure gained FOUR new trailing parameters, in two independent
+pairs. Same backward-compatibility guarantee as Part 4: omitted = nil = the
+original code path, unchanged. Storage note: SetVALUE on this effect is
+occupied by SUMMON_TYPE_PENDULUM and read DIRECTLY BY THE CORE as a plain
+integer (operations.cpp, SpSummonRuleGroup step 0) -- it cannot be repurposed.
+exloc/exfilter are carried on SetLabelObject instead, which nothing else on
+this specific effect touches.
+
+  Pendulum.AddProcedure(c, reg, desc, positions, toopponent, exloc, exfilter,
+                        posfilter)
+
+      *** POSITIONAL-CALL PITFALL (a real bug this caused) ***
+      `reg` (2nd slot, PRE-EXISTING -- not part of this session's additions) is
+      NOT a generic flag: reg==false skips creating the card's own "Place as
+      Scale" activation (e2, SetDescription(1160)) ENTIRELY. Writing
+      `Pendulum.AddProcedure(c, false, nil, positions)` to "skip past" reg on
+      the way to positions silently disables scale placement -- the card
+      becomes unusable, with a symptom (can't place as scale at all) that
+      looks unrelated to positions. If you don't need to change `reg`, either
+      pass nil there (`Pendulum.AddProcedure(c, nil, nil, positions)`) or use
+      the TABLE-call form so you never have to count slots:
+          Pendulum.AddProcedure({handler=c, positions=POS_FACEDOWN_DEFENSE})
+      The table form is the safer default for any call touching positions/
+      toopponent/exloc/exfilter, precisely because there are now enough
+      trailing optional parameters that positional calls are easy to miscount.
+
+      positions, toopponent -- CUSTOM SUMMON POSITION
+        positions   : a POS_* bitmask (e.g. POS_FACEDOWN_DEFENSE) this card's
+                      OWN Pendulum Summon places it in, overriding the game's
+                      normal "face-up, attack or defense" default. Reaches
+                      the core's EFFECT_FLAG_SPSUM_PARAM mechanism.
+                      REQUIRES A CORE CHANGE that is part of Kaidan (see
+                      PART 1 note "SpSummonRule case 23"): stock EdoPro reads
+                      SPSUM_PARAM only on the SINGULAR summon path (case 4,
+                      EFFECT_SPSUMMON_PROC). Pendulum Summon uses the GROUP
+                      path (EFFECT_SPSUMMON_PROC_G -> SpSummonRule Step{20} ->
+                      case 23), which hardcoded positions = POS_FACEUP and had
+                      no way to express face-down at all. Kaidan adds the same
+                      branch to case 23. If a Pendulum ever reports only
+                      face-up attack/defense despite declaring positions, the
+                      core is stale -- rebuild it.
+        toopponent  : true summons it to the OPPONENT's field instead of
+                      your own (o_range=1 under SPSUM_PARAM's reinterpreted
+                      meaning).
+        nil either  : e1 gets neither SetProperty(SPSUM_PARAM) nor
+                      SetTargetRange called at all -- identical to the
+                      pre-existing code.
+
+      posfilter -- PER-CARD POSITION RESTRICTION
+        posfilter : f(tc) -> bool. Cards it ACCEPTS get the full `positions`
+                    mask; cards it REJECTS are narrowed to POS_FACEUP (the
+                    normal face-up attack/defense rule). This is how a scale
+                    says "anyone may be Pendulum Summoned by me, but only MY
+                    archetype may be summoned face-down":
+                        Pendulum.AddProcedure({
+                            handler   = c,
+                            positions = POS_FACEUP+POS_FACEDOWN_DEFENSE,
+                            posfilter = function(tc) return tc:IsSetCard(SET_VOLTAIC) end,
+                        })
+                    nil = `positions` applies to every card this scale summons.
+        WHY IT EXISTS: `positions` is a STATIC mask on the procedure effect
+        (the core reads proc->s_range, a plain integer -- it cannot be a
+        function), so on its own it necessarily applies to EVERY card the
+        scale summons.
+        HOW: EFFECT_FORCE_SPSUMMON_POSITION is the only per-card position hook
+        the core has -- its target is handed the actual card being summoned.
+        It can only NARROW (positions &= value), never widen, which is exactly
+        the right shape: `positions` widens for everyone, posfilter narrows
+        back for non-matches. The target is also handed the summoning PROCEDURE
+        effect, so this is gated on proc==e1 -- without that, being a
+        player-scoped field effect, it would narrow EVERY special summon that
+        player makes, not just this scale's Pendulum Summons.
+
+      exloc, exfilter -- ALTERNATE SUMMON SOURCE (REPLACES, not adds to,
+      the normal hand + face-up-extra-deck pool)
+        exloc     : search ONLY this location (or a combined bitmask, e.g.
+                    LOCATION_GRAVE+LOCATION_REMOVED) for Pendulum Summon
+                    candidates.
+        exfilter  : card-shaped additional restriction layered on exloc
+                    (archetype, face-up/face-down via c:IsFaceup(), etc.).
+        nil either  : the original hand + face-up-extra-deck search runs,
+                      byte-for-byte unchanged (this branch of the original
+                      code is preserved inside an else, not rewritten).
+        WHY REPLACEMENT, NOT ADDITION: the original's per-source room
+        accounting (ft1=hand room, ft2=extra room) is threaded through ~8
+        points, including a binary IsLocation(HAND)-else-EXTRA split that
+        would silently misattribute a THIRD concurrent bucket's cards into
+        the wrong room count. A single-bucket REPLACEMENT needs none of that.
+
+  PendulumScaleFilter(c, e, tp, lscale, rscale, lvchk)   [local, not exposed]
+      The scale-range + summonability gate shared by BOTH the normal
+      Pendulum.Filter (hand/face-up-extra) and the exfilter-driven
+      replacement path, WITHOUT the location clause -- so the two paths can
+      never disagree on what "eligible level/summonability" means, only on
+      WHERE they are allowed to look.
+
+  PendulumExFilter(exfilter)   [local, not exposed]
+      Wraps PendulumScaleFilter with an exfilter check first. Location is NOT
+      re-checked here -- the location mask handed to
+      Duel.GetFieldGroup/GetMatchingGroup already scopes that; exfilter is
+      purely the additional card-shaped restriction, the same division of
+      labour Link.AddProcedure's exf uses (Part 4).
+
+================================================================================
+PART 6 -- ASTRAL / ASTRALAY SYSTEM
+================================================================================
+The custom "Astral" monster typing and its Astralay material-pile mechanic
+(a monster type that stacks copies of itself, with the active one on top and
+the rest dormant beneath, rotating on a trigger). Core constants are in Part 1
+(TYPE_ASTRAL, REASON_ASTRAL, EFFECT_TYPE_ASTRALMAT, EFFECT_FLAG2_ASTRAL,
+EFFECT_EXTRA_ASTRAL, RESET_ASTRAL, EVENT_ASTRALIZE/_END/_ASTRALAY_SWAP).
+
+--------------------------------------------------------------------------------
+Card/Astral helpers  (expansions/script/proc_astral.lua)
+--------------------------------------------------------------------------------
+  Card.IsAstralMonster(c)
+      c:IsMonster() and c:IsAstral() -- the native core call (get_type() &
+      TYPE_ASTRAL), not a re-implementation of the type check.
+
+  Card.IsStackedAstral(c)
+      Is this Astral currently the ACTIVE TOP of a stack (it has an Astralay
+      pile under it -- GetAstralayCount() > 0)? Replaces the
+      GetAstralayCount()>0 test cards were re-deriving individually.
+
+  Card.IsUnstackedAstral(c)
+      An Astral monster with an EMPTY pile (a lone Astral on the field).
+
+  Astral.Filter(c) / Astral.StackedFilter(c) / Astral.FaceupFilter(c)
+      Group-filter wrappers around the three functions above, for use with
+      Duel.GetMatchingGroup / Duel.IsExistingMatchingCard.
+
+--------------------------------------------------------------------------------
+The wider Astralay mechanic  (proc_astral.lua -- pre-existing this session,
+summarised here for completeness rather than re-verified line by line)
+--------------------------------------------------------------------------------
+  Astral.AddProcedure(c)                    -- registers the base Astral
+                                                stacking behaviour on a card
+  Astral.EndOperation(e,tp,eg,ep,ev,re,r,rp)
+  Astral.SlideCondition(e) / Astral.SlideOperation(...)
+                                             -- the stack-rotation mechanic
+                                                (EVENT_ASTRALAY_SWAP)
+  Astral.ExtraFilter(c,top,tp) / Astral.AddExtraMaterials(top,tp,loc)
+                                             -- folds EFFECT_EXTRA_ASTRAL
+                                                bonus materials into a shift
+  Astral.CrossedFilter(tc,c,lo,hi)
+  Astral.Swap(c)                            -- performs a stack rotation
+  Astral.SendStackToDeck(c,tp)
+
+================================================================================
+--------------------------------------------------------------------------------
+Column helpers  (expansions/script/column_utility.lua)  -- pre-existing this
+session; documented here for the first time, alongside a real EMZ bug found
+and fixed this session
+--------------------------------------------------------------------------------
+Column-restricted placement/selection helpers built on the core primitive
+Card:GetColumnZone(loc,left,right).
+
+  Duel.GetColumnMZone(anchor,left,right,toplayer,include_emz)
+  Duel.GetColumnSZone(anchor,left,right,toplayer)
+      Ready-to-use zone masks for Duel.SpecialSummon/MoveToField.
+
+  Duel.IsAbleToColumn / Duel.IsAbleToColumnST(anchor,left,right,player)
+      "Is there room" gates for a target/cost chk==0 check.
+
+  Duel.IsAbleToColumnSummon(target,anchor,e,left,right,...)
+      Full IsCanBeSpecialSummoned check restricted to the column.
+
+  Duel.GetColumnGroup(anchor,left,right)
+      The on-field cards in the anchor's column(s), anchor excluded.
+
+  Duel.IsInColumn(c,anchor,left,right)
+      Is `c` in the anchor's column(s)?
+
+  *** EMZ FIX (this session) ***
+  The core's Card:GetColumnZone visually MIRRORS the opponent's EMZ across the
+  board -- your left EMZ (seq 5) pairs with the opponent's seq 6 (their RIGHT
+  EMZ), because their field is drawn rotated 180 degrees. That's correct for the
+  MAIN 5 zones (Kaidan relies on this (4-s) mirroring elsewhere and it's left
+  untouched), but WRONG for Kaidan's own column convention, where "the left
+  EMZ's column" is a single name both players share -- confirmed directly: "IF
+  IM IN SAME COLUMN AS LEFT EMZ ... negate the zones in that column" describes
+  an absolute, shared column identity, not one that flips with board rotation.
+
+  Duel.GetColumnMZone now corrects ONLY the opponent-side EMZ bits (same seq
+  number as your own EMZ, not the core's crossed 5<->6) before returning.
+
+  THIS WAS NOT JUST COSMETIC. Card:GetColumnGroup() (core-native) calls the
+  SAME raw, uncorrected get_column_zone directly -- bypassing the Lua-level
+  fix entirely -- so any card whose actual MECHANIC (not just an FX animation)
+  called `anchor:GetColumnGroup(...)` would target the wrong EMZ monster, not
+  just show the wrong animation. Duel.GetColumnGroup (new) rebuilds the same
+  result using the corrected zone masks instead of the raw core call.
+  Duel.IsInColumn was updated to use it -- anything already calling
+  Duel.IsInColumn (c_kikimora_rescript.lua, c_lamashtu_rescript.lua) picks up
+  the fix automatically, with no change needed at their own call sites.
+
+  If a card's own script calls the RAW `anchor:GetColumnGroup(...)` directly
+  (not through Duel.IsInColumn), it must be changed to
+  `Duel.GetColumnGroup(anchor,...)` to pick up the fix -- the raw core method
+  itself was not and cannot be patched from Lua.
+
+================================================================================
+PART 7
+PART 7 -- ZONE FX SYSTEM  (expansions/script/constant.lua)
+================================================================================
+Zone effects are drawn live by the client (no sprite sheets): a lightning strike
+down a column, a lingering grey wash with crackling arcs, and a sealed look
+(dark wash + crimson X) for a zone that has been switched off.
+
+AUTOMATIC -- NO SCRIPT CODE NEEDED
+The client reads these from the core's own state, so any card -- official,
+ported, or a friend's -- gets them without a line of zone-FX code:
+
+  * Two or more face-up cards negated in the same step (a column or area
+    effect): each of their zones gets the wash, and every column that took two
+    or more of them gets a strike on each affected player's half.
+    A lone negation (Effect Veiler and the like) keeps just the card's own
+    negated stamp, unless its column is already washed -- then it joins the
+    wash (a column effect catching a card that arrived later).
+  * A zone the core switches off (EFFECT_DISABLE_FIELD and friends,
+    MSG_FIELD_DISABLED): its column is struck once, and the zone is drawn
+    sealed for as long as it stays off.
+
+The wash and the sealed look last exactly as long as the core keeps the card
+negated / the zone disabled: the source leaving the field, its effect being
+negated, or its reset running out all end them with no clean-up code.
+
+OPTIONAL -- SCRIPTED FLAVOUR
+For a look the state can't express (e.g. washing EMPTY zones of a column):
+
+    Duel.Hint(HINT_ZONE, player, ZoneFX(kind, zones))
+
+  ZONEFX_CLEAR      = 0   -- stop any scripted FX on these zones
+  ZONEFX_COLUMN_ZAP = 1   -- one-shot lightning down the column (~1s)
+  ZONEFX_NEGATED    = 2   -- lingering wash + arcs; stays until explicitly
+                              cleared (the script owns its lifetime)
+
+  ZoneFX(kind, zones)
+      Packs a kind + per-player zone mask into the hint's 64-bit desc field
+      (mask in the low 16 bits, kind at bit 32, ZONEFX_TAG at bit 40).
+      `zones` uses the standard per-player zone mask shape: bits 0-6 =
+      monster zones (incl. EMZ), bits 8-12 = spell/trap zones.
+      The tag is what separates a ZoneFX request from the stock HINT_ZONE
+      official scripts send to show a chosen zone; an untagged HINT_ZONE is
+      ignored by the zone-FX system.
+
+  A scripted strike and an automatic one on the same column never double up,
+  and a zone lit by both sources is drawn once.
+
+================================================================================
+PART 8 -- ENGINE-LEVEL KAIDAN CUSTOM BEHAVIOUR  (client C++, not scriptable)
+================================================================================
+Not callable from card scripts, but worth knowing about if you're debugging
+something and it looks like Kaidan-specific behaviour rather than a bug.
+
+  card_db::ExpansionsDir() / card_db::ScriptDirName()   (src/card_db.cpp)
+      Auto-detect the EdoPro-style ("expansions"/"script") vs legacy Kaidan
+      ("Expansions"/"scripts") folder layout, resolved once and cached.
+      Whichever is actually on disk wins; a fresh install gets the EdoPro
+      names. This is why the project can be mid-migration between the two
+      layouts without anything breaking.
+
+  kHoverCardBack sentinel   (src/screens/screen_duel.cpp)
+      A fake "card id" (0xFFFFFFFF) used internally to tell the duel
+      previewer "show the card BACK, this card is not public information" --
+      distinct from id 0 (nothing hovered) and from a real passcode. Never
+      looked up in card_db (would scan the whole DB for nothing, and could in
+      theory collide with a real passcode).
+
+================================================================================
+END OF FILE -- append new entries above this line, keep the PART numbering,
+and update the value in a PART's own file-location header if a function moves.
+================================================================================

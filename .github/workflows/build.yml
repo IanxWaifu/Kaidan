@@ -1,0 +1,98 @@
+# Builds Kaidan TCG on GitHub's Windows machines on every push, so a change
+# that breaks the build is caught straight away, and every successful build
+# leaves a downloadable copy of the game files (exe + DLLs) under the run's
+# "Artifacts".
+#
+# Only the CODE lives in this repository. Card art, audio and card data are
+# not uploaded, so this builds and checks the program; the installer itself is
+# still made on the PC that has the content (installer\build_installer.ps1).
+#
+# Libraries come from vcpkg, pinned to the same vcpkg version used locally so
+# GitHub builds against the same SDL / FFmpeg / SQLite versions. The first run
+# compiles them (FFmpeg is slow, ~30-40 min); after that they are restored from
+# the cache and a build takes a few minutes.
+
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:        # "Run workflow" button on the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:                # a newer push cancels an older, still-running build
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VCPKG_COMMIT: a0b1c8d3a477c1cb4813d8e127a56961707ca42b
+  VCPKG_PACKAGES: >-
+    sdl2
+    sdl2-image[libjpeg-turbo]
+    sdl2-mixer[mpg123,wavpack]
+    sqlite3[json1]
+    ffmpeg[core,avcodec,avformat,swresample,swscale]
+    vulkan-headers
+    volk
+    zlib
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}\vcpkg
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-cache,readwrite
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Restore built libraries
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ env.VCPKG_COMMIT }}-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: vcpkg-${{ env.VCPKG_COMMIT }}-
+
+      - name: Set up vcpkg (pinned)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT checkout $env:VCPKG_COMMIT
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+
+      - name: Install libraries
+        shell: pwsh
+        run: |
+          $pkgs = $env:VCPKG_PACKAGES -split '\s+' | Where-Object { $_ }
+          & "$env:VCPKG_ROOT\vcpkg.exe" install --triplet x64-windows @pkgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -A x64
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows
+          -DKAIDAN_REQUIRE_VULKAN=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Check the game was built
+        shell: pwsh
+        run: |
+          if (-not (Test-Path bin\kaidan-client.exe)) { throw "bin\kaidan-client.exe was not produced" }
+          Get-ChildItem bin | Format-Table Name, Length
+
+      - name: Upload the game files
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaidan-bin-${{ github.sha }}
+          path: bin/
+          retention-days: 14

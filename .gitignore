@@ -1,0 +1,27 @@
+# Source-only repository: track the code and docs, not content or build output.
+/*
+!/.gitignore
+!/LICENSE
+!/src/
+!/include/
+!/CMakeLists.txt
+!/build.bat
+!/*.md
+!/AUDIO_SETUP.txt
+!/CDB_SETUP.txt
+!/KAIDAN_CUSTOM_REFERENCE.txt
+!/installer/
+# Vendored libraries (with Kaidan's own edits); third_party/UPSTREAM.md
+# records the upstream commit each one is based on.
+!/third_party/
+.git-upstream/
+# Build workflow for GitHub
+!/.github/
+# Only the two files the build itself needs from assets/ (icon + version info).
+!/assets/
+/assets/*
+!/assets/kaidan.rc
+!/assets/kaidan.ico
+# WindBot's own build output (the built bot is copied to bin/windbot).
+third_party/windbot/bin/
+third_party/windbot/obj/

@@ -1,0 +1,31 @@
+KAIDAN TCG — NEW DEPENDENCY: SDL2_mixer (for music)
+====================================================
+
+This build adds background music, which needs the SDL2_mixer library.
+Install it once via vcpkg (same way you installed SDL2):
+
+    C:\vcpkg\vcpkg install "sdl2-mixer[mpg123]":x64-windows --recurse
+
+That's it. Because you already ran "vcpkg integrate install" earlier, CMake
+will find it automatically — no extra flags needed.
+
+Then re-run configure + build from your build folder:
+
+    cmake .. -G "Visual Studio 18 2026" -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+    cmake --build . --config Release
+
+IMPORTANT: the default sdl2-mixer build does NOT include MP3 support. The
+[mpg123] feature in the command above adds it. Without it, your .mp3 tracks
+will be found but will silently fail to play. If you already installed plain
+sdl2-mixer, re-run that command (the --recurse flag rebuilds it with MP3).
+
+WHERE TO PUT YOUR MUSIC
+-----------------------
+Drop your .mp3 files into these folders (up to 5 each):
+
+    assets/audio/music/menu/        ← Main Menu + Multiplayer + LAN
+    assets/audio/music/deckedit/    ← Deck Editor
+    assets/audio/music/duel/        ← future Dueling Simulator
+
+The CMake post-build step copies assets/ next to the exe automatically, so
+your music travels with the build. Filenames can be anything.
