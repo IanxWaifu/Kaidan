@@ -534,6 +534,9 @@ void StartDownload() {
 Status State() { std::lock_guard<std::mutex> lk(g_mtx); return g_st; }
 
 bool AutoCheck()          { return prefs::GetBool("update_autocheck", true); }
+static bool g_auto_restart_ok = true;
+bool AutoRestartAllowed() { return g_auto_restart_ok; }
+void ForbidAutoRestart()  { g_auto_restart_ok = false; }
 void SetAutoCheck(bool on){ prefs::SetBool("update_autocheck", on); }
 
 bool ApplyPendingAtStartup() {

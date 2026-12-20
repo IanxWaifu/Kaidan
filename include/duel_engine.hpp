@@ -1037,6 +1037,13 @@ bool AwaitingCardSelect();
 // Caption for the current selection prompt, from MSG_HINT/SELECTMSG (e.g.
 // "Select the card(s) to discard"). Empty if the core gave no hint.
 std::string SelectHintText();
+// True when the current selection prompt is picking summon materials or
+// tributes (the core's Fusion / Synchro / Xyz / Link material and tribute
+// hints), as opposed to targets, costs or discards.
+bool SelectIsSummonMaterial();
+// The current prompt's hint as the core sent it (a string id such as 533), or
+// 0 when it carried none. Set even when strings.conf has no caption for it.
+uint64_t SelectHintDesc();
 
 // The cards that may be selected right now (empty if not AwaitingCardSelect()).
 const std::vector<CardChoice>& CardChoices();
@@ -1067,6 +1074,17 @@ void FinishCardSelection();
 bool CardSelectAnyPicked();
 // How many the player has clicked so far.
 int CardSelectedCount();
+// Cards picked so far in the current prompt, in either protocol: the ones
+// clicked here, or (incremental SELECT_UNSELECT) the ones the core reports as
+// already chosen. 0 when no selection is waiting.
+int CardPickedCount();
+// The material hold: after a summon-material pick is answered the core waits
+// about half a second, so the chosen cards are still seen lit before they
+// leave the field. While it lasts: how many were chosen, and whether a board
+// card is one of them.
+bool MaterialHoldActive();
+int  MaterialHoldPicked();
+bool MaterialHoldAt(uint8_t location, uint32_t sequence, uint8_t controller);
 
 // True if a particular passcode is among the current selectable cards.
 bool IsSelectableCard(uint32_t code);

@@ -26,6 +26,10 @@ struct DeckData {
     std::vector<uint32_t> main;
     std::vector<uint32_t> extra;
     std::vector<uint32_t> side;
+    // Foil key per copy, parallel to the lists above ("" = no foil). May be
+    // shorter than its list (or empty): the missing tail has no foils. Saved
+    // as "#foil" comment lines, which other .ydk readers skip.
+    std::vector<std::string> main_foil, extra_foil, side_foil;
 };
 
 namespace deck_store {

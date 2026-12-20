@@ -8,6 +8,7 @@
 
 #include "screens/all_screens.hpp"
 #include "prefs.hpp"
+#include "audio/sfx.hpp"
 #include "app.hpp"
 #include "ui/theme.hpp"
 #include "ui/fonts.hpp"
@@ -921,6 +922,16 @@ void ScreenLAN::PublishAdvert() {
     else                lan::SetAdvert(a);
 }
 
+namespace {
+// Own foils as a DECK line carries them: one key per Main card, then per Extra.
+std::vector<std::string> FlatFoils(const DeckData& d) {
+    std::vector<std::string> f(d.main.size() + d.extra.size());
+    for (size_t i = 0; i < d.main_foil.size() && i < d.main.size(); ++i) f[i] = d.main_foil[i];
+    for (size_t i = 0; i < d.extra_foil.size() && i < d.extra.size(); ++i) f[d.main.size() + i] = d.extra_foil[i];
+    return f;
+}
+} // namespace
+
 // Build the DECK line for the deck we have selected. False when there is no
 // deck, or it will not load.
 bool ScreenLAN::BuildMyDeckLine(std::string& out) {
@@ -932,7 +943,84 @@ bool ScreenLAN::BuildMyDeckLine(std::string& out) {
     for (uint32_t id : d.main)  { out += ' '; out += std::to_string(id); }
     out += ' '; out += std::to_string(d.extra.size());
     for (uint32_t id : d.extra) { out += ' '; out += std::to_string(id); }
+    // Optional tail, ignored by older clients (both DECK parsers stop after the
+    // Extra Deck): " FOILS <n> <index>:<key> ...", index into Main then Extra.
+    std::string foils;
+    int nf = 0;
+    auto add = [&](const std::vector<std::string>& f, size_t base) {
+        for (size_t i = 0; i < f.size(); ++i)
+            if (!f[i].empty() && f[i].find_first_of(" \t:") == std::string::npos) {
+                foils += ' '; foils += std::to_string(base + i); foils += ':'; foils += f[i];
+                ++nf;
+            }
+    };
+    add(d.main_foil, 0);
+    add(d.extra_foil, d.main.size());
+    if (nf) { out += " FOILS "; out += std::to_string(nf); out += foils; }
     return true;
+}
+
+namespace {
+// The FOILS tail of a DECK line (see BuildMyDeckLine): one key per card of Main
+// then Extra, "" where there is none. Empty when the line has no tail.
+std::vector<std::string> ParseDeckFoils(const std::string& line, size_t cards) {
+    std::vector<std::string> out;
+    const size_t at = line.find(" FOILS ");
+    if (at == std::string::npos || cards == 0 || cards > 1000) return out;
+    const char* p = line.c_str() + at + 7;
+    char* end = nullptr;
+    long n = std::strtol(p, &end, 10);
+    if (end == p || n <= 0) return out;
+    p = end;
+    out.resize(cards);
+    for (long i = 0; i < n && i < 1000; ++i) {
+        while (*p == ' ') ++p;
+        long idx = std::strtol(p, &end, 10);
+        if (end == p || *end != ':') break;
+        p = end + 1;
+        const char* k = p;
+        while (*p && *p != ' ') ++p;
+        if (idx >= 0 && (size_t)idx < cards && p - k > 0 && p - k < 32)
+            out[(size_t)idx].assign(k, (size_t)(p - k));
+    }
+    return out;
+}
+
+// A deck's ids and foil keys laid out the way duel::RegisterDeckFoils takes them.
+void RegisterFoils(const std::vector<uint32_t>& m, const std::vector<uint32_t>& e,
+                   const std::vector<uint32_t>& s, const std::vector<std::string>& mf,
+                   const std::vector<std::string>& ef, const std::vector<std::string>& sf) {
+    std::vector<uint32_t> ids; std::vector<std::string> keys;
+    auto put = [&](const std::vector<uint32_t>& v, const std::vector<std::string>& f) {
+        for (size_t i = 0; i < v.size(); ++i) {
+            ids.push_back(v[i]);
+            keys.push_back(i < f.size() ? f[i] : std::string());
+        }
+    };
+    put(m, mf); put(e, ef); put(s, sf);
+    duel::RegisterDeckFoils(ids, keys);
+}
+
+// Split a received Main-then-Extra foil list back into its two halves.
+void RegisterReceived(const std::vector<uint32_t>& m, const std::vector<uint32_t>& e,
+                      const std::vector<std::string>& f) {
+    if (f.empty()) return;
+    std::vector<std::string> mf(f.begin(), f.begin() + (std::ptrdiff_t)std::min(f.size(), m.size()));
+    std::vector<std::string> ef;
+    if (f.size() > m.size()) ef.assign(f.begin() + (std::ptrdiff_t)m.size(), f.end());
+    RegisterFoils(m, e, {}, mf, ef, {});
+}
+} // namespace
+
+void ScreenLAN::RegisterDuelFoils(const DeckData* mine) {
+    duel::ClearDeckFoils();
+    if (mine) RegisterFoils(mine->main, mine->extra, mine->side,
+                            mine->main_foil, mine->extra_foil, mine->side_foil);
+    for (int r = 0; r < 4; ++r) {
+        if (!slot_deck_valid_[r] || (mine && r == my_slot_)) continue;
+        RegisterReceived(slot_main_[r], slot_extra_[r], slot_foil_[r]);
+    }
+    if (peer_deck_valid_) RegisterReceived(peer_main_, peer_extra_, peer_foil_);
 }
 
 void ScreenLAN::SendMyDeck() {
@@ -954,6 +1042,7 @@ void ScreenLAN::SendMyDeck() {
             slot_main_[my_slot_]       = d.main;
             slot_extra_[my_slot_]      = d.extra;
             slot_deck_valid_[my_slot_] = true;
+            slot_foil_[my_slot_] = FlatFoils(d);
         }
     }
 }
@@ -1258,6 +1347,7 @@ void ScreenLAN::LaunchDuel(App& app, int first) {
                 slot_main_[my_slot_]  = hd.main;
                 slot_extra_[my_slot_] = hd.extra;
                 slot_deck_valid_[my_slot_] = true;
+                slot_foil_[my_slot_] = FlatFoils(hd);
             }
         }
         // All four decks present?
@@ -1349,6 +1439,7 @@ void ScreenLAN::LaunchDuel(App& app, int first) {
                     lan::SendTo(g, sm);
                 }
             }
+            RegisterDuelFoils(nullptr);
             if (engine::StartDuel(eo)) {
                 duel_start_failed_ = false;
                 keep_connection_on_exit_ = true;
@@ -1467,6 +1558,7 @@ void ScreenLAN::LaunchDuel(App& app, int first) {
                 net::bot::BeginDuel(host_first ? 1 : 0, eo.start_lp,
                                     (int)eo.main_deck.size(), (int)eo.extra_deck.size(),
                                     (int)eo.opp_main.size(),  (int)eo.opp_extra.size());
+            RegisterDuelFoils(&mydeck);
             if (engine::StartDuel(eo)) {
                 start_recv_ = true;
                 duel_start_failed_ = false;
@@ -1883,6 +1975,7 @@ void ScreenLAN::Render(App& app) {
                 if (rs >= 0 && rs < 4) {
                     std::vector<uint32_t> pm, pe;
                     if (ParseDeckBody(m.c_str() + 5, pm, pe)) {
+                        slot_foil_[rs]  = ParseDeckFoils(m, pm.size() + pe.size());
                         slot_main_[rs]  = std::move(pm);
                         slot_extra_[rs] = std::move(pe);
                         slot_deck_valid_[rs] = true;
@@ -2093,6 +2186,7 @@ void ScreenLAN::Render(App& app) {
                             const int core0  = (mt == 0) ? myside : (1 - myside);
                             mplobby::MatchStartDuel(host_.best_of ? 3 : 1, core0);
                         }
+                        RegisterDuelFoils(&mine);
                         std::vector<uint32_t> t0m, t0e, t1m, t1e;
                         if (mt == 0) { t0m = mine.main; t0e = mine.extra; }
                         else         { t1m = mine.main; t1e = mine.extra; }
@@ -2204,6 +2298,7 @@ void ScreenLAN::Render(App& app) {
                             const int core0  = (my_core == 0) ? myside : (1 - myside);
                             mplobby::MatchStartDuel(host_.best_of ? 3 : 1, core0);
                         }
+                        RegisterDuelFoils(&mine);
                         std::vector<uint32_t> c0m = i_go_first ? mine.main   : peer_main_;
                         std::vector<uint32_t> c0e = i_go_first ? mine.extra  : peer_extra_;
                         std::vector<uint32_t> c1m = i_go_first ? peer_main_  : mine.main;
@@ -2268,6 +2363,7 @@ void ScreenLAN::Render(App& app) {
                     pe.push_back((uint32_t)v); p = end;
                 }
                 if (ok && !pm.empty()) {
+                    peer_foil_ = ParseDeckFoils(m, pm.size() + pe.size());
                     peer_main_ = std::move(pm);
                     peer_extra_ = std::move(pe);
                     peer_deck_valid_ = true;
@@ -2760,6 +2856,27 @@ void ScreenLAN::Render(App& app) {
     // still the old design and keeps its own width until its turn comes.
     const bool in_room = (st == lan::State::Connected || st == lan::State::Hosting);
 
+    // ── Someone came into the room ───────────────────────────────────────────
+    // The player-enter cue, whenever the room holds more OTHER people than it
+    // did a frame ago: a guest joining (seated or watching), or a bot sitting
+    // down. Counted rather than compared seat by seat, so a player changing
+    // chairs, or a spectator taking a seat, is not an arrival. Not on the frame
+    // the room opens: that is this client arriving, and the room it lands in
+    // filling up a moment later is heard once, as this client entering.
+    {
+        static int  s_others  = 0;
+        static bool s_was_in  = false;
+        int others = 0;
+        if (in_room) {
+            for (int i = 0; i < 4; ++i)
+                if (roster_[i].occupied && i != my_slot_) ++others;
+            others += spec_count_ - (my_slot_ == kSpectator ? 1 : 0);
+        }
+        if (in_room && s_was_in && others > s_others) sfx::Play(sfx::Id::PlayerEnter);
+        s_others = others;
+        s_was_in = in_room;
+    }
+
     const float margin = S(22.0f);
     // The WAITING ROOM is a form and has a natural width — two seat columns and
     // a rules grid, the same 1000 the Duel Settings dialog uses. The BROWSER is a
@@ -3155,8 +3272,8 @@ void ScreenLAN::Render(App& app) {
                 // have no record to show — this client was never told one — and
                 // stay exactly where they were.
                 const float rsz    = S(11.5f);
-                const float name_y = mine ? a.y + (seat_h - nsz - S(3.0f) - rsz) * 0.5f
-                                          : a.y + (seat_h - nsz) * 0.5f;
+                (void)rsz;
+                const float name_y = a.y + (seat_h - nsz) * 0.5f;
                 float avail_name = cp.x - tx - S(12.0f)
                                  - (mine   ? ui::skin::DpPillWidth("You")  + S(6.0f) : 0.0f)
                                  - (e.host ? ui::skin::DpPillWidth("Host") + S(6.0f) : 0.0f);
@@ -3166,12 +3283,6 @@ void ScreenLAN::Render(App& app) {
                 const float used = ui::skin::FitTextOneLine(dl, fb, nsz,
                                        ImVec2(tx, name_y),
                                        GoldHi(1.0f), nm, avail_name);
-                if (mine) {
-                    char rec[40]; profile::FormatRecord(rec, sizeof(rec));
-                    ui::skin::FitTextOneLine(dl, fb, rsz,
-                                             ImVec2(tx, name_y + nsz + S(3.0f)),
-                                             Muted(1.0f), rec, cp.x - tx - S(12.0f));
-                }
                 tx += used + S(10.0f);
                 // Centred on the NAME, which is the line the pills qualify.
                 const float py = name_y + (nsz - ui::skin::DpPillHeight()) * 0.5f;
@@ -3479,10 +3590,10 @@ void ScreenLAN::Render(App& app) {
                 ImGui::PushStyleColor(ImGuiCol_Header,         theme::Col(theme::HEX_DP_GOLD, 0.16f));
                 ImGui::PushStyleColor(ImGuiCol_HeaderHovered,  theme::Col(theme::HEX_DP_GOLD, 0.12f));
                 ImGui::PushStyleColor(ImGuiCol_HeaderActive,   theme::Col(theme::HEX_DP_GOLD, 0.22f));
-                ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,          theme::Col(theme::HEX_BLACK, 0.28f));
-                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,        theme::Col(theme::HEX_DP_GOLD, 0.42f));
-                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, theme::Col(theme::HEX_DP_GOLD, 0.72f));
-                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive,  theme::Col(theme::HEX_DP_GOLD_HI, 0.95f));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,          ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,        ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive,  ImVec4(0, 0, 0, 0));
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,   0.0f);
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                                     ImVec2(S(14.0f), (bh - ImGui::GetFontSize()) * 0.5f));
@@ -3707,11 +3818,55 @@ void ScreenLAN::Render(App& app) {
                     }
                     if (!seat_free) ImGui::EndDisabled();
                 }
+                // The bot's deck list, dressed like the CHANGE DECK menu above:
+                // the same menu plate, gold rim, row height and hover. It opens
+                // upward from the button, since the button sits on the footer.
+                const ImVec2 bot_btn_mn = ImGui::GetItemRectMin();
+                const float  bot_menu_w = S(260.0f), bot_row_h = S(32.0f);
+                ImGui::SetNextWindowPos(ImVec2(bot_btn_mn.x + bw2 - bot_menu_w, bot_btn_mn.y - S(6.0f)),
+                                        ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+                ImGui::SetNextWindowSizeConstraints(ImVec2(bot_menu_w, 0.0f),
+                                                    ImVec2(bot_menu_w, std::min(S(392.0f), std::max(S(160.0f), bot_btn_mn.y - S(40.0f)))));
+                ImGui::PushStyleColor(ImGuiCol_PopupBg,        theme::Col(theme::HEX_DP_MENU, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_Border,         theme::Col(theme::HEX_DP_GOLD, 0.55f));
+                ImGui::PushStyleColor(ImGuiCol_Header,         theme::Col(theme::HEX_DP_GOLD, 0.16f));
+                ImGui::PushStyleColor(ImGuiCol_HeaderHovered,  theme::Col(theme::HEX_DP_GOLD, 0.12f));
+                ImGui::PushStyleColor(ImGuiCol_HeaderActive,   theme::Col(theme::HEX_DP_GOLD, 0.22f));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,          ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,        ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive,  ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,    ImVec2(0, S(4.0f)));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(1.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize,  S(1.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize,    S(12.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding,    S(3.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(0, 0));
                 if (ImGui::BeginPopup("##bot_deck")) {
-                    ImGui::TextDisabled("Deck for the bot");
-                    ImGui::Separator();
-                    for (const std::string& dn : deck_list_) {
-                        if (ImGui::Selectable(dn.c_str())) {
+                    ImDrawList* pd = ImGui::GetWindowDrawList();
+                    {   // caption + rule, as a section head reads elsewhere
+                        const ImVec2 cp = ImGui::GetCursorScreenPos();
+                        const float  csz = S(12.0f), ch = S(30.0f);
+                        ui::skin::TrackedText(pd, fb, csz, ImVec2(cp.x + S(14.0f), cp.y + (ch - csz) * 0.5f),
+                                              Muted(1.0f), "DECK FOR THE BOT", S(2.0f));
+                        pd->AddLine(ImVec2(cp.x + S(14.0f), cp.y + ch - S(1.0f)),
+                                    ImVec2(cp.x + bot_menu_w - S(14.0f), cp.y + ch - S(1.0f)),
+                                    Gold(0.22f), S(1.0f));
+                        ImGui::Dummy(ImVec2(bot_menu_w, ch + S(4.0f)));
+                    }
+                    for (int bi = 0; bi < (int)deck_list_.size(); ++bi) {
+                        const std::string& dn = deck_list_[(size_t)bi];
+                        ImGui::PushID(bi);
+                        const ImVec2 ip = ImGui::GetCursorScreenPos();
+                        const bool picked = ImGui::Selectable("##bd", false, 0, ImVec2(0, bot_row_h));
+                        const bool ih = ImGui::IsItemHovered();
+                        if (ih) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        ui::skin::FitTextOneLine(pd, fb, S(15.0f),
+                            ImVec2(ip.x + S(14.0f), ip.y + (bot_row_h - S(15.0f)) * 0.5f),
+                            ih ? GoldHi(1.0f) : Ink(1.0f), dn.c_str(),
+                            ImGui::GetItemRectSize().x - S(28.0f));
+                        ImGui::PopID();
+                        if (picked) {
                             std::error_code ec;
                             const std::string path = std::filesystem::absolute(
                                 std::filesystem::path(deck_store::Dir()) / (dn + ".ydk"), ec).string();
@@ -3727,9 +3882,17 @@ void ScreenLAN::Render(App& app) {
                             ImGui::CloseCurrentPopup();
                         }
                     }
-                    if (deck_list_.empty()) ImGui::TextDisabled("No decks saved yet.");
+                    if (deck_list_.empty()) {
+                        const ImVec2 ep = ImGui::GetCursorScreenPos();
+                        ui::skin::FitTextOneLine(pd, fb, S(14.0f), ImVec2(ep.x + S(14.0f), ep.y + S(8.0f)),
+                                                 Muted(1.0f), "No decks saved yet.", bot_menu_w - S(28.0f));
+                        ImGui::Dummy(ImVec2(bot_menu_w, bot_row_h));
+                    }
                     ImGui::EndPopup();
                 }
+                // Popped only now: the row hover colours are read as the rows draw.
+                ImGui::PopStyleVar(6);
+                ImGui::PopStyleColor(9);
                 rx -= bw2 + S(12.0f);
             }
             const float lw = S(190.0f);
@@ -4055,15 +4218,6 @@ void ScreenLAN::Render(App& app) {
             const float fy = a.y + S(12.0f) + lsz + S(5.0f);
             const float nick_fw = pw - S(36.0f) - hw - S(16.0f) - av_adv;
 
-            // The record, right-aligned over the end of the name box.
-            {
-                char rec[40]; profile::FormatRecord(rec, sizeof(rec));
-                const float rw = ui::skin::TrackedTextWidth(fb, lsz, rec, S(1.2f));
-                ui::skin::TrackedText(dl, fb, lsz,
-                    ImVec2(a.x + S(18.0f) + av_adv + nick_fw - rw, a.y + S(12.0f)),
-                    Gold(0.95f), rec, S(1.2f));
-            }
-
             ImGui::SetCursorScreenPos(ImVec2(a.x + S(18.0f) + av_adv, fy));
             ui::skin::DpTextField("lan_nick", host_.name, sizeof(host_.name),
                                   nick_fw, field_h, 0,
@@ -4195,10 +4349,10 @@ void ScreenLAN::Render(App& app) {
             if (list_h < S(40.0f)) list_h = S(40.0f);
             ImGui::SetCursorScreenPos(ImVec2(a.x + S(1.0f), ty));
             ImGui::PushStyleColor(ImGuiCol_ChildBg,             ImVec4(0, 0, 0, 0));
-            ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,         theme::Col(theme::HEX_BLACK, 0.28f));
-            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,       theme::Col(theme::HEX_DP_GOLD, 0.42f));
-            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered,theme::Col(theme::HEX_DP_GOLD, 0.72f));
-            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, theme::Col(theme::HEX_DP_GOLD_HI, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,         ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,       ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered,ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, S(12.0f));
             ImGui::BeginChild("##lan_rows", ImVec2(tbl_w - S(2.0f), list_h), 0,
                               ImGuiWindowFlags_NoBackground);
@@ -4875,6 +5029,19 @@ void ScreenLAN::OrderFrame(App& app, float sw, float sh) {
     // who is speaking.
     const bool mine = (my_slot_ >= 0 && me_side == order_chooser_ &&
                        RpsContestantOf(my_slot_) >= 0);
+
+    // ── A bot in the room ────────────────────────────────────────────────────
+    // WindBot never comes back to the room on its own: it has no Next Duel
+    // button and speaks none of the room's NEXT / ORDER lines, so the match sat
+    // on "waiting for the other duelist" for ever after every duel. The host
+    // answers for it: the bot is always back at once (while its link is up), and
+    // when it lost and so chooses the order, it takes GO FIRST.
+    if (lan::IsHost() && g_bot_slot >= 0 && g_bot_slot < 4 && net::bot::Active()) {
+        if (net::bot::Connected()) order_ready_[g_bot_slot] = true;
+        const int bot_side = (host_.duel_mode == 1) ? (g_bot_slot / 2)
+                                                    : ((g_bot_slot == 1) ? 1 : 0);
+        if (order_chooser_ == bot_side && order_pick_ < 0) order_pick_ = 0;
+    }
 
     // Has the chooser answered? On the host that is order_pick_ (its own or a
     // guest's); on a guest it is the latch on its own send.

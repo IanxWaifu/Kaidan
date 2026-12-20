@@ -524,8 +524,114 @@ void ChainSparks(float cx, float cy, float r, bool resolve) {
         p->r0 = FxR(S(0.8f), S(1.3f)); p->r1 = p->r0 * 0.4f;
         p->alpha = 0.90f;
         if (resolve || (i & 1)) p->flags = kFxStreak;
-        p->c0 = IM_COL32(255, 252, 232, 255); p->c1 = IM_COL32(255, 214, 120, 255);
-        p->c2 = IM_COL32(204, 62, 40, 255);
+        // White-hot to gold to a dim amber: the seal's own ramp, never red,
+        // so the sparks stand off the crimson board instead of sinking into it.
+        p->c0 = IM_COL32(255, 252, 238, 255); p->c1 = IM_COL32(255, 220, 140, 255);
+        p->c2 = IM_COL32(176, 118, 46, 255);
+    }
+}
+
+// The chain link's arrival, in the activation's language: gold motes drawn in
+// from around the link onto the ring's line (kFxPull, like the activation's
+// motes onto a card's border), held there until the ring lands, then let go
+// outward and up.
+void ChainGather(float cx, float cy, float r, float pull_t) {
+    const int N = 44;   // many, and fine: a dust of gold, not beads
+    for (int i = 0; i < N; ++i) {
+        FxP* p = FxNew(); if (!p) return;
+        const float ang = ((float)i + FxR(0.0f, 0.6f)) * (6.2831853f / (float)N);
+        const float ca = std::cos(ang), sa = std::sin(ang);
+        // They come in on a slight curl, not straight down the radius.
+        // Close in, so the spring brings them as short gold flecks rather
+        // than long spikes.
+        const float a0 = ang + 0.35f, out = r * FxR(1.30f, 1.65f);
+        p->x  = cx + std::cos(a0) * out; p->y = cy + std::sin(a0) * out;
+        p->ax = cx + ca * r * 0.92f;     p->ay = cy + sa * r * 0.92f;
+        p->pull_t = pull_t * FxR(0.85f, 1.0f);
+        const float rs = FxR(S(60.0f), S(130.0f));
+        p->rvx = ca * rs; p->rvy = sa * rs - S(50.0f);
+        p->drag = 6.0f; p->turb = S(40.0f);
+        p->phase = FxR(0.0f, 6.2831853f);
+        p->life = pull_t + FxR(0.25f, 0.45f);
+        p->r0 = FxR(S(0.40f), S(0.70f)); p->r1 = p->r0 * 0.4f;
+        p->alpha = 0.85f; p->flags = kFxPull;
+        p->c0 = IM_COL32(255, 236, 176, 255); p->c1 = IM_COL32(244, 200, 104, 255);
+        p->c2 = IM_COL32(190, 124, 48, 255);
+    }
+}
+
+// The link landing (and resolving), in the summon's language: warm embers off
+// the ring rising and fanning out, and a few long streaks thrown up and out
+// ahead of them — SpawnSummonBurstAt's recipe and colours, round a circle
+// instead of a card's border.
+void ChainBurst(float cx, float cy, float r, bool resolve) {
+    float k = r / S(46.0f);
+    if (k < 0.6f) k = 0.6f;
+    if (k > 1.3f) k = 1.3f;
+    const ImU32 c0 = IM_COL32(255, 252, 235, 255), c1 = IM_COL32(255, 205, 80, 255),
+                c2 = IM_COL32(214, 96, 36, 255);
+    const int N = resolve ? 56 : 44;   // more of them, much finer
+    for (int i = 0; i < N; ++i) {
+        FxP* p = FxNew(); if (!p) return;
+        const float ang = ((float)i + SummonRand01()) * (6.2831853f / (float)N);
+        const float ca = std::cos(ang), sa = std::sin(ang);
+        p->x = cx + ca * r * 0.95f + FxR(-S(1.2f), S(1.2f));
+        p->y = cy + sa * r * 0.95f + FxR(-S(1.2f), S(1.2f));
+        p->vx = (ca * S(38.0f) + FxR(-S(9.0f), S(9.0f))) * k;
+        p->vy = (sa * S(14.0f) - (S(46.0f) + SummonRand01() * S(74.0f))) * k;
+        p->drag = 1.1f; p->grav = S(30.0f) * k; p->turb = S(110.0f) * k;
+        p->phase = FxR(0.0f, 6.2831853f);
+        p->life = FxR(0.32f, 0.62f);
+        p->r0 = FxR(S(0.35f), S(0.75f)) * (0.70f + 0.30f * k); p->r1 = p->r0 * 0.35f;
+        p->alpha = 0.88f;
+        p->c0 = c0; p->c1 = c1; p->c2 = c2;
+    }
+    const int NS = resolve ? 10 : 8;
+    for (int i = 0; i < NS; ++i) {
+        FxP* p = FxNew(); if (!p) return;
+        const float ang = FxR(0.0f, 6.2831853f);
+        const float ca = std::cos(ang), sa = std::sin(ang);
+        p->x = cx + ca * r * 0.95f; p->y = cy + sa * r * 0.95f;
+        const float sp = FxR(S(170.0f), S(280.0f)) * k;
+        p->vx = ca * sp * 0.7f; p->vy = sa * sp * 0.35f - sp * 0.75f;
+        p->drag = 3.0f; p->grav = S(40.0f) * k;
+        p->life = FxR(0.20f, 0.34f);
+        p->r0 = FxR(S(0.40f), S(0.60f)); p->r1 = p->r0 * 0.4f;
+        p->alpha = 0.95f; p->flags = kFxStreak;
+        p->c0 = c0; p->c1 = c1; p->c2 = c2;
+    }
+}
+
+void ChainEmbers(float cx, float cy, float r, int n, bool burst) {
+    for (int i = 0; i < n; ++i) {
+        FxP* p = FxNew(); if (!p) return;
+        // Shed off the lower rim and drifting up past the seal, wandering a
+        // little; a burst throws them up and out harder and all at once.
+        // A burst comes off the lower rim; the slow drift rises up the ring's
+        // two sides, outside it, so it never crosses the number.
+        const bool  left = SummonRand01() < 0.5f;
+        const float side = FxR(-0.35f, 0.55f);
+        const float ang = burst ? 3.14159265f * (0.10f + 0.80f * SummonRand01())
+                                : (left ? 3.14159265f - side : side);
+        const float rr  = burst ? r * FxR(0.80f, 1.05f) : r * FxR(1.02f, 1.16f);
+        p->x = cx + std::cos(ang) * rr * (burst ? 0.6f : 1.0f);
+        p->y = cy + std::sin(ang) * rr * (burst ? 0.4f : 0.9f);
+        if (burst) {
+            const float a2 = -3.14159265f * (0.15f + 0.70f * SummonRand01());   // upward fan
+            const float sp = r * FxR(2.2f, 4.6f);
+            p->vx = std::cos(a2) * sp; p->vy = std::sin(a2) * sp;
+            p->drag = 2.4f; p->grav = -S(30.0f); p->turb = S(90.0f);
+            p->life = FxR(0.55f, 1.00f);
+        } else {
+            p->vx = (left ? -1.0f : 1.0f) * FxR(S(0.0f), S(8.0f)); p->vy = -FxR(S(22.0f), S(52.0f));
+            p->drag = 1.2f; p->grav = -S(26.0f); p->turb = S(55.0f);
+            p->life = FxR(0.70f, 1.25f);
+        }
+        p->phase = FxR(0.0f, 6.2831853f);
+        p->r0 = FxR(S(0.40f), S(0.75f)); p->r1 = p->r0 * 0.35f;
+        p->alpha = burst ? 0.95f : 0.80f;
+        p->c0 = IM_COL32(255, 250, 232, 255); p->c1 = IM_COL32(255, 212, 128, 255);
+        p->c2 = IM_COL32(150, 96, 36, 255);
     }
 }
 

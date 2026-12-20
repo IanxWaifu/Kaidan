@@ -16,6 +16,7 @@
 #include <cctype>
 #include <cstring>
 #include <memory>
+#include <regex>
 
 namespace fs = std::filesystem;
 
@@ -671,6 +672,8 @@ static uint32_t SubtypeMask(int category, int subtype) {
             case 11: return TYPE_TOON;    case 12: return TYPE_SPIRIT;
             case 13: return TYPE_UNION;   case 14: return TYPE_GEMINI;
             case 15: return TYPE_ASTRAL;  // Kaidan custom typing
+            case 16: return TYPE_MANIFEST;
+            case 17: return TYPE_AMBUSH;
         }
     } else if (category == 2) { // Spell: matches kSpellTypes order
         switch (subtype) {
@@ -702,6 +705,28 @@ static uint32_t AttrMask(int attr_idx) {
 std::vector<const Card*> Search(const SearchFilter& f, int max_results) {
     std::vector<const Card*> out;
     std::string needle = ToLower(f.name);
+
+    // Regular expression: the toggle, or a query wrapped in slashes (/^dark.*/).
+    // A pattern that does not compile falls back to the plain substring search,
+    // so a half-typed expression still finds something sensible.
+    std::unique_ptr<std::regex> rx;
+    {
+        std::string pat = f.name;
+        bool want = f.regex;
+        if (pat.size() >= 2 && pat.front() == '/' && pat.back() == '/') {
+            pat = pat.substr(1, pat.size() - 2);
+            want = true;
+        }
+        if (want && !pat.empty()) {
+            try {
+                rx = std::make_unique<std::regex>(pat,
+                        std::regex::ECMAScript | std::regex::icase | std::regex::optimize);
+            } catch (const std::regex_error&) {
+                rx.reset();
+                if (!f.regex) needle = ToLower(pat);   // /typo( -> search "typo("
+            }
+        }
+    }
 
     uint32_t cat_mask = 0;
     if (f.category == 1) cat_mask = TYPE_MONSTER;
@@ -781,7 +806,9 @@ std::vector<const Card*> Search(const SearchFilter& f, int max_results) {
         // Substring match (case-insensitive) against the card NAME or its
         // card TEXT (effect/flavor). A single query box now finds cards by what
         // they're called or by what they do.
-        if (!needle.empty()) {
+        if (rx) {
+            if (!std::regex_search(c.name, *rx) && !std::regex_search(c.desc, *rx)) continue;
+        } else if (!needle.empty()) {
             // Name and text at once, from the copy made at load (g_lc).
             if (ci_pos < g_lc.size()) {
                 if (g_lc[ci_pos].find(needle) == std::string::npos) continue;

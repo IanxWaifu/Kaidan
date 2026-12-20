@@ -91,6 +91,11 @@ std::string SubtypeString(const Card& c) {
         if (c.type_raw & TYPE_PENDULUM) add("Pendulum");
         // Normal has no modifiers to follow, so it can go straight out.
         if (c.type_raw & TYPE_NORMAL)   add("Normal");
+        // Kaidan's own typings lead the ability words, after the summon types:
+        // Astral first, then Manifest / Ambush, then Flip, Toon, Spirit, Tuner...
+        if (c.type_raw & TYPE_ASTRAL)   add("Astral");
+        if (c.type_raw & TYPE_MANIFEST) add("Manifest");
+        if (c.type_raw & TYPE_AMBUSH)   add("Ambush");
         // Ability modifiers come BEFORE "Effect" — a real card reads
         // [ Warrior / Tuner / Effect ] or [ Spellcaster / Spirit / Effect ], never
         // "Effect / Tuner". Effect is always the LAST word of the type line.
@@ -100,7 +105,6 @@ std::string SubtypeString(const Card& c) {
         if (c.type_raw & TYPE_TUNER)    add("Tuner");
         if (c.type_raw & TYPE_UNION)    add("Union");
         if (c.type_raw & TYPE_GEMINI)   add("Gemini");
-        if (c.type_raw & TYPE_ASTRAL)   add("Astral");   // Kaidan custom typing
         if (c.type_raw & TYPE_EFFECT)   add("Effect");
         if (s.empty()) add("Monster");
     } else if (c.isSpell()) {

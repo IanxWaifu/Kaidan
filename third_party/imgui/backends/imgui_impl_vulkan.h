@@ -144,6 +144,7 @@ IMGUI_IMPL_API void             ImGui_ImplVulkan_Shutdown();
 IMGUI_IMPL_API void             ImGui_ImplVulkan_NewFrame();
 #if defined(KAIDAN_NATIVE_REPLAY) || defined(KAIDAN_NATIVE_VULKAN)
 IMGUI_IMPL_API void             ImGui_ImplVulkan_SetAdditive(const ImDrawList*, const ImDrawCmd*);
+IMGUI_IMPL_API void             ImGui_ImplVulkan_SetMultiply(const ImDrawList*, const ImDrawCmd*);
 #endif
 IMGUI_IMPL_API void             ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer command_buffer, VkPipeline pipeline = VK_NULL_HANDLE);
 IMGUI_IMPL_API void             ImGui_ImplVulkan_SetMinImageCount(uint32_t min_image_count); // To override MinImageCount after initialization (e.g. if swap chain is recreated)

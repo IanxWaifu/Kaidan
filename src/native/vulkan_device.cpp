@@ -948,6 +948,10 @@ void SetAdditive(const ImDrawList* list, const ImDrawCmd* cmd) {
     if (active) ImGui_ImplVulkan_SetAdditive(list, cmd);
 }
 
+void SetMultiply(const ImDrawList* list, const ImDrawCmd* cmd) {
+    if (active) ImGui_ImplVulkan_SetMultiply(list, cmd);
+}
+
 unsigned TexCreateUsage(int w, int h, const void* rgba, VkImageUsageFlags extra) {
     if (!active || lost || w <= 0 || h <= 0 || w > 16384 || h > 16384) return 0;
     Texture t;
@@ -1250,6 +1254,7 @@ void TimerShutdown() {}
 bool RenderOffscreen(ImDrawData*, int, int, std::vector<unsigned char>&) { return false; }
 bool CaptureWindow(SDL_Window*, std::vector<unsigned char>&, int&, int&) { return false; }
 void SetAdditive(const ImDrawList*, const ImDrawCmd*) {}
+void SetMultiply(const ImDrawList*, const ImDrawCmd*) {}
 unsigned TexCreate(int, int, const void*) { return 0; }
 bool TexWrite(unsigned, int, int, int, int, const void*) { return false; }
 void TexDestroy(unsigned) {}

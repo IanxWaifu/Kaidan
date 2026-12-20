@@ -248,6 +248,13 @@ bool g_ready = false;
 std::unordered_map<uint32_t, std::string> g_path_index;
 bool       g_path_index_built = false;
 std::mutex g_path_mtx;
+// Every folder the build found a card picture in, in precedence order. When one
+// card's entry is dropped (Invalidate, after its art was edited or the card
+// editor opened it) the miss probe below re-checks these as well as the fixed
+// roots: a repository card's picture lives in repositories/<repo>/pics/, which
+// the fixed roots never reach, so without them a repo card lost its picture
+// for good the second time the editor opened it.
+std::vector<std::string> g_pic_dirs;
 
 constexpr const char* kPicRoots[] = { "Expansions/pics", "pics", "repositories" };
 
@@ -286,6 +293,12 @@ bool InCloseupDir(std::string_view path) {
 
 void BuildPathIndexLocked() {
     g_path_index_built = true;
+    g_pic_dirs.clear();
+    std::unordered_set<std::string> seen_dirs;
+    auto note_dir = [&](const std::string& file) {
+        const std::string dir = fs::path(file).parent_path().string();
+        if (!dir.empty() && seen_dirs.insert(dir).second) g_pic_dirs.push_back(dir);
+    };
     // Expansions/pics and repositories/ come from the shared walk (file_scan),
     // in the same order a walk of each root gave. First hit wins (Expansions
     // pics before repositories, so a local copy of a card's art beats a repo's
@@ -303,7 +316,7 @@ void BuildPathIndexLocked() {
                 under = (ch == pre[i]);
             }
             if (!under) continue;
-            if (const uint32_t v = StemId(e.Name())) g_path_index.emplace(v, e.Path());
+            if (const uint32_t v = StemId(e.Name())) { g_path_index.emplace(v, e.Path()); note_dir(e.Path()); }
         }
     }
     // A plain top-level pics/ (old layout) is outside the shared walk.
@@ -316,7 +329,7 @@ void BuildPathIndexLocked() {
                 if (!entry.is_regular_file(ec)) continue;
                 const auto& p = entry.path();
                 if (!IsImageExt(p.extension().string())) continue;
-                if (const uint32_t v = StemId(p.filename().string())) g_path_index.emplace(v, p.string());
+                if (const uint32_t v = StemId(p.filename().string())) { g_path_index.emplace(v, p.string()); note_dir(p.string()); }
             }
         }
     }
@@ -324,7 +337,7 @@ void BuildPathIndexLocked() {
     for (const file_scan::Entry& e : tree->repo) {
         if (e.kind != file_scan::Kind::Image || file_scan::IsOff(dis, e)) continue;   // turned off
         if (InCloseupDir(e.path)) continue;   // a cut-out, not the card's picture
-        if (const uint32_t v = StemId(e.Name())) g_path_index.emplace(v, e.Path());
+        if (const uint32_t v = StemId(e.Name())) { g_path_index.emplace(v, e.Path()); note_dir(e.Path()); }
     }
 }
 
@@ -341,6 +354,18 @@ std::string FindFile(uint32_t id) {
     for (const char* root : kPicRoots) {
         for (const char* e : exts) {
             std::string path = std::string(root) + "/" + std::to_string(id) + e;
+            std::error_code ec;
+            if (fs::exists(path, ec)) {
+                g_path_index.emplace(id, path);
+                return path;
+            }
+        }
+    }
+    for (const std::string& dir : g_pic_dirs) {
+        for (const char* e : exts) {
+            // Joined the way the build wrote it, so the path (and the texture
+            // cache entry keyed on it) is the same string as before the drop.
+            const std::string path = (fs::path(dir) / (std::to_string(id) + e)).string();
             std::error_code ec;
             if (fs::exists(path, ec)) {
                 g_path_index.emplace(id, path);

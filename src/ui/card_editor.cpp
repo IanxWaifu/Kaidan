@@ -42,6 +42,7 @@
 #endif
 
 #include <sqlite3.h>
+#include "prefs.hpp"
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -86,6 +87,39 @@ ImFont* fName   = nullptr;   // MatrixRegularSmallCaps — name + ATK/DEF
 ImFont* fType   = nullptr;   // StoneSerif SC Bold      — [Type] line
 ImFont* fRules  = nullptr;   // Matrix-Book             — effect/rules text + passcode
 ImFont* fFlavor = nullptr;   // Stone Serif ITC Italic  — Normal-monster flavour text
+ImFont* fRulesInput = nullptr;   // Matrix-Book again, line metrics repaired — the text boxes
+}
+
+// small.ttf stores its descender as +167 where the font format wants -167, so
+// ImGui takes the face to be 466 units tall instead of 800: every glyph comes
+// out about twice the size asked for and stands over the line above. The card
+// render is tuned around that (see lay::CARD_LEAD), so the file is left as it
+// is and the text boxes get their own copy with the sign put right in memory.
+static ImFont* AddFontFixedDescender(const char* path, float px) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return nullptr;
+    std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (bytes.size() < 12) return nullptr;
+    auto u16 = [&](size_t o) { return (unsigned)((unsigned char)bytes[o] << 8 | (unsigned char)bytes[o + 1]); };
+    auto u32 = [&](size_t o) { return (u16(o) << 16) | u16(o + 2); };
+    const unsigned ntab = u16(4);
+    for (unsigned i = 0; i < ntab && 12 + i * 16 + 16 <= bytes.size(); ++i) {
+        const size_t rec = 12 + i * 16;
+        if (std::memcmp(&bytes[rec], "hhea", 4) != 0) continue;
+        const size_t off = u32(rec + 8);
+        if (off + 8 > bytes.size()) break;
+        const int16_t desc = (int16_t)u16(off + 6);
+        if (desc > 0) {
+            const uint16_t fixed = (uint16_t)(int16_t)(-desc);
+            bytes[off + 6] = (char)(fixed >> 8);
+            bytes[off + 7] = (char)(fixed & 0xFF);
+        }
+        break;
+    }
+    void* mem = IM_ALLOC(bytes.size());      // the atlas owns and frees it
+    std::memcpy(mem, bytes.data(), bytes.size());
+    ImFont* f = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(mem, (int)bytes.size(), px);
+    return f ? fonts::MergeSymbols(f, px) : nullptr;
 }
 
 void LoadFonts() {
@@ -103,6 +137,7 @@ void LoadFonts() {
     fType   = add("assets/cardgen/fonts/typeline.ttf", 44.0f);   // type line (~38px)
     fRules  = add("assets/cardgen/fonts/small.ttf",    40.0f);   // effect/rules text + passcode
     fFlavor = add("assets/cardgen/fonts/effect.ttf",   40.0f);   // Normal-monster flavour (italic)
+    fRulesInput = AddFontFixedDescender("assets/cardgen/fonts/small.ttf", 40.0f);
     // If a .ttf is missing the
     // handle stays null and the preview falls back to the UI fonts.
 }
@@ -120,7 +155,33 @@ namespace lay {
                     ART_R = 716.0f / 813.0f,  ART_B = 835.0f / 1185.0f;
     constexpr float PART_L = 56.0f / 813.0f,  PART_T = 213.0f / 1185.0f,
                     PART_R = 757.0f / 813.0f, PART_B = 739.0f / 1185.0f;
-    constexpr float PEND_L = 0.150f, PEND_T = 0.628f, PEND_R = 0.850f, PEND_B = 0.730f;
+    // Manifest / Ambush frames: x 53..759, y 212..737 (707 x 526), a few px
+    // wider than the Pendulum window, so they get their own.
+    constexpr float BART_L = 53.0f / 813.0f,  BART_T = 212.0f / 1185.0f,
+                    BART_R = 760.0f / 813.0f, BART_B = 738.0f / 1185.0f;
+    // The Pendulum box's rails stand at y 739-745 and 881-887. The text used
+    // to start at 744, on the top rail; it now clears it by the same margin as
+    // the Manifest / Ambush box and runs down to just above the lower rail.
+    constexpr float PEND_L = 0.150f, PEND_T = 750.0f / 1185.0f, PEND_R = 0.850f, PEND_B = 877.0f / 1185.0f;
+    // Manifest / Ambush frames: the box runs from the icon cell's divider
+    // (x 145) to the frame's right edge (x 763), with the Pendulum box's
+    // inset; the fixed Spell / Trap word sits under the icon (centre x 93,
+    // icon centre y 797) in a cell 87 px wide.
+    constexpr float BOX_L = 150.0f / 813.0f, BOX_R = 758.0f / 813.0f;
+    constexpr float BOX_WORD_CX = 93.0f / 813.0f, BOX_WORD_CY = 846.0f / 1185.0f;
+    constexpr float BOX_WORD_SIZE = 28.6f, BOX_WORD_ROOM = 80.0f;
+    // Their baked "ATK/" "DEF/" stand on y 1109 (the bottom of the labels'
+    // ink), a little lower than on the Pendulum frames.
+    constexpr float BOX_STAT_BASE = 1109.0f;
+    // Its text clears the box's top rail (y 743-750) and runs down to the
+    // divider over the effect box (y 882).
+    constexpr float BOX_T = 755.0f / 1185.0f, BOX_B = 878.0f / 1185.0f;
+    // Card text: the largest face the effect and Pendulum boxes start from
+    // (813-wide reference px) and the leading. Text shrinks from here to fit.
+    // The rules face's glyphs stand far taller than its nominal size, so the
+    // leading stays 1.80 (less and the lines overprint). The starting size was
+    // 13.5, which printed a short effect at a fraction of a real card's text.
+    constexpr float DESC_MAX = 19.0f, PEND_TEXT_MAX = 16.0f, CARD_LEAD = 1.80f;
 
     constexpr float NAME_L = 0.084f, NAME_R = 0.816f;
     constexpr float NAME_CY = 0.0841f, NAME_MAX = 67.0f;
@@ -129,9 +190,19 @@ namespace lay {
     // Link-frame attribute placement (adjust these freely — only affects FRAME_LINK).
     constexpr float ORB_RIGHT_LINK = 0.938f, ORB_TOP_LINK = 0.043f, ORB_SIDE_LINK = 0.105f;
     constexpr float ORB_SCALE_LINK = 0.8925f;   // <1 shrinks the Link attribute (stays centred)
+    // The attribute sits 4 px in from the name bar's right bevel, a touch below
+    // the bar's middle. Pendulum frames' bar runs 11 px further right than the
+    // ordinary frames' (bevel at x 763, not 752), so their orb moves with it.
+    // The Manifest / Ambush bar is wider still and shorter (x 772, y 48-128
+    // against 48-137), so the orb there moves right and up and shrinks with
+    // the bar, to the Link frame's size.
+    constexpr float ORB_RIGHT_PEND = 759.0f / 813.0f;
+    constexpr float ORB_RIGHT_BOX  = 768.0f / 813.0f, ORB_CY_BOX = 92.0f / 1185.0f;
+    constexpr float ORB_SCALE_BOX  = 0.90f;
 
     constexpr float PIP_CY = 0.146f, PIP_SIDE = 0.062f;
     constexpr float PIP_R  = 0.9031f, PIP_L = 0.115f;
+    constexpr float PIP_GROW = 1.04f;   // star size over its slot: ~2 px larger at 813 wide
 
     // Monster type line sits BELOW the art (top of the text box); Spell/Trap above.
     constexpr float TYPE_L = 0.085f, TYPE_R = 0.918f, TYPE_Y = 0.7642f, TYPE_MAX = 35.0f;
@@ -159,6 +230,11 @@ namespace lay {
     // further right than the others, so their values move with them.
     constexpr float STAT_SHIFT_PEND = 10.0f / 813.0f;
     constexpr float BOT_Y = 0.958f;
+    // The passcode and set number hang ~5 px under the text box's lower rail.
+    // That rail ends at y 1127 on the ordinary frames but at y 1135 on the
+    // Manifest / Ambush ones, so there they drop with it; on Pendulum frames
+    // they drop a little to split the strip below the box more evenly.
+    constexpr float BOT_DROP_BOX = 7.5f / 1185.0f, BOT_DROP_PEND = 2.0f / 1185.0f;
     // Link frame: its baked "ATK/" and "LINK-" both stand on y = 1106 (the bottom
     // edge of their ink), so the ATK value and the rating are set on that line
     // rather than centred in the row. The ATK value is a little larger than on
@@ -228,6 +304,17 @@ struct State {
     bool ab_union       = false;
     bool ab_gemini      = false;
     bool ab_astral      = false;   // Kaidan custom typing
+    // Kaidan custom typings with a second text box where a Pendulum's would
+    // be: 1 Manifest (its box is a Spell, labelled "Spell" under the icon),
+    // 2 Ambush (a Trap). The box's text lives in pend_text, as a Pendulum's
+    // does. Never together with Pendulum, and not on a Link.
+    int  mtype          = 0;
+    // Typed by hand, printed on the card's type line. race_custom replaces the
+    // Type / Race name (the database keeps the picked race for the rules);
+    // type_custom adds a tag after it ("[ Warrior / Kaiju / Effect ]"). Kept in
+    // artwork/<id>.typing beside the card, since a .cdb has no column for them.
+    char race_custom[48] = "";
+    char type_custom[48] = "";
     int  atk            = 0;
     int  def            = 0;
     bool atk_q          = false;
@@ -243,7 +330,7 @@ struct State {
     int  passcode       = 0;
     char setname[48]    = "KAID-EN001";
     int  edition        = 0;
-    int  name_style     = 0;            // 0 Auto, 1 Silver, 2 Gold, 3 White, 4 Black
+    int  name_style     = 0;            // 0 Auto, 1 Silver, 2 Gold, 3 White, 4 Black, 5-9 Sheens
     char art_path[512]  = "";
     // Art crop: which square region of the source image fills the (square) art
     // window. Stored as source-image UV (0..1). art_crop=false => centered cover-fit.
@@ -302,8 +389,9 @@ const char* const kEditionItems[3] = { "1st Edition", "Unlimited", "Limited" };
 // storage figure, not a budget a person is writing to.
 constexpr int kDescSoft = 600;
 
-const char* const kNameStyleItems[8] = { "Auto", "Silver", "Gold", "White", "Black",
-                                         "Black Sheen", "White Sheen", "Crimson Sheen" };
+const char* const kNameStyleItems[10] = { "Auto", "Silver", "Gold", "White", "Black",
+                                          "Black Sheen", "White Sheen", "Crimson Sheen",
+                                          "Blue Sheen", "Green Sheen" };
 bool   g_script_created = false;     // set by SaveToCdb when a NEW script was generated
 std::string g_script_path;           // path of the script SaveToCdb touched
 int    g_export_w = 560;             // PNG export size (aspect of a real card is 813:1185)
@@ -348,17 +436,16 @@ uint32_t g_loaded_code = 0;      // passcode of the card this form was loaded fr
 void MarkClean() { std::memcpy((void*)&g_clean, (const void*)&st, sizeof(State)); g_clean_init = true; }
 bool IsDirty() {
     if (!g_clean_init) MarkClean();
-    // The two text boxes re-flow their own line breaks to the field's width every
-    // frame, so breaks are not edits: compare them with newlines read as spaces.
-    static State a, b;
-    std::memcpy((void*)&a, (const void*)&st, sizeof(State));
-    std::memcpy((void*)&b, (const void*)&g_clean, sizeof(State));
-    auto norm = [](char* t, size_t cap) {
-        for (size_t i = 0; i < cap && t[i]; ++i) if (t[i] == '\n' || t[i] == '\r') t[i] = ' ';
-    };
-    norm(a.desc, sizeof(a.desc));           norm(b.desc, sizeof(b.desc));
-    norm(a.pend_text, sizeof(a.pend_text)); norm(b.pend_text, sizeof(b.pend_text));
-    return std::memcmp((const void*)&a, (const void*)&b, sizeof(State)) != 0;
+    // The text boxes no longer write soft wraps into the text, so a line break
+    // in them is an edit like any other.
+    //
+    // The Target Database is left out: it says where the card goes, not what
+    // the card is, so picking one (which also switches the Library) is not
+    // work that a library click or New Card should ask to save.
+    static State live;
+    std::memcpy((void*)&live, (const void*)&st, sizeof(State));
+    std::memcpy(live.cdb_name, g_clean.cdb_name, sizeof(live.cdb_name));
+    return std::memcmp((const void*)&live, (const void*)&g_clean, sizeof(State)) != 0;
 }
 
 // ── Confirm prompts (discard changes / replace an existing card) ─────────────
@@ -454,6 +541,8 @@ uint32_t BuildType() {
         if (st.ab_union)  t |= TYPE_UNION;
         if (st.ab_gemini) t |= TYPE_GEMINI;
         if (st.ab_astral) t |= TYPE_ASTRAL;
+        if (st.mtype == 1) t |= TYPE_MANIFEST;
+        if (st.mtype == 2) t |= TYPE_AMBUSH;
     } else if (st.cat == CAT_SPELL) {
         t |= TYPE_SPELL;
         switch (st.spell_prop) {
@@ -497,11 +586,41 @@ int64_t BuildLevelPacked() {
     return v;
 }
 
+// A Manifest or Ambush monster: the Pendulum layout (wide art window, ATK/DEF
+// where a Pendulum's are) with a text box where the scales would be.
+bool IsBoxed() { return st.cat == CAT_MONSTER && st.mtype != 0 && st.frame != FRAME_LINK; }
+// Pendulum or boxed: either way the art window is the wide one.
+bool WideArt() { return st.cat == CAT_MONSTER && (st.pendulum || IsBoxed()); }
+// The art window of the frame on screen, as frame fractions: Manifest / Ambush,
+// Pendulum or the ordinary square. Every place that draws, crops, picks or
+// exports the art measures against this one, so they all agree on its shape.
+struct ArtWin { float l, t, r, b; };
+ArtWin ArtWindow() {
+    if (IsBoxed()) return { lay::BART_L, lay::BART_T, lay::BART_R, lay::BART_B };
+    if (WideArt()) return { lay::PART_L, lay::PART_T, lay::PART_R, lay::PART_B };
+    return { lay::ART_L, lay::ART_T, lay::ART_R, lay::ART_B };
+}
+// Width over height of that window in card pixels (1 for the square one).
+float ArtAspect(const ArtWin& w) {
+    return ((w.r - w.l) * 813.0f) / ((w.b - w.t) * 1185.0f);
+}
+int ArtShape() { return IsBoxed() ? 2 : WideArt() ? 1 : 0; }
+
 std::string FramePath() {
     std::string base = "assets/cardgen/frames/";
     if (st.cat == CAT_SPELL) return base + "spell.png";
     if (st.cat == CAT_TRAP)  return base + "trap.png";
     std::string f = kFrameFiles[st.frame];
+    if (IsBoxed()) {
+        // manifest_<frame>.png / ambush_<frame>.png. Only some exist yet
+        // (Manifest: Effect, Fusion; Ambush: Effect, Synchro); any other
+        // frame borrows the Effect one until its own template is dropped in.
+        const std::string kind = st.mtype == 1 ? "manifest_" : "ambush_";
+        const std::string want = base + kind + f + ".png";
+        std::error_code ec;
+        if (fs::exists(want, ec)) return want;
+        return base + kind + "effect.png";
+    }
     if (st.pendulum) return base + "pendulum_" + f + ".png";
     return base + f + ".png";
 }
@@ -595,6 +714,35 @@ void PrewarmAssets() {
     if (st.art_path[0]) textures::PreloadExternalAsync(st.art_path);
 }
 
+// ── Custom typing cache ──────────────────────────────────────────────────────
+// Every custom Type / Race and card type typed is remembered (newest first, a
+// dozen of each) in settings.conf, and offered as chips under its field, so a
+// name is typed once and picked after that.
+std::vector<std::string> TypingCache(const char* key) {
+    std::vector<std::string> out;
+    std::stringstream ss(prefs::GetStr(key));
+    std::string tok;
+    while (std::getline(ss, tok, '|')) if (!tok.empty()) out.push_back(tok);
+    return out;
+}
+void TypingCachePush(const char* key, const char* value) {
+    std::string v(value);
+    v.erase(std::remove(v.begin(), v.end(), '|'), v.end());
+    while (!v.empty() && v.back() == ' ') v.pop_back();
+    while (!v.empty() && v.front() == ' ') v.erase(v.begin());
+    if (v.empty()) return;
+    std::vector<std::string> l = TypingCache(key);
+    l.erase(std::remove(l.begin(), l.end(), v), l.end());
+    l.insert(l.begin(), v);
+    if (l.size() > 12) l.resize(12);
+    std::string joined;
+    for (size_t i = 0; i < l.size(); ++i) { if (i) joined += '|'; joined += l[i]; }
+    prefs::SetStr(key, joined);
+}
+std::string TypingSidecar(uint32_t id) {
+    return (fs::path(card_db::ExpansionsDir()) / "artwork/").string() + std::to_string(id) + ".typing";
+}
+
 std::string TypeLine() {
     if (st.cat == CAT_SPELL) {
         std::string p = (st.spell_prop == 0) ? "" : (std::string(kSpellProp[st.spell_prop]) + " ");
@@ -605,20 +753,25 @@ std::string TypeLine() {
         return "[ " + p + "Trap Card ]";
     }
     std::string s = "[ ";
-    const char* race = (st.race > 0 && st.race < card_db::kRaceCount)
+    const char* race = st.race_custom[0] ? st.race_custom
+                     : (st.race > 0 && st.race < card_db::kRaceCount)
                        ? card_db::kRaceNames[st.race] : "?";
     s += race;
     auto add = [&](const char* tag){ s += " / "; s += tag; };
+    if (st.type_custom[0]) add(st.type_custom);
     if (st.frame == 2) add("Ritual");
     if (st.frame == 3) add("Fusion");
     if (st.frame == 4) add("Synchro");
     if (st.frame == 5) add("Xyz");
     if (st.frame == FRAME_LINK) add("Link");
     if (st.pendulum)   add("Pendulum");
+    // Kaidan's own typings lead the ability words, after the summon types:
+    // Astral first, then Manifest / Ambush, then Spirit, Toon, Tuner and the rest.
+    if (st.ab_astral)  add("Astral");
+    if (IsBoxed())     add(st.mtype == 1 ? "Manifest" : "Ambush");
     if (st.ab_spirit)  add("Spirit");
     if (st.ab_union)   add("Union");
     if (st.ab_gemini)  add("Gemini");
-    if (st.ab_astral)  add("Astral");
     if (st.ab_toon)    add("Toon");
     if (st.ab_flip)    add("Flip");
     if (st.ab_tuner)   add("Tuner");
@@ -740,20 +893,20 @@ void ReflowedInput(const char* id, char* buf, size_t cap, float h) {
     // Pushed BEFORE the reflow context is built, because the wrap width is
     // measured against this exact size — building the context first would wrap
     // the text to a font it is not drawn in.
-    ImGui::PushFont(nullptr, kaidan::theme::FS(kaidan::theme::S(16.0f)));
-    ImGuiStyle& stl = ImGui::GetStyle();
-    ReflowCtx ctx;
-    ctx.font  = ImGui::GetFont();
-    ctx.size  = ImGui::GetFontSize();
-    // The usable text column inside the frame: full width, less both frame pads
-    // and a scrollbar's worth of slack so a wrapped line never sits under it.
-    ctx.width = ImGui::GetContentRegionAvail().x - stl.FramePadding.x * 2.0f - S(16.0f);
-    if (ctx.width < S(60.0f)) ctx.width = S(60.0f);
-    // Re-flow once up front too, so text arriving from a .cdb (or a resized
-    // window) is already wrapped before the user touches it.
-    if (!ImGui::IsAnyItemActive()) ReflowInPlace(buf, ctx.font, ctx.size, ctx.width);
+    //
+    // Typed in the card's own rules face (Matrix-Book), not the UI's Cinzel:
+    // Cinzel has no lowercase, so every letter typed here read as a capital.
+    // The copy with its line metrics repaired (AddFontFixedDescender): the
+    // file's own made every letter about twice the size asked for, with the
+    // lines printed over each other. The card image is unaffected.
+    //
+    // Wrapping is ImGui's own (WordWrap), so the buffer holds ONLY the line
+    // breaks that were typed: Enter starts a new line, and it stays one. The
+    // old in-place re-flow wrote soft breaks into the text and then had to
+    // guess which breaks were real, and a typed Enter was guessed away.
+    ImGui::PushFont(fRulesInput ? fRulesInput : fonts::Serif, kaidan::theme::FS(kaidan::theme::S(13.0f)));
     ImGui::InputTextMultiline(id, buf, cap, ImVec2(g_form_full > 0.0f ? g_form_full : -1.0f, h),
-                              ImGuiInputTextFlags_CallbackEdit, ReflowCallback, &ctx);
+                              ImGuiInputTextFlags_WordWrap);
     ImGui::PopFont();
 }
 
@@ -774,16 +927,12 @@ std::vector<WrapLine> WrapText(ImFont* f, float size, const std::string& text, f
         // box, so it dissolves into a space here and the text re-flows to the
         // width this card actually has. Bullets, numbered clauses and blank
         // lines still break, which is the only structure a card's text carries.
-        size_t nl = start;
-        std::string para;
-        for (;;) {
-            size_t e = text.find('\n', nl);
-            para += text.substr(nl, e == std::string::npos ? std::string::npos : e - nl);
-            if (e == std::string::npos) { nl = std::string::npos; break; }
-            if (IsParagraphStart(text.c_str(), (int)text.size(), (int)e + 1)) { nl = e; break; }
-            para += ' ';
-            nl = e + 1;
-        }
+        // Every newline in the text is one somebody typed (the editor no
+        // longer stores soft wraps, and LoadCardFromCdb dissolves the ones an
+        // older save left behind), so each starts a new line.
+        size_t nl = text.find('\n', start);
+        std::string para = text.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
+        if (!para.empty() && para.back() == '\r') para.pop_back();
         std::string line;
         size_t i = 0;
         while (i < para.size()) {
@@ -834,12 +983,19 @@ void DrawJustifiedLine(ImDrawList* dl, ImFont* f, float size, float x0, float bo
     }
 }
 
+// max_px / min_px are in the card's own 813-wide reference pixels, and `sc`
+// is how many screen pixels one of them is (card_w / 813). The search for a
+// size that fits, and the line breaks, are worked out at the reference size
+// and only then scaled down to draw. Searched in screen pixels, as it was,
+// each 1 px step was a big share of a small preview's face and the 3 px floor
+// bit early: shrink the window and the preview chose a different size and
+// broke its lines elsewhere, so it no longer showed what the card would be.
 void DrawFittedText(ImDrawList* dl, ImFont* f, ImVec2 p0, ImVec2 p1,
                     const std::string& text, ImU32 col, float max_px, float min_px,
-                    float line_factor = 1.0f) {
-    if (!f || text.empty()) return;
-    float box_w = p1.x - p0.x;
-    float box_h = p1.y - p0.y;
+                    float line_factor = 1.0f, float sc = 1.0f) {
+    if (!f || text.empty() || sc <= 0.0f) return;
+    float box_w = (p1.x - p0.x) / sc;   // reference px from here on
+    float box_h = (p1.y - p0.y) / sc;
     if (box_w <= 1.0f || box_h <= 1.0f) return;
 
     const float kMinLead   = 1.06f;   // tightest leading before lines touch
@@ -895,14 +1051,17 @@ void DrawFittedText(ImDrawList* dl, ImFont* f, ImVec2 p0, ImVec2 p1,
     // clamped size back UP to min_px after the loop while keeping the wrap from the
     // smaller size that had just failed, so it drew at one size using another
     // size's line breaks.)
-    float line_h = size * lead;
+    // Back to screen pixels to draw.
+    const float draw_sz = size * sc;
+    const float line_h  = size * lead * sc;
+    const float draw_w  = box_w * sc;
     float y = p0.y;
     for (auto& wl : lines) {
         if (y + line_h > p1.y + 1.0f) break;
         if (wl.para_end)
-            dl->AddText(f, size, ImVec2(p0.x, y), col, wl.text.c_str());   // last line: left-aligned
+            dl->AddText(f, draw_sz, ImVec2(p0.x, y), col, wl.text.c_str());   // last line: left-aligned
         else
-            DrawJustifiedLine(dl, f, size, p0.x, box_w, y, wl.text, col);  // body line: justified
+            DrawJustifiedLine(dl, f, draw_sz, p0.x, draw_w, y, wl.text, col);  // body line: justified
         y += line_h;
     }
 }
@@ -1001,7 +1160,7 @@ ImU32 RampColor(const GradStop* s, int n, float t) {
 }
 
 // style: 0 Silver, 1 Gold, 2 White(flat), 3 Black(flat), 4 Black sheen,
-//        5 White sheen, 6 Crimson sheen
+//        5 White sheen, 6 Crimson sheen, 7 Blue sheen, 8 Green sheen
 void DrawMetallicText(ImDrawList* dl, ImFont* f, ImVec2 pos, float size,
                       const std::string& text, int style, float outline_px) {
     if (!f || text.empty()) return;
@@ -1025,6 +1184,16 @@ void DrawMetallicText(ImDrawList* dl, ImFont* f, ImVec2 pos, float size,
         {0.00f, IM_COL32(244,128,116,255)}, {0.32f, IM_COL32(224, 64, 60,255)},
         {0.55f, IM_COL32(182, 32, 38,255)}, {0.74f, IM_COL32(134, 18, 26,255)},
         {1.00f, IM_COL32( 96, 12, 20,255)} };
+    // Blue and green: the crimson ramp's shape (a bright head, a deep foot) in
+    // their own hue, so the three sheens read as one family.
+    static const GradStop BLU[] = {   // blue
+        {0.00f, IM_COL32(150,196,255,255)}, {0.32f, IM_COL32( 70,132,236,255)},
+        {0.55f, IM_COL32( 34, 82,190,255)}, {0.74f, IM_COL32( 20, 50,138,255)},
+        {1.00f, IM_COL32( 12, 30, 96,255)} };
+    static const GradStop GRN[] = {   // green
+        {0.00f, IM_COL32(156,236,160,255)}, {0.32f, IM_COL32( 72,196, 92,255)},
+        {0.55f, IM_COL32( 34,148, 58,255)}, {0.74f, IM_COL32( 20,104, 40,255)},
+        {1.00f, IM_COL32( 12, 70, 28,255)} };
     // Soft edge colour per style (for the legibility outline).
     int er, eg, eb;
     switch (style) {
@@ -1032,6 +1201,8 @@ void DrawMetallicText(ImDrawList* dl, ImFont* f, ImVec2 pos, float size,
         case 4: er =  0; eg =  0; eb =  0; break;   // black sheen
         case 5: er = 58; eg = 60; eb = 70; break;   // white sheen
         case 6: er = 50; eg = 10; eb = 14; break;   // crimson sheen
+        case 7: er = 10; eg = 20; eb = 56; break;   // blue sheen
+        case 8: er = 10; eg = 44; eb = 18; break;   // green sheen
         default:er = 38; eg = 40; eb = 50; break;   // silver / white flat
     }
 
@@ -1062,6 +1233,8 @@ void DrawMetallicText(ImDrawList* dl, ImFont* f, ImVec2 pos, float size,
         case 4: stops = BLK; break;
         case 5: stops = WHT; break;
         case 6: stops = CRM; break;
+        case 7: stops = BLU; break;
+        case 8: stops = GRN; break;
         default: stops = SIL; break;
     }
 
@@ -1088,12 +1261,13 @@ int ResolveNameStyle() {
         bool light = (st.cat != CAT_MONSTER) || (st.cat == CAT_MONSTER && st.frame == FRAME_XYZ);
         return light ? 0 /*Silver*/ : 3 /*Black*/;
     }
-    // 1->0 Silver 2->1 Gold 3->2 White 4->3 Black 5->4 BlackSheen 6->5 WhiteSheen 7->6 CrimsonSheen
+    // 1->0 Silver 2->1 Gold 3->2 White 4->3 Black 5->4 BlackSheen 6->5 WhiteSheen
+    // 7->6 CrimsonSheen 8->7 BlueSheen 9->8 GreenSheen
     return st.name_style - 1;
 }
 // Styles that fill the glyphs with the chrome texture (Silver, Gold, and the
 // tinted-sheen colours). White(2)/Black(3) are flat.
-bool IsTexturedStyle(int s) { return s == 0 || s == 1 || s == 4 || s == 5 || s == 6; }
+bool IsTexturedStyle(int s) { return s == 0 || s == 1 || (s >= 4 && s <= 8); }
 
 // Spell/Trap type line: "[ Trap Card <icon> ]" — right-aligned, with the
 // property icon composited inline. Returns nothing; draws into dl.
@@ -1161,10 +1335,8 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
     };
 
     auto drawArt = [&]() {
-        float al = st.pendulum && isMon ? lay::PART_L : lay::ART_L;
-        float at = st.pendulum && isMon ? lay::PART_T : lay::ART_T;
-        float ar = st.pendulum && isMon ? lay::PART_R : lay::ART_R;
-        float ab = st.pendulum && isMon ? lay::PART_B : lay::ART_B;
+        const ArtWin aw_ = ArtWindow();
+        float al = aw_.l, at = aw_.t, ar = aw_.r, ab = aw_.b;
         ImVec2 amin(X(al), Y(at)), amax(X(ar), Y(ab));
         int aw = 0, ah = 0;
         ImTextureID art = (st.art_path[0]) ? textures::GetExternal(st.art_path, &aw, &ah) : (ImTextureID)0;
@@ -1263,6 +1435,8 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
                 case 4: er =  0; eg =  0; eb =  0; break;  // black sheen
                 case 5: er = 58; eg = 60; eb = 70; break;  // white sheen
                 case 6: er = 50; eg = 10; eb = 14; break;  // crimson sheen
+                case 7: er = 10; eg = 20; eb = 56; break;  // blue sheen
+                case 8: er = 10; eg = 44; eb = 18; break;  // green sheen
                 default:er = 38; eg = 40; eb = 50; break;  // silver
             }
             ImU32 e = IM_COL32(er, eg, eb, 84);
@@ -1286,6 +1460,12 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
             float ocx = (x0 + x1) * 0.5f, ocy = (y0 + y1) * 0.5f;
             float h = side * 0.5f * lay::ORB_SCALE_LINK;
             x0 = ocx - h; x1 = ocx + h; y0 = ocy - h; y1 = ocy + h;
+        } else if (IsBoxed()) {
+            const float h = side * 0.5f * lay::ORB_SCALE_BOX;
+            const float ocx = X(lay::ORB_RIGHT_BOX) - h, ocy = Y(lay::ORB_CY_BOX);
+            x0 = ocx - h; x1 = ocx + h; y0 = ocy - h; y1 = ocy + h;
+        } else if (st.cat == CAT_MONSTER && st.pendulum) {
+            x1 = X(lay::ORB_RIGHT_PEND); x0 = x1 - side;
         }
         int ow=0, oh=0;
         ImTextureID orb = HeldExternal(AttrPath().c_str(),
@@ -1302,10 +1482,18 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
             float side = card_w * lay::PIP_SIDE;
             float gap  = side * 1.08f;
             float cy   = Y(lay::PIP_CY);
+            // Each star drawn a little larger than the slot it is spaced by,
+            // grown about its own centre: on a printed card the twelve all but
+            // touch, and at side-to-side spacing ours left a clear gap between
+            // every pair. Spacing, and so where the row starts and ends, is
+            // unchanged.
+            const float draw = side * lay::PIP_GROW;
+            const float grow = (draw - side) * 0.5f;
             for (int i = 0; i < n; ++i) {
                 float cx = isXyz ? (X(lay::PIP_L) + i * gap)
                                  : (X(lay::PIP_R) - i * gap - side);
-                dl->AddImage(pip, ImVec2(cx, cy - side * 0.5f), ImVec2(cx + side, cy + side * 0.5f));
+                dl->AddImage(pip, ImVec2(cx - grow, cy - draw * 0.5f),
+                                  ImVec2(cx + side + grow, cy + draw * 0.5f));
             }
         }
     }
@@ -1323,18 +1511,47 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
     ImFont* bodyFont = (isMon && st.frame == 0) ? OrUI(fFlavor, fonts::Serif)
                                                 : OrUI(fRules, fonts::Serif);
 
-    if (isMon && st.pendulum && st.pend_text[0]) {
-        DrawFittedText(dl, bodyFont,
-                       ImVec2(X(lay::PEND_L), Y(lay::PEND_T)),
-                       ImVec2(X(lay::PEND_R), Y(lay::PEND_B)),
-                       st.pend_text, inkText, PX(17), PX(8), 1.80f);
+    if (isMon && st.pendulum && st.frame != FRAME_LINK) {
+        // The scales are drawn whether or not the Pendulum box has text yet —
+        // they used to wait for the first letter of it, so a new Pendulum card
+        // showed no numerals at all.
+        if (st.pend_text[0])
+            DrawFittedText(dl, OrUI(fRules, fonts::Serif),
+                           ImVec2(X(lay::PEND_L), Y(lay::PEND_T)),
+                           ImVec2(X(lay::PEND_R), Y(lay::PEND_B)),
+                           st.pend_text, inkText, lay::PEND_TEXT_MAX, 10.0f, lay::CARD_LEAD, sc);
         ImFont* fa = OrUI(fName, fonts::Numeral);
         char b[8]; std::snprintf(b, sizeof(b), "%d", st.blue_scale);
         char r[8]; std::snprintf(r, sizeof(r), "%d", st.red_scale);
-        float yy = Y(0.660f);
-        dl->AddText(fa, PX(40), ImVec2(X(0.090f), yy), IM_COL32(40,80,200,255), b);
-        float rw = fa->CalcTextSizeA(PX(40), FLT_MAX, 0, r).x;
-        dl->AddText(fa, PX(40), ImVec2(X(0.910f) - rw, yy), IM_COL32(200,40,40,255), r);
+        // Centred under each scale gem (blue left, red right), dark ink as
+        // printed. They used to start at the gems' own height and sat on them.
+        const float nsz = PX(46);
+        const float yy  = Y(0.6905f);
+        const ImU32 ink = IM_COL32(20, 18, 22, 255);
+        const float bw  = fa->CalcTextSizeA(nsz, FLT_MAX, 0, b).x;
+        const float rw  = fa->CalcTextSizeA(nsz, FLT_MAX, 0, r).x;
+        dl->AddText(fa, nsz, ImVec2(X(0.1035f) - bw * 0.5f, yy), ink, b);
+        dl->AddText(fa, nsz, ImVec2(X(0.8965f) - rw * 0.5f, yy), ink, r);
+    }
+
+    if (IsBoxed()) {
+        // Manifest / Ambush: the word under the Continuous icon is fixed by
+        // the typing, and the box beside it takes the Spell / Trap text the
+        // way a Pendulum box does (same height, same face and leading).
+        ImFont* fl = OrUI(fType, fonts::Label);
+        const char* word = st.mtype == 1 ? "Spell" : "Trap";
+        const float lsz  = PX(lay::BOX_WORD_SIZE);
+        float lw = fl->CalcTextSizeA(lsz, FLT_MAX, 0.0f, word).x;
+        float ls = lsz;
+        const float room = PX(lay::BOX_WORD_ROOM);
+        if (lw > room) { ls *= room / lw; lw = room; }
+        dl->AddText(fl, ls, ImVec2(X(lay::BOX_WORD_CX) - lw * 0.5f, Y(lay::BOX_WORD_CY) - ls * 0.5f),
+                    inkText, word);
+        if (st.pend_text[0])
+            DrawFittedText(dl, OrUI(fRules, fonts::Serif),
+                           ImVec2(X(lay::BOX_L), Y(lay::BOX_T)),
+                           ImVec2(X(lay::BOX_R), Y(lay::BOX_B)),
+                           st.pend_text, inkText, lay::PEND_TEXT_MAX, 10.0f, lay::CARD_LEAD, sc);
     }
 
     {
@@ -1344,7 +1561,7 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
         // way down so they wrap inside the box instead of overflowing it.
         DrawFittedText(dl, bodyFont,
                        ImVec2(X(lay::EFF_L), Y(t)), ImVec2(X(lay::EFF_R), Y(b)),
-                       st.desc[0] ? st.desc : "", inkText, PX(13.5f), PX(8), 1.80f);
+                       st.desc[0] ? st.desc : "", inkText, lay::DESC_MAX, 9.0f, lay::CARD_LEAD, sc);
     }
 
     if (isMon) {
@@ -1352,8 +1569,9 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
         float asz = PX(lay::ATK_MAX);
         // Where the values stand: this frame's measured label baseline.
         const int   fi   = (st.frame >= 0 && st.frame < 9) ? st.frame : 1;
-        const float base = Y((st.pendulum && st.frame != FRAME_LINK ? lay::STAT_BASE_PEND
-                                                                   : lay::STAT_BASE[fi]) / 1185.0f);
+        const float base = Y((IsBoxed() ? lay::BOX_STAT_BASE
+                            : WideArt() && st.frame != FRAME_LINK ? lay::STAT_BASE_PEND
+                                                                  : lay::STAT_BASE[fi]) / 1185.0f);
         std::string atkv = st.atk_q ? "?" : std::to_string(st.atk);
         if (st.frame == FRAME_LINK) {
             // The Link template bakes "ATK/", "LINK-" and the divider, so we draw ONLY
@@ -1381,7 +1599,7 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
             // The monster frames carry baked "ATK/" "DEF/" labels + divider — so we
             // render ONLY the numbers, right-aligned to sit after each baked label.
             const float top = TopForBaseline(fa, asz, base);
-            const float sx  = st.pendulum ? lay::STAT_SHIFT_PEND : 0.0f;
+            const float sx  = WideArt() ? lay::STAT_SHIFT_PEND : 0.0f;
             std::string defv = st.def_q ? "?" : std::to_string(st.def);
             for (int k = 0; k < 2; ++k) {
                 const std::string& v = k ? defv : atkv;
@@ -1399,7 +1617,9 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
         // the id code is anchored the same way to land on the identical baseline.
         ImFont* fs  = OrUI(fName, fonts::Caption);
         ImU32   bc  = nameWhite ? IM_COL32(235,235,235,255) : IM_COL32(20,20,20,255);
-        float   bcy = Y(lay::BOT_Y) + PX(4);     // shared horizontal line
+        const float drop = IsBoxed() ? lay::BOT_DROP_BOX
+                         : (st.cat == CAT_MONSTER && st.pendulum) ? lay::BOT_DROP_PEND : 0.0f;
+        float   bcy = Y(lay::BOT_Y + drop) + PX(4);     // shared horizontal line
         float   bsz = PX(18.7f);                 // set code +10%; id code matches
         char pc[16]; std::snprintf(pc, sizeof(pc), "%08d", st.passcode);
         dl->AddText(fs, bsz, ImVec2(X(0.075f), bcy - bsz * 0.5f), bc, pc);
@@ -1443,23 +1663,66 @@ std::string LowerStr(std::string s) {
     return s;
 }
 
-// Resolve the active target .cdb path (blank name => kaidan-cdb).
-std::string CdbPath() {
-    std::string stem = fs::path(TrimStr(st.cdb_name)).stem().string();
-    if (stem.empty()) stem = "kaidan-cdb";
-    return (fs::path(card_db::ExpansionsDir()) / (stem + ".cdb")).string();
+// The target's name as the picker shows it: its path under Expansions/, with
+// forward slashes and no ".cdb" ("kaidan-cdb", "My Set/monsters"), or under
+// the downloaded repositories, starting "repositories/" ("repositories/
+// aimerscustoms/Daedra"). Blank or anything that tries to climb out means
+// kaidan-cdb.
+std::string CdbRel(const char* name) {
+    std::string r = TrimStr(name ? name : "");
+    std::replace(r.begin(), r.end(), '\\', '/');
+    if (r.size() > 4 && LowerStr(r.substr(r.size() - 4)) == ".cdb") r.resize(r.size() - 4);
+    while (!r.empty() && r.front() == '/') r.erase(r.begin());
+    if (r.empty() || r.find("..") != std::string::npos || r.find(':') != std::string::npos)
+        r = "kaidan-cdb";
+    return r;
 }
 
-// List existing .cdb file stems in Expansions/.
+constexpr const char* kRepoPrefix = "repositories/";
+bool IsRepoCdb(const std::string& rel) {
+    return LowerStr(rel).rfind(kRepoPrefix, 0) == 0;
+}
+
+// Resolve the active target .cdb path (blank name => kaidan-cdb).
+std::string CdbPath() {
+    const std::string rel = CdbRel(st.cdb_name);
+    if (IsRepoCdb(rel)) return fs::path(rel + ".cdb").string();   // beside the game, like the sync
+    return (fs::path(card_db::ExpansionsDir()) / fs::path(rel + ".cdb")).string();
+}
+
+// Every .cdb under Expansions/, subfolders included, then every one in the
+// downloaded repositories, by CdbRel name. kaidan-cdb is always first and
+// always offered — saving to it creates it — and nothing is listed that is
+// not a real file.
+void CollectCdbs(const fs::path& root, const std::string& prefix, std::vector<std::string>& out) {
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) return;
+    std::vector<std::string> found;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+         it != end; it.increment(ec)) {
+        if (ec) break;
+        if (!it->is_regular_file(ec) || LowerStr(it->path().extension().string()) != ".cdb") continue;
+        // The highlight overlay is a text table, not a card database.
+        if (LowerStr(it->path().filename().string()) == "kaidan-text-highlight.cdb") continue;
+        std::string rel = fs::relative(it->path(), root, ec).generic_string();
+        if (ec || rel.empty()) { ec.clear(); continue; }
+        rel = CdbRel((prefix + rel).c_str());
+        if (rel != "kaidan-cdb") found.push_back(rel);
+    }
+    std::sort(found.begin(), found.end(), [](const std::string& a, const std::string& b) {
+        return LowerStr(a) < LowerStr(b);
+    });
+    out.insert(out.end(), found.begin(), found.end());
+}
 std::vector<std::string> ListCdbs() {
     std::vector<std::string> out;
-    std::error_code ec;
-    if (fs::exists(card_db::ExpansionsDir(), ec))
-        for (auto& e : fs::directory_iterator(card_db::ExpansionsDir(), ec))
-            if (e.path().extension() == ".cdb") out.push_back(e.path().stem().string());
-    std::sort(out.begin(), out.end());
+    out.push_back("kaidan-cdb");
+    CollectCdbs(card_db::ExpansionsDir(), "", out);
+    CollectCdbs("repositories", kRepoPrefix, out);
     return out;
 }
+std::vector<std::string> g_cdb_list;      // ListCdbs(), refreshed once a second
+double                   g_cdb_list_t = -10.0;   // ...or at once after a Create
 
 // Create (or ensure) an empty EdoPro-schema .cdb at path.
 bool CreateCdb(const std::string& path, std::string& err) {
@@ -1564,8 +1827,9 @@ void LoadProjectCfg() {
         if (eq == std::string::npos) continue;
         std::string k = TrimStr(line.substr(0, eq));
         std::string v = TrimStr(line.substr(eq + 1));
-        if      (k == "cdb"     && !v.empty()) std::snprintf(st.cdb_name,    sizeof(st.cdb_name),    "%s", v.c_str());
-        else if (k == "setname" && !v.empty()) std::snprintf(st.setname,     sizeof(st.setname),     "%s", v.c_str());
+        // "cdb" is not restored: the editor always opens on kaidan-cdb, and
+        // another database is picked from Target Database each time.
+        if (k == "setname" && !v.empty()) std::snprintf(st.setname,     sizeof(st.setname),     "%s", v.c_str());
         else if (k == "archetypes")            std::snprintf(st.archetypes,  sizeof(st.archetypes),  "%s", v.c_str());
         else if (k == "auto_open")             g_auto_open_script = (v == "1" || v == "true");
         else if (k == "export_w")              { int n = std::atoi(v.c_str()); if (n >= 64 && n <= 4096) g_export_w = n; }
@@ -1870,7 +2134,23 @@ bool SaveToCdb(std::string& err) {
         std::string desc = st.desc;
         if (st.cat == CAT_MONSTER && st.pendulum && st.pend_text[0])
             desc = std::string("[ Pendulum Effect ]\n") + st.pend_text +
-                   "\n----------------------------------------\n" + desc;
+                   "\n----------------------------------------\n[ Monster Effect ]\n" + desc;
+        else if (IsBoxed() && st.pend_text[0])     // same shape, its own heading
+            desc = std::string(st.mtype == 1 ? "[ Spell Effect ]\n" : "[ Trap Effect ]\n") +
+                   st.pend_text +
+                   "\n----------------------------------------\n[ Monster Effect ]\n" + desc;
+        // Written with \r\n, as official databases are: that is what marks a
+        // break as one the author typed when the card is opened again.
+        {
+            std::string crlf;
+            crlf.reserve(desc.size() + 16);
+            for (char ch : desc) {
+                if (ch == '\r') continue;
+                if (ch == '\n') crlf += '\r';
+                crlf += ch;
+            }
+            desc.swap(crlf);
+        }
         // ygopro-core dislikes NULL/empty text columns — every string must hold at
         // least one character, so any empty value is written as a single space.
         auto NE = [](const char* v) -> const char* { return (v && v[0]) ? v : " "; };
@@ -1958,6 +2238,22 @@ bool SaveToCdb(std::string& err) {
         }
     }
 
+    // The hand-typed type line parts, beside the art. Removed when both are empty
+    // so a card that drops its custom race does not get it back on reload.
+    {
+        const std::string tp = TypingSidecar(id);
+        std::error_code tec;
+        if (st.cat == CAT_MONSTER && (st.race_custom[0] || st.type_custom[0])) {
+            fs::create_directories(fs::path(tp).parent_path(), tec);
+            std::ofstream tf(tp, std::ios::out | std::ios::trunc);
+            if (tf) tf << "race=" << st.race_custom << "\n" << "type=" << st.type_custom << "\n";
+            TypingCachePush("ce_cache_races", st.race_custom);
+            TypingCachePush("ce_cache_types", st.type_custom);
+        } else {
+            fs::remove(tp, tec);
+        }
+    }
+
     // Generate the card's Lua script if one doesn't exist yet (never overwrite, so
     // re-exporting updated art/text preserves your scripting work).
     g_script_created = false;
@@ -2030,6 +2326,28 @@ void PollLibraryFreshness() {
         RefreshLibrary();
 }
 
+// Card text as read from a database, with only its REAL line breaks kept.
+// "\r\n" is a typed break (official databases, and this editor since it stopped
+// storing soft wraps). A lone "\n" is one too unless it was a soft wrap an older
+// save of this editor wrote into the text — those are told apart the way the old
+// re-flow told them apart (IsParagraphStart) and become spaces again.
+std::string LoadedCardText(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    const bool has_crlf = in.find("\r\n") != std::string::npos;
+    for (size_t i = 0; i < in.size(); ++i) {
+        const char ch = in[i];
+        if (ch == '\r') continue;
+        if (ch == '\n') {
+            const bool typed = has_crlf || (i > 0 && in[i - 1] == '\r') ||
+                               IsParagraphStart(in.c_str(), (int)in.size(), (int)i + 1);
+            if (!typed) { out += ' '; continue; }
+        }
+        out += ch;
+    }
+    return out;
+}
+
 bool LoadCardFromCdb(uint32_t id, std::string& err) {
     sqlite3* db = nullptr;
     if (sqlite3_open(CdbPath().c_str(), &db) != SQLITE_OK) {
@@ -2078,6 +2396,7 @@ bool LoadCardFromCdb(uint32_t id, std::string& err) {
         st.ab_union  = (type & TYPE_UNION)  != 0;
         st.ab_gemini = (type & TYPE_GEMINI) != 0;
         st.ab_astral = (type & TYPE_ASTRAL) != 0;
+        st.mtype     = (type & TYPE_MANIFEST) ? 1 : (type & TYPE_AMBUSH) ? 2 : 0;
         for (int i = 0; i < (int)(sizeof(kAttrMask)/sizeof(kAttrMask[0])); ++i)
             if (attr & kAttrMask[i]) { st.attribute = i; break; }
         for (int i = 1; i < card_db::kRaceCount; ++i)
@@ -2123,7 +2442,32 @@ bool LoadCardFromCdb(uint32_t id, std::string& err) {
                 return v;
             };
             std::snprintf(st.name, sizeof(st.name), "%s", col(0).c_str());
-            std::snprintf(st.desc, sizeof(st.desc), "%s", col(1).c_str());
+            std::string d = LoadedCardText(col(1));
+            // A Pendulum card's database text carries both boxes; give each
+            // its own field again.
+            // Manifest / Ambush cards carry theirs under "[ Spell Effect ]" /
+            // "[ Trap Effect ]" in the same shape.
+            st.pend_text[0] = '\0';
+            size_t ph = d.find("[ Pendulum Effect ]");
+            size_t hl = 19;
+            if (ph == std::string::npos) { ph = d.find("[ Spell Effect ]"); hl = 16; }
+            if (ph == std::string::npos) { ph = d.find("[ Trap Effect ]");  hl = 15; }
+            const size_t dv = d.find("\n----");
+            if (ph != std::string::npos && dv != std::string::npos && dv > ph) {
+                std::string pt = d.substr(ph + hl, dv - (ph + hl));
+                while (!pt.empty() && (pt.front() == '\n' || pt.front() == ' ')) pt.erase(pt.begin());
+                while (!pt.empty() && (pt.back() == '\n' || pt.back() == ' ')) pt.pop_back();
+                std::snprintf(st.pend_text, sizeof(st.pend_text), "%s", pt.c_str());
+                size_t rest = d.find('\n', dv + 1);
+                d = (rest == std::string::npos) ? std::string() : d.substr(rest + 1);
+                const char* kMon = "[ Monster Effect ]";
+                if (d.rfind(kMon, 0) == 0) {
+                    size_t nl2 = d.find('\n');
+                    d = (nl2 == std::string::npos) ? std::string() : d.substr(nl2 + 1);
+                }
+                while (!d.empty() && d.front() == '\n') d.erase(d.begin());
+            }
+            std::snprintf(st.desc, sizeof(st.desc), "%s", d.c_str());
             for (int i = 0; i < 16; ++i)
                 std::snprintf(st.strs[i], sizeof(st.strs[i]), "%s", col(2+i).c_str());
         }
@@ -2186,6 +2530,19 @@ bool LoadCardFromCdb(uint32_t id, std::string& err) {
                 else if (k == "u1")   st.art_u1 = (float)std::atof(v.c_str());
                 else if (k == "v1")   st.art_v1 = (float)std::atof(v.c_str());
             }
+        }
+    }
+    // Hand-typed type line parts, if this card has any.
+    st.race_custom[0] = st.type_custom[0] = '\0';
+    {
+        std::ifstream tf(TypingSidecar(id));
+        std::string line;
+        while (tf && std::getline(tf, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.rfind("race=", 0) == 0)
+                std::snprintf(st.race_custom, sizeof(st.race_custom), "%s", line.c_str() + 5);
+            else if (line.rfind("type=", 0) == 0)
+                std::snprintf(st.type_custom, sizeof(st.type_custom), "%s", line.c_str() + 5);
         }
     }
     textures::Invalidate(id);      // show this card's art in the preview
@@ -2331,7 +2688,7 @@ void BuildMetallicNameTexture(const std::string& text, int style, float refSize)
     //    Silver(0) uses the chrome directly; the others map luminance through a
     //    {dark -> bright} ramp so the diagonal sheen is preserved in colour.
     struct Tint { int d[3], b[3]; };
-    static const Tint T[7] = {
+    static const Tint T[9] = {
         {{0,0,0},{0,0,0}},                    // 0 silver (identity, unused)
         {{120,80,18},{255,242,175}},          // 1 gold
         {{0,0,0},{0,0,0}},                    // 2 white flat (not textured)
@@ -2339,6 +2696,8 @@ void BuildMetallicNameTexture(const std::string& text, int style, float refSize)
         {{6,6,8},{125,128,138}},              // 4 black sheen (near-black + steel sheen)
         {{198,200,208},{255,255,255}},        // 5 white sheen (pearl)
         {{60,8,14},{232,66,74}},              // 6 crimson sheen
+        {{10,26,84},{120,176,255}},           // 7 blue sheen
+        {{10,60,24},{126,226,132}},           // 8 green sheen
     };
     std::vector<unsigned char> out((size_t)W * H * 4);
     int mw = g_chrome.w, mh = g_chrome.h;
@@ -2352,7 +2711,7 @@ void BuildMetallicNameTexture(const std::string& text, int style, float refSize)
             unsigned char r, g, b;
             if (style == 0) { r = m[0]; g = m[1]; b = m[2]; }   // silver = chrome as-is
             else {
-                const Tint& t = T[(style >= 0 && style < 7) ? style : 0];
+                const Tint& t = T[(style >= 0 && style < 9) ? style : 0];
                 float l = (m[0] + m[1] + m[2]) / 3.0f / 255.0f;
                 r = (unsigned char)(t.d[0] + (t.b[0] - t.d[0]) * l);
                 g = (unsigned char)(t.d[1] + (t.b[1] - t.d[1]) * l);
@@ -2794,7 +3153,7 @@ void RenderForm() {
     {
         beginCol(third, "Name Style", false,
                  "The finish of the printed name. Auto picks the usual colour for the card's frame.");
-        ui::skin::DpCombo("ce_nstyle", &st.name_style, kNameStyleItems, 8, third, fieldh);
+        ui::skin::DpCombo("ce_nstyle", &st.name_style, kNameStyleItems, 10, third, fieldh);
         ImGui::EndGroup();
     }
     ImGui::SameLine(0, g);
@@ -2806,18 +3165,27 @@ void RenderForm() {
         // a new file is a once-per-project act and has moved to Advanced.
         beginCol(third, "Target Database", false,
                  "The .cdb file this card is saved into. The Library on the right lists "
-                 "the cards already in it. Create a new one under Advanced.");
-        std::vector<std::string> cdbs = ListCdbs();
+                 "the cards already in it. Create a new one under Advanced. Databases "
+                 "under repositories/ come from a downloaded repository: a save there "
+                 "is replaced when that repository updates the same file.");
+        // Listed from the disk (cached for a second — it walks every subfolder
+        // of Expansions/). Only real files appear, plus kaidan-cdb, which a save
+        // creates. A target whose file has gone falls back to kaidan-cdb rather
+        // than being listed as a name with nothing behind it.
+        if (ImGui::GetTime() - g_cdb_list_t > 1.0) { g_cdb_list = ListCdbs(); g_cdb_list_t = ImGui::GetTime(); }
+        const std::vector<std::string>& cdbs = g_cdb_list;
         std::vector<const char*> items;
         int sel = -1;
-        std::string cur = fs::path(TrimStr(st.cdb_name)).stem().string();
+        const std::string cur = CdbRel(st.cdb_name);
         for (size_t i = 0; i < cdbs.size(); ++i) {
             items.push_back(cdbs[i].c_str());
             if (cdbs[i] == cur) sel = (int)i;
         }
-        // A name typed in Advanced that has no file yet still has to show here,
-        // or the row would claim the save is going somewhere it is not.
-        if (sel < 0 && !cur.empty()) { items.push_back(cur.c_str()); sel = (int)items.size() - 1; }
+        if (sel < 0 && !cdbs.empty()) {
+            std::snprintf(st.cdb_name, sizeof(st.cdb_name), "%s", "kaidan-cdb");
+            sel = 0;
+            RefreshLibrary();
+        }
         if (items.empty()) {
             static const char* none[] = { "(none yet)" };
             int z = 0;
@@ -2828,6 +3196,8 @@ void RenderForm() {
                                      (int)items.size(), third, fieldh) &&
                    sel >= 0 && sel < (int)cdbs.size()) {
             std::snprintf(st.cdb_name, sizeof(st.cdb_name), "%s", cdbs[(size_t)sel].c_str());
+            if (IsRepoCdb(cdbs[(size_t)sel]))
+                ui::skin::Toast("Repository database: saves here are replaced when that repository updates it.");
             // Switching database switches the card list with it. Without this the
             // library kept showing the PREVIOUS file's cards until someone
             // happened to press Refresh — which looks like the file failed to load.
@@ -2902,6 +3272,7 @@ void RenderForm() {
     if (st.cat == CAT_MONSTER) {
         bool isLink = (st.frame == FRAME_LINK);
         if (isLink) st.pendulum = false;                 // Pendulum Links don't exist
+        if (isLink) st.mtype = 0;                        // nor Manifest / Ambush ones
         // Nor do Flip Links: a Link monster can't be Set, so it can never be
         // flipped face-up. CLEAR the flag rather than only greying the box —
         // ticking Flip and THEN switching to Link would otherwise bake TYPE_FLIP
@@ -2946,12 +3317,18 @@ void RenderForm() {
             ImGui::Dummy(ImVec2(full, lblsz + S(7)));
 
             struct Ab { const char* name; bool* flag; bool link_ok; };
+            // Manifest, Ambush and Pendulum are one choice of three (each puts
+            // its own box where the others would), so their chips are read
+            // back into st.mtype / st.pendulum after the loop.
+            bool man = st.mtype == 1, amb = st.mtype == 2;
+            const bool man0 = man, amb0 = amb, pend0 = st.pendulum;
             const Ab abs_[] = {
                 { "Effect",   &st.ab_effect, true  }, { "Tuner",    &st.ab_tuner,  true  },
                 { "Flip",     &st.ab_flip,   false }, { "Pendulum", &st.pendulum,  false },
                 { "Spirit",   &st.ab_spirit, true  }, { "Toon",     &st.ab_toon,   true  },
                 { "Union",    &st.ab_union,  true  }, { "Gemini",   &st.ab_gemini, true  },
                 { "Astral",   &st.ab_astral, true  },
+                { "Manifest", &man,          false }, { "Ambush",   &amb,          false },
             };
             const float x0 = ImGui::GetCursorScreenPos().x;
             float cx = x0, cy = ImGui::GetCursorScreenPos().y;
@@ -2967,7 +3344,62 @@ void RenderForm() {
                 if (off) ImGui::EndDisabled();
                 cx += cw + S(6);
             }
+            if (man && !man0)               { st.mtype = 1; st.pendulum = false; }
+            else if (amb && !amb0)          { st.mtype = 2; st.pendulum = false; }
+            else if (st.pendulum && !pend0) { st.mtype = 0; }
+            else if (!man && !amb)          { st.mtype = 0; }
             ImGui::SetCursorScreenPos(ImVec2(x0, cy + ui::skin::DpChipHeight() + S(10)));
+        }
+
+        // ── Custom typing ─────────────────────────────────────────────────────
+        // A Type / Race or card type the lists do not have, typed once and then
+        // offered as a chip every time after (see TypingCache).
+        {
+            const float chalf = (full - g) * 0.5f;
+            auto custom_col = [&](const char* id, const char* label, const char* tip,
+                                  const char* hint, char* buf, size_t cap,
+                                  const char* key) {
+                beginCol(chalf, label, false, tip);
+                ui::skin::DpTextField(id, buf, cap, chalf, fieldh, 0, hint);
+                if (ImGui::IsItemDeactivatedAfterEdit() && buf[0]) TypingCachePush(key, buf);
+                const std::vector<std::string> list = TypingCache(key);
+                if (!list.empty()) {
+                    ImGui::Dummy(ImVec2(0, S(2)));
+                    const float x0 = ImGui::GetCursorScreenPos().x;
+                    float cx = x0, cy = ImGui::GetCursorScreenPos().y;
+                    ImGui::PushID(id);
+                    int shown = 0;
+                    for (const std::string& v : list) {
+                        if (shown >= 8) break;
+                        const float cw = ui::skin::DpChipWidth(v.c_str());
+                        if (cx > x0 && cx + cw > x0 + chalf) {
+                            cx = x0; cy += ui::skin::DpChipHeight() + S(4);
+                        }
+                        ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+                        const bool on = (v == buf);
+                        ImGui::PushID(shown);
+                        if (ui::skin::DpChip(v.c_str(), v.c_str(), on)) {
+                            if (on) buf[0] = '\0';
+                            else    std::snprintf(buf, cap, "%s", v.c_str());
+                        }
+                        ImGui::PopID();
+                        cx += cw + S(4);
+                        ++shown;
+                    }
+                    ImGui::PopID();
+                    ImGui::SetCursorScreenPos(ImVec2(x0, cy + ui::skin::DpChipHeight()));
+                    ImGui::Dummy(ImVec2(chalf, S(2)));
+                }
+                ImGui::EndGroup();
+            };
+            custom_col("ce_race_c", "Custom Type / Race",
+                       "Printed on the card in place of the Type / Race above. The rules still use the race picked above. Typed names are remembered.",
+                       "e.g. Kaiju", st.race_custom, sizeof(st.race_custom), "ce_cache_races");
+            ImGui::SameLine(0, g);
+            custom_col("ce_type_c", "Custom Card Type",
+                       "An extra type printed after the Type / Race, as in [ Warrior / Kaiju / Effect ]. Typed names are remembered.",
+                       "e.g. Ascended", st.type_custom, sizeof(st.type_custom), "ce_cache_types");
+            ImGui::Dummy(ImVec2(0, S(6)));
         }
 
         // ── ATK / DEF ─────────────────────────────────────────────────────────
@@ -3034,6 +3466,16 @@ void RenderForm() {
                 ImGui::Dummy(ImVec2(full, lblsz + S(7)));
             }
             ReflowedInput("##pend", st.pend_text, sizeof(st.pend_text), S(72));
+        }
+        // Manifest / Ambush: just the box's text. The word under the icon is
+        // set by the typing (Spell / Trap) and there are no scales.
+        if (IsBoxed() && SectionBand(st.mtype == 1 ? "MANIFEST" : "AMBUSH")) {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            ui::skin::TrackedText(dl, fb, lblsz, p,
+                                  theme::U32(theme::HEX_DP_MUTED, 1.0f),
+                                  st.mtype == 1 ? "SPELL EFFECT" : "TRAP EFFECT", S(2.1f));
+            ImGui::Dummy(ImVec2(full, lblsz + S(7)));
+            ReflowedInput("##mbox", st.pend_text, sizeof(st.pend_text), S(72));
         }
     }
 
@@ -3254,16 +3696,28 @@ void RenderForm() {
             // than beside the field you pick one with every day. Typing a name
             // and pressing CREATE makes the file and points the save at it; the
             // Target Database dropdown up top then shows it.
+            // Its own buffer: typing here used to retarget the save letter by
+            // letter, before any file existed, which is how a name with no
+            // database behind it ended up stuck in the Target Database list.
+            // A folder is allowed ("My Set/monsters" makes My Set/).
+            static char new_cdb[256] = "";
             const float ubw = S(96);
             beginCol(half, "New Database Name");
-            ui::skin::DpTextField("ce_cdb", st.cdb_name, sizeof(st.cdb_name),
+            ui::skin::DpTextField("ce_cdb", new_cdb, sizeof(new_cdb),
                                   half - ubw - S(8), fieldh, 0, "kaidan-custom");
             ImGui::SameLine(0, S(8));
-            if (ui::skin::DpButton("ce_usecdb", "Create", ubw, fieldh, false)) {
+            const bool can_make = TrimStr(new_cdb)[0] != '\0';
+            if (!can_make) ImGui::BeginDisabled();
+            if (ui::skin::DpButton("ce_usecdb", "Create", ubw, fieldh, false) && can_make) {
+                std::snprintf(st.cdb_name, sizeof(st.cdb_name), "%s", CdbRel(new_cdb).c_str());
                 std::string err, path = CdbPath();
-                if (CreateCdb(path, err)) { Status("Using " + path); RefreshLibrary(); }
+                std::error_code mec;
+                fs::create_directories(fs::path(path).parent_path(), mec);
+                if (CreateCdb(path, err)) { Status("Using " + path); new_cdb[0] = '\0';
+                                            g_cdb_list_t = -10.0; RefreshLibrary(); }
                 else                      Status("Create failed: " + err);
             }
+            if (!can_make) ImGui::EndDisabled();
             ImGui::EndGroup();
         }
 
@@ -3507,6 +3961,67 @@ void TrimFrameBleed(const char* path, float& fl, float& ft, float& fr, float& fb
     if (cutB) fb -= (float)cutB / (float)H;
 }
 
+// When the frame changes shape under a card that already has its art cropped
+// (Effect -> Pendulum / Manifest / Ambush, or back), the crop was cut for the
+// OLD window and would be stretched into the new one: a square crop squashed
+// flat into the wide window, a wide one pulled tall into the square. Instead
+// the crop is re-cut to the new window's shape inside the old one, about its
+// centre: going wide trims the top and bottom, going square trims the sides,
+// so the art keeps its proportions and only grows to fill. Flipping straight
+// back puts the earlier crop back exactly, so trying a type costs nothing.
+//
+// Only a frame change with the same art and an untouched crop counts: loading
+// a card, choosing new art or editing the crop also changes the shape or the
+// crop in the same frame, and those are resynced rather than re-cut.
+void KeepArtFitOnReshape() {
+    static int   s_shape = -1;
+    static char  s_path[sizeof(st.art_path)] = {0};
+    static bool  s_crop = false;
+    static float s_uv[4] = {0, 0, 1, 1};
+    static int   s_undo_from = -1, s_undo_to = -1;
+    static float s_undo_before[4], s_undo_after[4];
+
+    const int shape = ArtShape();
+    float uv[4] = { st.art_u0, st.art_v0, st.art_u1, st.art_v1 };
+    auto same4 = [](const float* a, const float* b) {
+        return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+    };
+    const bool reshaped = s_shape >= 0 && shape != s_shape
+                       && std::strcmp(s_path, st.art_path) == 0
+                       && s_crop == st.art_crop && same4(s_uv, uv)
+                       && st.art_crop && st.art_path[0]
+                       && !g_autocrop_pending && !g_batch_active;
+    if (reshaped) {
+        int aw = 0, ah = 0;
+        textures::GetExternal(st.art_path, &aw, &ah);
+        if (aw > 0 && ah > 0) {
+            float nu[4];
+            if (s_undo_from == shape && s_undo_to == s_shape && same4(s_undo_after, uv)) {
+                std::memcpy(nu, s_undo_before, sizeof(nu));
+            } else {
+                const float want = ArtAspect(ArtWindow());
+                float w = (uv[2] - uv[0]) * (float)aw, h = (uv[3] - uv[1]) * (float)ah;
+                const float cx = (uv[0] + uv[2]) * 0.5f, cy = (uv[1] + uv[3]) * 0.5f;
+                if (w > 0.0f && h > 0.0f) {
+                    if (w / h > want) w = h * want;      // too wide: trim the sides
+                    else              h = w / want;      // too tall: trim top and bottom
+                }
+                const float hu = w / (float)aw * 0.5f, hv = h / (float)ah * 0.5f;
+                nu[0] = cx - hu; nu[2] = cx + hu; nu[1] = cy - hv; nu[3] = cy + hv;
+                std::memcpy(s_undo_before, uv, sizeof(uv));
+                std::memcpy(s_undo_after, nu, sizeof(nu));
+                s_undo_from = s_shape; s_undo_to = shape;
+            }
+            st.art_u0 = nu[0]; st.art_v0 = nu[1]; st.art_u1 = nu[2]; st.art_v1 = nu[3];
+            std::memcpy(uv, nu, sizeof(uv));
+        }
+    }
+    s_shape = shape;
+    std::snprintf(s_path, sizeof(s_path), "%s", st.art_path);
+    s_crop = st.art_crop;
+    std::memcpy(s_uv, uv, sizeof(uv));
+}
+
 bool AutoCropFullCard(bool announce) {
     if (!st.art_path[0]) return false;
     int aw = 0, ah = 0;
@@ -3519,11 +4034,8 @@ bool AutoCropFullCard(bool announce) {
 
     // Same window the preview will draw into, so a pendulum card's wider art box
     // is lifted with the wider crop and lands back exactly where it came from.
-    const bool isMon = (st.cat == CAT_MONSTER);
-    const float l = (st.pendulum && isMon) ? lay::PART_L : lay::ART_L;
-    const float t = (st.pendulum && isMon) ? lay::PART_T : lay::ART_T;
-    const float r = (st.pendulum && isMon) ? lay::PART_R : lay::ART_R;
-    const float b = (st.pendulum && isMon) ? lay::PART_B : lay::ART_B;
+    const ArtWin win = ArtWindow();
+    const float l = win.l, t = win.t, r = win.r, b = win.b;
 
     float cl = l, ct = t, cr = r, cb = b;
     // Nudge each edge past whatever slice of the frame's inner bevel the nominal
@@ -3576,11 +4088,8 @@ void RenderCropBody() {
     //
     // One number now, derived from the same fractions the preview and the
     // auto-crop use, and every square in this file is measured against it.
-    const bool  crop_pend = (st.pendulum && st.cat == CAT_MONSTER);
-    const float kArtAR    = crop_pend
-        ? (((lay::PART_R - lay::PART_L) * 813.0f) /
-           ((lay::PART_B - lay::PART_T) * 1185.0f))
-        : 1.0f;
+    const bool  crop_pend = WideArt();
+    const float kArtAR    = crop_pend ? ArtAspect(ArtWindow()) : 1.0f;
     // What the art is written out at. The width is fixed; the height follows the
     // window's shape, so a pendulum card exports a rectangle and lands back in
     // its own frame at the size it was cut for.
@@ -3886,7 +4395,8 @@ void RenderCropBody() {
             char lock_sub[72];
             if (crop_pend)
                 std::snprintf(lock_sub, sizeof(lock_sub),
-                              "Pendulum %.2f:1 - matches the wider frame window", kArtAR);
+                              "%s %.2f:1 - matches the wider frame window",
+                              IsBoxed() ? (st.mtype == 1 ? "Manifest" : "Ambush") : "Pendulum", kArtAR);
             else
                 std::snprintf(lock_sub, sizeof(lock_sub),
                               "Square 1:1 - matches the frame window");
@@ -4117,11 +4627,8 @@ void RenderPreview() {
     // same pendulum switch DrawCard does, so the zone always tracks the artwork —
     // including when the frame changes shape.
     {
-        bool isMon_p = (st.cat == CAT_MONSTER);
-        float al = (st.pendulum && isMon_p) ? lay::PART_L : lay::ART_L;
-        float at = (st.pendulum && isMon_p) ? lay::PART_T : lay::ART_T;
-        float ar = (st.pendulum && isMon_p) ? lay::PART_R : lay::ART_R;
-        float ab = (st.pendulum && isMon_p) ? lay::PART_B : lay::ART_B;
+        const ArtWin aw_ = ArtWindow();
+        float al = aw_.l, at = aw_.t, ar = aw_.r, ab = aw_.b;
         float chh = cw * (1185.0f / 813.0f);
         ImVec2 amn(o.x + al * cw, o.y + at * chh);
         ImVec2 amx(o.x + ar * cw, o.y + ab * chh);
@@ -4541,8 +5048,23 @@ void HeaderRow(bool chrome, bool& want_close, ImVec2& drag_delta) {
     // 190/140/120 became 176/124/108, and the row grew by eighty points rather
     // than by a whole button. DpButton fits its caption to the plate, so the
     // narrower ones still read.
-    const float save_w = S(176), exp_w = S(124), new_w = S(108), dup_w = S(112);
-    const float btn_total = save_w + exp_w + new_w + dup_w + S(10) * 3.0f
+    float save_w = S(176), exp_w = S(124), new_w = S(108), dup_w = S(112);
+    float bgap = S(10);
+    // They are laid out from the right edge, and at full width they need some
+    // 560 points: a narrower window used to slide them over the CARD MAKER
+    // title. Whatever room the title leaves is shared out in proportion
+    // instead (the captions shrink with their plates), down to a floor.
+    {
+        const float want  = save_w + exp_w + new_w + dup_w + bgap * 3.0f;
+        const float title = ui::skin::TrackedTextWidth(fh, tsz, "CARD MAKER", S(4.0f));
+        const float room  = fw - title - S(24) - (chrome ? xbw + S(10) : 0.0f);
+        if (room < want) {
+            float k = room / want;
+            if (k < 0.55f) k = 0.55f;
+            save_w *= k; exp_w *= k; new_w *= k; dup_w *= k; bgap *= k;
+        }
+    }
+    const float btn_total = save_w + exp_w + new_w + dup_w + bgap * 3.0f
                           + (chrome ? xbw + S(10) : 0.0f);
     // While Export All is borrowing the form, none of these may touch it.
     const bool busy = g_batch_active;
@@ -4646,18 +5168,18 @@ void HeaderRow(bool chrome, bool& want_close, ImVec2& drag_delta) {
 
     // 2) EXPORT PNG — works on whatever is in the preview right now; no .cdb save
     //    or even an ID/name required (falls back to the passcode, else "card").
-    bx -= exp_w + S(10);
+    bx -= exp_w + bgap;
     ImGui::SetCursorScreenPos(ImVec2(bx, by));
     if (busy) ImGui::BeginDisabled();
     if (ui::skin::DpButton("ce_export", "Export PNG", exp_w, bh, false) && !busy) DoExport();
 
     // 3) DUPLICATE — the card in the form, as a new card.
-    bx -= dup_w + S(10);
+    bx -= dup_w + bgap;
     ImGui::SetCursorScreenPos(ImVec2(bx, by));
     if (ui::skin::DpButton("ce_dup", "Duplicate", dup_w, bh, false) && !busy) DoDuplicate();
 
     // 4) NEW CARD
-    bx -= new_w + S(10);
+    bx -= new_w + bgap;
     ImGui::SetCursorScreenPos(ImVec2(bx, by));
     if (ui::skin::DpButton("ce_new", "New Card", new_w, bh, false) && !busy) DoNew();
     if (busy) ImGui::EndDisabled();
@@ -4745,6 +5267,8 @@ void RenderBody() {
         }
     }
 
+    KeepArtFitOnReshape();
+
     if (g_batch_active) {
         // The batch un-frames each card's art itself, synchronously, the frame
         // it exports it (see BatchStep). Doing it here as well would announce
@@ -4778,10 +5302,10 @@ void RenderBody() {
     // stop it reading as a stray red rule, and overshot into invisible. S(13)
     // with a lit track and a solid grab: still the design port's gold, but a
     // control rather than a decoration.
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,         theme::Col(theme::HEX_BLACK, 0.28f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,       theme::Col(theme::HEX_DP_GOLD, 0.42f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered,theme::Col(theme::HEX_DP_GOLD, 0.72f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, theme::Col(theme::HEX_DP_GOLD_HI, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,         ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,       ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered,ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_ChildBg,             ImVec4(0, 0, 0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize,    S(12.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarRounding, S(5.0f));
@@ -5724,8 +6248,27 @@ void DevJump(const char* title) {
         return;
     }
     // "frame:<n>" / "pend:<0|1>" switch the loaded card's frame.
+    // "cdb:<name>" picks a Target Database, as the combo does.
+    if (s_title.rfind("cdb:", 0) == 0) {
+        std::snprintf(st.cdb_name, sizeof(st.cdb_name), "%s", s_title.c_str() + 4);
+        RefreshLibrary();
+        return;
+    }
     if (s_title.rfind("frame:", 0) == 0) { st.frame = std::atoi(s_title.c_str() + 6); return; }
     if (s_title.rfind("pend:", 0) == 0)  { st.pendulum = std::atoi(s_title.c_str() + 5) != 0; return; }
+    if (s_title.rfind("level:", 0) == 0) { st.level = std::atoi(s_title.c_str() + 6); return; }
+    if (s_title.rfind("mtype:", 0) == 0) { st.mtype = std::atoi(s_title.c_str() + 6); if (st.mtype) st.pendulum = false; return; }
+    if (s_title.rfind("boxtext:", 0) == 0) { std::snprintf(st.pend_text, sizeof(st.pend_text), "%s", s_title.c_str() + 8); return; }
+    if (s_title.rfind("style:", 0) == 0) { st.name_style = std::atoi(s_title.c_str() + 6); return; }
+    if (s_title == "artstate") {
+        int aw = 0, ah = 0;
+        ImTextureID t = st.art_path[0] ? textures::GetExternal(st.art_path, &aw, &ah) : (ImTextureID)0;
+        engine::DebugLog("[editor] art '%s' tex=%d %dx%d has=%d pending=%d crop=%d uv=%.3f,%.3f-%.3f,%.3f\n",
+                         st.art_path, t ? 1 : 0, aw, ah, textures::HasExternal(st.art_path) ? 1 : 0,
+                         g_autocrop_pending ? 1 : 0, st.art_crop ? 1 : 0,
+                         st.art_u0, st.art_v0, st.art_u1, st.art_v1);
+        return;
+    }
     if (s_title == "dirty") {
         engine::DebugLog("[editor] form %s\n", IsDirty() ? "has unsaved changes" : "is unchanged");
         return;

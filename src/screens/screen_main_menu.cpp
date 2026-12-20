@@ -11,6 +11,7 @@
 #include "ui/fonts.hpp"
 #include "ui/settings_overlay.hpp"
 #include "ui/textures.hpp"
+#include "ui/foils.hpp"      // the ace wears its foil
 #include "ui/menu_bg.hpp"
 #include "ui/cutin_fx.hpp"
 #include "ui/editor_window.hpp"   // Card Editor opens in its own window
@@ -21,6 +22,7 @@
 #include "replay.hpp"         // the Replays browser, and starting one
 #include "updater.hpp"        // the "update available" notice
 #include "ui/repo_install.hpp"  // standard repositories: prompt, page, download box
+#include "net/repo_sync.hpp"     // an update waits for a card sync to finish
 #include "util/open_path.hpp" // "Open folder" in the Replays browser
 
 #include "imgui.h"
@@ -1002,13 +1004,17 @@ void ScreenMainMenu::Render(App& app) {
     // re-read them every 2 seconds for as long as the menu was up.
     {
         static uint32_t s_ace = 0;
+        static int      s_ace_foil = 0;
         static uint64_t s_ace_key = ~0ull;
         const bool shown = settings::AceCardShown();
         const uint64_t key = ((uint64_t)deck_store::Revision() << 1) | (shown ? 1u : 0u);
         if (g_ace_stale || key != s_ace_key) {
             g_ace_stale = false;
             s_ace_key = key;
-            s_ace = shown ? deck_ace::ForLastDeck() : 0;
+            std::string foil_key;
+            s_ace = shown ? deck_ace::ForLastDeck(&foil_key) : 0;
+            s_ace_foil = foils::Find(foil_key);
+            if (const char* devf = std::getenv("KAIDAN_DEV_ACE_FOIL")) s_ace_foil = foils::Find(devf);
             // Dev: KAIDAN_DEV_ACE=<passcode> shows that card for this run, without
             // touching anyone's saved ace (screenshot runs of the card).
             if (const char* dev = std::getenv("KAIDAN_DEV_ACE")) s_ace = (uint32_t)std::strtoul(dev, nullptr, 10);
@@ -1238,6 +1244,17 @@ void ScreenMainMenu::Render(App& app) {
                     const float x0 = -hw + cw * u0, x1 = -hw + cw * u1;
                     dl->AddImageQuad(side, proj(x0, -hh), proj(x1, -hh), proj(x1, hh), proj(x0, hh),
                                      ImVec2(su(u0), 0.0f), ImVec2(su(u1), 0.0f), ImVec2(su(u1), 1.0f), ImVec2(su(u0), 1.0f), face);
+                }
+                // The foil the deck gave this copy, on the face only, laid strip
+                // for strip over it so it turns with the card.
+                if (s_ace_foil > 0 && !back) {
+                    for (int si = 0; si < kStrips; ++si) {
+                        const float u0 = (float)si / (float)kStrips, u1 = (float)(si + 1) / (float)kStrips;
+                        const float x0 = -hw + cw * u0, x1 = -hw + cw * u1;
+                        foils::DrawQuad(dl, s_ace_foil, proj(x0, -hh), proj(x1, -hh), proj(x1, hh), proj(x0, hh),
+                                        ImVec2(u0, 0.0f), ImVec2(u1, 0.0f), ImVec2(u1, 1.0f), ImVec2(u0, 1.0f),
+                                        a, ch);
+                    }
                 }
                 // ── Smooth edge ──────────────────────────────────────────────
                 // Image quads have no antialiasing, so a turned card's outline
@@ -1744,9 +1761,15 @@ void ScreenMainMenu::Render(App& app) {
             const ImVec2 p1(p0.x + pw, p0.y + ph);
             dl->AddRectFilled(p0, p1, theme::U32(theme::HEX_BLACK, 0.72f), S(6.0f));
             dl->AddRect(p0, p1, theme::U32(theme::HEX_DP_GOLD, 0.55f), S(6.0f), 0, S(1.2f));
+            // A card sync still running holds the update back: the restart
+            // would cut the sync off half-written, and the download would
+            // share its bandwidth. The panel says so, and its button waits.
+            const bool syncing = net::repo_sync::IsBusy();
             char l1[96], l2[96] = "";
             if (us.phase == updater::Phase::Ready)
                 std::snprintf(l1, sizeof(l1), "Update v%s is ready", us.latest.c_str());
+            else if (us.phase == updater::Phase::Downloading)
+                std::snprintf(l1, sizeof(l1), "Updating to v%s", us.latest.c_str());
             else if (us.phase == updater::Phase::NeedsInstaller)
                 std::snprintf(l1, sizeof(l1), "Version %s is out", us.latest.c_str());
             else
@@ -1758,8 +1781,17 @@ void ScreenMainMenu::Render(App& app) {
                 std::snprintf(l2, sizeof(l2), "%.1f MB download", (double)us.bytes_total / (1024.0 * 1024.0));
             else if (us.phase == updater::Phase::NeedsInstaller)
                 std::snprintf(l2, sizeof(l2), "Too big a jump to patch - get the new installer");
+            else if (us.phase == updater::Phase::Ready && updater::AutoCheck() &&
+                     !updater::AutoRestartAllowed())
+                // Downloaded after the player had gone into a duel or lobby:
+                // no restart sprung on them now, it goes in at the next launch.
+                std::snprintf(l2, sizeof(l2), "Installs the next time you open Kaidan");
+            else if (us.phase == updater::Phase::Ready)
+                std::snprintf(l2, sizeof(l2), "Kaidan will close and reopen on v%s", us.latest.c_str());
             else if (!us.notes.empty())
                 std::snprintf(l2, sizeof(l2), "%.60s", us.notes.c_str());
+            if (syncing && (us.phase == updater::Phase::Available || us.phase == updater::Phase::Ready))
+                std::snprintf(l2, sizeof(l2), "Waiting for the card sync to finish");
             ImFont* ff = fonts::Body ? fonts::Body : ImGui::GetFont();
             dl->AddText(ff, S(16.0f), ImVec2(p0.x + S(14.0f), p0.y + S(10.0f)),
                         theme::U32(theme::HEX_DP_GOLD_HI, 1.0f), l1);
@@ -1778,7 +1810,11 @@ void ScreenMainMenu::Render(App& app) {
                 const char* label = us.phase == updater::Phase::Ready ? "Restart to Update"
                                   : us.phase == updater::Phase::NeedsInstaller ? "Open Download Page"
                                   : "Download Update";
-                if (ui::skin::DpButton("upd_btn", label, bw, bh, true)) {
+                const bool hold = syncing && us.phase != updater::Phase::NeedsInstaller;
+                if (hold) ImGui::BeginDisabled();
+                const bool clicked = ui::skin::DpButton("upd_btn", label, bw, bh, true);
+                if (hold) ImGui::EndDisabled();
+                if (clicked && !hold) {
                     if (us.phase == updater::Phase::Available) updater::StartDownload();
                     else if (us.phase == updater::Phase::Ready) {
                         if (updater::RestartToApply()) app.RequestQuit();

@@ -25,6 +25,8 @@ void     Set(const std::string& deck_name, uint32_t code);
 // The ace of the most recently used deck (deck_store::GetLastDeck). 0 when that
 // deck has no ace set, the ace is no longer in the saved deck, or there is no
 // last deck: nothing is picked in its place (the main menu then shows no card).
-uint32_t ForLastDeck();
+// `foil`, when given, gets the foil key of the first foiled copy of the ace in
+// that deck ("" when no copy is foiled).
+uint32_t ForLastDeck(std::string* foil = nullptr);
 
 } // namespace kaidan::deck_ace

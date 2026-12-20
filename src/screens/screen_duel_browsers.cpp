@@ -1312,10 +1312,12 @@ void ScreenDuel::RenderSelectGrouped(App& app) {
             // that used to live here went with it — it had been unreachable since the
             // build loop took over the filtering.
             if (picked) {
+                // Picked: the cyan the board uses for a chosen card, a light
+                // cyan wash over it, same rim weight as the unpicked ones.
                 cdl->AddRectFilled(cur, ImVec2(cur.x + cardw, cur.y + cardh),
-                                   theme::U32(theme::HEX_GREEN_LIT, 0.22f), S(4.f));
+                                   (kSelectedCyan & ~IM_COL32_A_MASK) | (60u << IM_COL32_A_SHIFT), S(4.f));
                 cdl->AddRect(cur, ImVec2(cur.x + cardw, cur.y + cardh),
-                             theme::U32(theme::HEX_GREEN_LIT), S(4.f), 0, S(4.0f));
+                             kSelectedCyan, S(4.f), 0, S(3.0f));
             } else {
                 // Green for yours, red for theirs — the same language the board
                 // wears, so a candidate reads the same in the list and in the zone

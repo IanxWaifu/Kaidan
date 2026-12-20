@@ -286,6 +286,7 @@ struct ImGui_ImplVulkan_Data
     VkPipeline                  Pipeline;               // pipeline for main render pass (created by app)
 #if defined(KAIDAN_NATIVE_REPLAY) || defined(KAIDAN_NATIVE_VULKAN)
     VkPipeline                  AdditivePipeline;
+    VkPipeline                  MultiplyPipeline;
 #endif
     VkShaderModule              ShaderModuleVert;
     VkShaderModule              ShaderModuleFrag;
@@ -544,6 +545,11 @@ void ImGui_ImplVulkan_SetAdditive(const ImDrawList*, const ImDrawCmd*)
 {
     auto* bd = ImGui_ImplVulkan_GetBackendData();
     vkCmdBindPipeline(bd->RenderState->CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, bd->AdditivePipeline);
+}
+void ImGui_ImplVulkan_SetMultiply(const ImDrawList*, const ImDrawCmd*)
+{
+    auto* bd = ImGui_ImplVulkan_GetBackendData();
+    vkCmdBindPipeline(bd->RenderState->CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, bd->MultiplyPipeline);
 }
 #endif
 
@@ -977,7 +983,7 @@ static void ImGui_ImplVulkan_CreateShaderModules(VkDevice device, const VkAlloca
 typedef void VkPipelineRenderingCreateInfoKHR;
 #endif
 
-static VkPipeline ImGui_ImplVulkan_CreatePipeline(VkDevice device, const VkAllocationCallbacks* allocator, VkPipelineCache pipelineCache, const ImGui_ImplVulkan_PipelineInfo* info, bool additive = false)
+static VkPipeline ImGui_ImplVulkan_CreatePipeline(VkDevice device, const VkAllocationCallbacks* allocator, VkPipelineCache pipelineCache, const ImGui_ImplVulkan_PipelineInfo* info, int blend = 0)
 {
     ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
     ImGui_ImplVulkan_CreateShaderModules(device, allocator);
@@ -1045,7 +1051,13 @@ static VkPipeline ImGui_ImplVulkan_CreatePipeline(VkDevice device, const VkAlloc
     color_attachment[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     color_attachment[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     color_attachment[0].alphaBlendOp = VK_BLEND_OP_ADD;
-    if (additive)
+    if (blend == 2)
+    {
+        color_attachment[0].srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
+        color_attachment[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        color_attachment[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    }
+    if (blend == 1)
     {
         color_attachment[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
         color_attachment[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
@@ -1280,7 +1292,10 @@ void ImGui_ImplVulkan_CreateMainPipeline(const ImGui_ImplVulkan_PipelineInfo* pi
     if (bd->AdditivePipeline)
         vkDestroyPipeline(v->Device, bd->AdditivePipeline, v->Allocator);
     bd->AdditivePipeline = VK_NULL_HANDLE;
-    bd->AdditivePipeline = ImGui_ImplVulkan_CreatePipeline(v->Device, v->Allocator, v->PipelineCache, pipeline_info, true);
+    bd->AdditivePipeline = ImGui_ImplVulkan_CreatePipeline(v->Device, v->Allocator, v->PipelineCache, pipeline_info, 1);
+    if (bd->MultiplyPipeline)
+        vkDestroyPipeline(v->Device, bd->MultiplyPipeline, v->Allocator);
+    bd->MultiplyPipeline = ImGui_ImplVulkan_CreatePipeline(v->Device, v->Allocator, v->PipelineCache, pipeline_info, 2);
 #endif
 }
 
@@ -1307,6 +1322,7 @@ void    ImGui_ImplVulkan_DestroyDeviceObjects()
     if (bd->Pipeline)             { vkDestroyPipeline(v->Device, bd->Pipeline, v->Allocator); bd->Pipeline = VK_NULL_HANDLE; }
 #if defined(KAIDAN_NATIVE_REPLAY) || defined(KAIDAN_NATIVE_VULKAN)
     if (bd->AdditivePipeline) { vkDestroyPipeline(v->Device, bd->AdditivePipeline, v->Allocator); bd->AdditivePipeline = VK_NULL_HANDLE; }
+    if (bd->MultiplyPipeline) { vkDestroyPipeline(v->Device, bd->MultiplyPipeline, v->Allocator); bd->MultiplyPipeline = VK_NULL_HANDLE; }
 #endif
     if (bd->DescriptorPool)       { vkDestroyDescriptorPool(v->Device, bd->DescriptorPool, v->Allocator); bd->DescriptorPool = VK_NULL_HANDLE; }
 }

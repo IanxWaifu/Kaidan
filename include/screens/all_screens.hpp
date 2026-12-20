@@ -3,6 +3,7 @@
 #include "ui/host_dialog.hpp"
 #include "ui/rps.hpp"
 #include "ui/particles.hpp"
+#include "ui/skin.hpp"
 #include "video/video.hpp"
 #include "duel_engine.hpp"
 #include <vector>
@@ -11,6 +12,8 @@
 #include <unordered_map>
 
 namespace kaidan {
+
+struct DeckData;   // deck_store.hpp
 
 struct Card;  // defined in card.hpp; used by the deck editor search
 namespace duel { struct CardInst; }  // defined in duel_state.hpp; used by DrawHoverMeta
@@ -441,6 +444,9 @@ private:
     std::vector<uint32_t> peer_main_;
     std::vector<uint32_t> peer_extra_;
     bool peer_deck_valid_ = false;
+    // Foil keys for the peer's deck, parallel to peer_main_ then peer_extra_
+    // (the DECK line's optional FOILS tail; empty when they have none).
+    std::vector<std::string> peer_foil_;
     // ── Tag (Double) lobby ────────────────────────────────────────────────────
     // The lobby seats people through the roster — TRUE for both modes now. It was
     // `tag_hosting_`, which conflated "has a roster" with "is a Double duel"; the
@@ -482,6 +488,10 @@ private:
     std::vector<uint32_t> slot_main_[4];
     std::vector<uint32_t> slot_extra_[4];
     bool                  slot_deck_valid_[4] = { false, false, false, false };
+    std::vector<std::string> slot_foil_[4];   // as peer_foil_, per roster slot
+    // Hand the duel every deck's foils it knows (see duel::RegisterDeckFoils):
+    // `mine` if given, then the seated slots, then the 1v1 peer.
+    void RegisterDuelFoils(const DeckData* mine);
     bool duel_start_failed_ = false;   // START clicked but no valid peer deck yet
     // Set just before transitioning to Screen::Duel for a REAL match, so OnExit()
     // knows NOT to tear down the connection — without this, lan::Stop() closes
@@ -630,7 +640,9 @@ private:
 
 // ── Deck Editor ───────────────────────────────────────────────────────────────
 // A card entry in a deck: passcode id, display name, and copy count.
-struct DeckEntry { uint32_t id; char name[96]; int count; };
+// foil: key of the foil on THIS copy ("" = none), from assets/ui/foils/foils.cfg.
+// Rides along with the entry through drags, moves and undo, and dies with it.
+struct DeckEntry { uint32_t id; char name[96]; int count; char foil[32] = {}; };
 
 class ScreenDeckEditor final : public IScreen {
 public:
@@ -694,11 +706,7 @@ private:
     // `moved` is what separates them: it records whether the cursor ever left
     // the dead zone while the button was down, which is the only difference
     // between the two.
-    bool  autoscroll_on_     = false;
-    bool  autoscroll_moved_  = false;   // left the dead zone while held
-    bool  autoscroll_held_   = false;   // wheel button still down
-    float autoscroll_ax_     = 0.0f;    // anchor, screen coords
-    float autoscroll_ay_     = 0.0f;
+    ui::skin::Autoscroll autoscroll_;   // middle-click autoscroll on the results
     int  sort_mode_   = 0;       // search sort dropdown (0=Standard,1=Level,2=Atk,3=Def,4=Name)
     int  repo_idx_    = 0;       // REPO dropdown: 0 = All Repos; 1 = Your Cards; 2.. = repository folders
     int  cdb_idx_     = 0;       // CDB dropdown: 0 = All Files; 1.. = a specific .cdb file
@@ -722,6 +730,8 @@ private:
     // Card currently hovered (in search results or deck) → shown in the preview box.
     uint32_t hover_card_ = 0;   // what the preview shows this frame
     uint32_t next_hover_ = 0;   // set during the frame; promoted next frame
+    int      hover_foil_ = 0;        // foil (1-based) of the hovered deck copy
+    int      next_hover_foil_ = 0;
 
     // ── Card-text selection in the previewer (drag to highlight) ───────────────
     // Byte offsets into the displayed card's desc. Pressing Enter while a range is
@@ -748,6 +758,11 @@ private:
     bool show_saveas_dialog_ = false;
     bool show_rename_dialog_ = false;
     bool show_testsettings_dialog_ = false;
+    // Foils window: open while assigning foils; deck left-clicks then apply
+    // foil_pick_ (a foil number, or 0 = take the foil off) instead of removing.
+    bool show_foils_   = false;
+    int  foil_pick_    = -1;     // -1 = nothing picked yet
+    void RenderFoilsWindow(float sw, float sh, float top);
     char rename_buf_[64]     = "";
     // Deck share codes: the import box.
     bool show_import_dialog_ = false;
@@ -940,6 +955,15 @@ private:
     void RenderCardMenu(App& app);
 
     uint32_t hover_card_ = 0;   // card shown in the info viewer (persists)
+    // When the player last pointed the previewer at a DIFFERENT card (a hover
+    // or a log click). An effect's auto-focus only holds the previewer while
+    // it is newer than this, so looking at something else always wins.
+    float hover_changed_t_ = -1.0f;
+    // A left click on a card locks the previewer on it until this time (3 s):
+    // hovering other cards and effect auto-focus leave it alone meanwhile.
+    // Another click on a card re-locks on that one.
+    double preview_lock_until_ = -1.0;
+    double hover_promote_t_    = -1.0;   // when next_hover_ was last promoted
     // Companion (location, sequence, controller) for whichever field/hand card
     // is CURRENTLY behind hover_card_, so the effect spotlight below can match
     // the exact physical card instance instead of just its passcode — two

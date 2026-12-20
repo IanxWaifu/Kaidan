@@ -448,6 +448,10 @@ void SetAdditive(const ImDrawList* list, const ImDrawCmd* cmd) {
     if (active) ImGui_ImplDX11_SetAdditive(list, cmd);
 }
 
+void SetMultiply(const ImDrawList* list, const ImDrawCmd* cmd) {
+    if (active) ImGui_ImplDX11_SetMultiply(list, cmd);
+}
+
 namespace {
 unsigned Register(Texture&& t) {
     textureBytes += t.bytes;

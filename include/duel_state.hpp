@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <vector>
 #include <utility>
+#include <string>
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Kaidan duel state — a lightweight model of a Yu-Gi-Oh field, following the
@@ -69,6 +70,12 @@ struct CardInst {
     // the idle action list: that only exists while a prompt is open, so anything
     // drawn from it blinks off between phases. See engine::ActivationBlockedAt.
     uint32_t kact_flags = 0;
+    // Foil on this copy: a number from ui/foils.hpp (0 = none), or -1 while not
+    // decided. Copies of one card are interchangeable to the core, so a copy
+    // takes a foil from its owner's pool for that card the first time its face
+    // is drawn (FoilFor), keeps it through every move (EngineRemoveAt hands it
+    // to EnginePlaceCard), and gives it back when it is shuffled into the Deck.
+    int16_t  foil = -1;
 };
 
 // One player's board.
@@ -145,6 +152,18 @@ void EngineReset(bool no_opponent,
 // from their deck pile into their hand (so the deck count goes down).
 void EngineDraw(int player, uint32_t card_id);
 
+// ── Foils ────────────────────────────────────────────────────────────────────
+// A deck's foils, for the next EngineReset to hand out: every card id in the
+// deck (Main, Extra and Side — a sided-in copy keeps its foil) with the foil key
+// for that copy beside it ("" = none). EngineReset gives each seat the
+// registered deck that shares the most cards with it, each deck to one seat.
+// Kept until ClearDeckFoils, so every game of a match finds it again.
+void RegisterDeckFoils(const std::vector<uint32_t>& ids, const std::vector<std::string>& keys);
+void ClearDeckFoils();
+// The foil to draw on this card's face (0 = none); decides it if still open.
+// Call only where the face is actually shown.
+int FoilFor(int player, const CardInst& c);
+
 // Tag-duel partner swap: replace a player's hand and Extra Deck wholesale with the
 // incoming partner's, and resize the (face-down) main Deck to its new size. There
 // are no per-card MOVE messages for a swap, so this is how the board stays correct.
@@ -162,7 +181,9 @@ void EngineSetLife(int player, int life);
 
 // Remove a card from a SPECIFIC previous location + sequence (precise; avoids
 // removing a same-passcode copy elsewhere). location is an ELOC_* value.
-void EngineRemoveAt(int player, int location, int sequence, uint32_t card_id);
+// Returns the removed copy's foil (-1 if none was removed or it had none yet),
+// for the EnginePlaceCard that puts it down again.
+int EngineRemoveAt(int player, int location, int sequence, uint32_t card_id);
 
 // Empty a FIELD zone (MZONE / SZONE / FZONE) outright, whatever is sitting in it.
 // This is the reconciliation counterpart to EngineRemoveAt: that function needs to
@@ -266,7 +287,7 @@ void EngineClearField();
 // it in the matching visual zone. position bit 0x0A (face-down) → face_down;
 // 0x02|0x08 (defense) → defense rotated.
 void EnginePlaceCard(int player, uint32_t card_id, int location,
-                     int sequence, int position);
+                     int sequence, int position, int foil = -1);
 
 // Remove one matching card from wherever it currently sits (used when a move's
 // "from" side needs clearing). Safe no-op if not found.

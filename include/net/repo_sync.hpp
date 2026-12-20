@@ -31,6 +31,11 @@ struct RepoConfig {
     // nor loads them (cards, scripts, pictures, strings). Stored as a fifth
     // "|off" field in sync.cfg, so older builds simply ignore it.
     bool        enabled = true;
+    // Checked for new and changed files when the game syncs. Turned off, the
+    // repository keeps what it has downloaded (and stays loaded if enabled)
+    // but is never updated. Stored as a "|noupdate" field after the folder (and
+    // after "|off", when both apply); older builds ignore it.
+    bool        auto_update = true;
 };
 
 // Reads repositories/sync.cfg. Missing file or unreadable lines are skipped
@@ -57,6 +62,9 @@ void RetryPendingDeletes();
 // Turn a tracked repository on or off (see RepoConfig::enabled). Queues a
 // reload of everything the game reads from repositories/.
 bool SetRepoEnabled(const std::string& folder, bool on);
+// Turn a repository's auto-update on or off (see RepoConfig::auto_update).
+// Nothing is reloaded: what is on disk is unchanged.
+bool SetRepoAutoUpdate(const std::string& folder, bool on);
 // True when `path` lies inside repositories/<folder>/ for a folder that is
 // turned off. Every loader that walks repositories/ asks this. Thread-safe.
 bool PathInDisabledRepo(const std::string& path);

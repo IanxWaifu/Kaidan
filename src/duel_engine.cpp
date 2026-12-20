@@ -489,6 +489,11 @@ bool                     g_handled_response = false;
 // a buffer that contained a "watchable" action. The UI ticks the timer each frame
 // and resumes when it expires. Durations below are EdoPro's frame counts / 60.
 bool                     g_pace_paused = false;
+// The material hold: a summon-material pick has been answered, and the core is
+// left waiting a moment so the chosen cards are still seen lit (beam, shine)
+// before they leave the field. g_mat_hold_choices is the prompt as it stood,
+// with every chosen card flagged, for the screen to draw from meanwhile.
+bool                     g_mat_hold = false;
 float                    g_pace_timer  = 0.0f;
 bool                     g_pace_armed  = false;   // a watchable action wants a pause
 float                    g_pace_dur    = 0.0f;    // longest hold requested this buffer
@@ -605,6 +610,7 @@ int                      g_toss_gen = 0;
 // (e.g. "Select the card(s) to discard"). Shown as a banner during SELECT_CARD /
 // SELECT_UNSELECT. Cleared when the selection is answered or the duel resets.
 std::string              g_select_hint;
+uint64_t                 g_select_hint_desc = 0;   // the hint's string id (500, 511, ...)
 int                      g_last_select_type = 0;   // type of the last AWAITING prompt
 // Count of response-requiring prompts seen so far this duel, low byte only.
 // Host and guest parse the SAME message stream in the SAME order (the host relays
@@ -684,6 +690,14 @@ int                         g_peer_chain_mode[2][2] = { { -1, -1 }, { -1, -1 } }
 // from the duel screen each frame (see SetChainRelayAll in the header).
 bool                        g_chain_relay_all = false;
 
+// Host side: the serials of the guest's EMPTY chain windows this core passed
+// for them, newest last (the last 64 are plenty: an answer is never more than a
+// few prompts late). A guest that has used Always Pause keeps answering those
+// windows for the rest of the duel (SetChainRelayAll), so its pass for one of
+// these arrives after the core has moved on. That is expected and harmless, and
+// TakeRelayedResponse logs it quietly instead of as a dropped response.
+std::deque<uint16_t>        g_host_passed_empty;
+
 // Whose Deck this client was actually given at duel start.
 //
 // A 1v1 guest is seeded with BOTH decks — it learns the opponent's from the
@@ -747,6 +761,7 @@ bool                        g_awaiting_cardsel = false;
 int                         g_cardsel_min = 1;
 int                         g_cardsel_max = 1;
 std::vector<CardChoice>     g_card_choices;
+std::vector<CardChoice>     g_mat_hold_choices;   // see g_mat_hold
 std::vector<int>            g_card_selected;   // indices the player has clicked
 // SELECT_UNSELECT_CARD (type 26) uses a different, INCREMENTAL response: you send
 // one card index at a time and the core re-prompts. This flag tells the send path
@@ -1511,6 +1526,13 @@ static bool TakeRelayedResponse(std::vector<uint8_t>& out) {
         if (tagged(d) && d[1] == kRespTagBot)
             ELOG("[net] late bot answer for MSG_%s #%u set aside (%s); the host moved on\n",
                  MsgName(d[2]), (unsigned)serial_of(d), why);
+        else if (tagged(d) && d[2] == MSG_SELECT_CHAIN &&
+                 std::find(g_host_passed_empty.begin(), g_host_passed_empty.end(),
+                           serial_of(d)) != g_host_passed_empty.end())
+            // The guest's own pass for an empty chain window this host already
+            // passed for them (see g_host_passed_empty). Routine, so no "!!".
+            ELOG("[net] guest's pass for empty chain window #%u arrived after the host "
+                 "passed it; set aside\n", (unsigned)serial_of(d));
         else if (tagged(d))
             ELOG("[net] !! DROPPED relayed response (%s): answers MSG_%s(%d) #%u, this "
                  "core is on MSG_%s(%d) #%u\n",
@@ -1767,6 +1789,7 @@ static void ResetEngineRuntimeState(int start_lp) {
     ClearRetrySnapshots();
     g_last_select_type = 0;
     g_prompt_serial = 0;
+    g_host_passed_empty.clear();
     // Both relay queues too. The serial restarts at 0 here, so an answer left over
     // from the PREVIOUS duel would line up against the new duel's first prompt and
     // be executed. (StartGuestDuel already cleared these; StartDuel did not.)
@@ -1823,6 +1846,8 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_pace_armed  = false;
     g_pace_timer  = 0.0f;
     g_pace_dur    = 0.0f;
+    g_mat_hold    = false;
+    g_mat_hold_choices.clear();
     g_awaiting_place = false;
     g_place_flag  = 0;
     g_awaiting_effyn = false;
@@ -1847,7 +1872,7 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_counter_type = 0; g_counter_goal = 0; g_counter_marks.clear();
     g_card_choices.clear();
     g_card_selected.clear();
-    g_select_hint.clear();
+    g_select_hint.clear(); g_select_hint_desc = 0;
 }
 
 bool StartDuel(const StartOptions& opts) {
@@ -3308,6 +3333,14 @@ uint64_t OptionDesc(int i) {
 }
 // Caption for the current card-selection prompt (empty if none was given).
 std::string SelectHintText() { return g_select_hint; }
+uint64_t SelectHintDesc() { return g_select_hint_desc; }
+bool SelectIsSummonMaterial() {
+    // HINTMSG_RELEASE 500, F/S/X MATERIAL 511-513, TRIBUTE 531, LMATERIAL 533.
+    switch (g_select_hint_desc) {
+        case 500: case 511: case 512: case 513: case 531: case 533: return true;
+        default: return false;
+    }
+}
 
 void ChooseOption(int index) {
 #if defined(KAIDAN_HAVE_OCGCORE)
@@ -3606,6 +3639,15 @@ int  CardSelectCounterMarkAt(uint8_t location, uint32_t sequence, uint8_t contro
     return 0;
 }
 int  CardSelectedCount() { return (int)g_card_selected.size(); }
+int  CardPickedCount() {
+    if (!g_awaiting_cardsel) return 0;
+    if (!g_cardsel_unselect) return (int)g_card_selected.size();
+    // Incremental picks: the core re-asks after each one and flags the cards
+    // already chosen, so the count carries across those re-asks.
+    int n = 0;
+    for (auto& c : g_card_choices) if (c.selected) ++n;
+    return n;
+}
 
 // Defined further down; forward-declared so the selectability gates below can
 // share the exact same SUM / count logic the field and hand paths use.
@@ -3962,7 +4004,7 @@ static void SendCounterSelection() {
     g_card_choices.clear();
     g_card_selected.clear();
     g_counter_marks.clear();
-    g_select_hint.clear();
+    g_select_hint.clear(); g_select_hint_desc = 0;
     Process();
 }
 // Click handling for SELECT_COUNTER: bump the counters marked on one card, capped
@@ -4073,6 +4115,30 @@ void SelectCardAt(uint8_t location, uint32_t sequence, uint8_t controller) {
 }
 
 #if defined(KAIDAN_HAVE_OCGCORE)
+// Hold the core's next step for a moment (the pacing pause does the waiting
+// and PaceTick resumes it), with the answered prompt kept for drawing.
+static void BeginMaterialHold() {
+    g_mat_hold    = true;
+    g_pace_paused = true;
+    g_pace_timer  = 0.45f;
+    ELOG("[engine] card-select: material hold (%.2fs)\n", g_pace_timer);
+}
+#endif
+bool MaterialHoldActive() { return g_mat_hold; }
+int  MaterialHoldPicked() {
+    if (!g_mat_hold) return 0;
+    int n = 0;
+    for (const auto& c : g_mat_hold_choices) if (c.selected) ++n;
+    return n;
+}
+bool MaterialHoldAt(uint8_t location, uint32_t sequence, uint8_t controller) {
+    if (!g_mat_hold) return false;
+    for (const auto& c : g_mat_hold_choices)
+        if (c.selected && choice_at(c, location, sequence, controller)) return true;
+    return false;
+}
+
+#if defined(KAIDAN_HAVE_OCGCORE)
 static void SendCardSelection() {
     uint8_t buf[512]; int bp = 0;
     auto put32 = [&](uint32_t v){
@@ -4084,18 +4150,34 @@ static void SendCardSelection() {
         int idx = g_card_selected.empty() ? 0 : g_card_selected.back();
         put32((uint32_t)1);
         put32((uint32_t)idx);
+        // A material ADDED (not one clicked off again) is held a moment: this
+        // may be the last one, and the core gives no word of that in advance.
+        bool adds = false;
+        for (const auto& c : g_card_choices) if (c.index == idx) { adds = !c.selected; break; }
+        const bool hold = adds && SelectIsSummonMaterial();
+        if (hold) {
+            g_mat_hold_choices = g_card_choices;
+            for (auto& c : g_mat_hold_choices) if (c.index == idx) c.selected = true;
+        }
         EngineSetResponse( buf, bp);
         ELOG("[engine] card-select(unselect): SEND idx=%d\n", idx);
         g_awaiting_cardsel = false;
         g_cardsel_unselect = false;
         g_card_choices.clear();
         g_card_selected.clear();
-        Process();
+        if (hold) BeginMaterialHold();
+        else      Process();
         return;
     }
     // EXACT format the core's parse_response_cards expects (playerop.cpp:237):
     //   int32 type (0 = uint32-index list), uint32 count, uint32 index×count.
     std::sort(g_card_selected.begin(), g_card_selected.end());
+    const bool hold = SelectIsSummonMaterial() && !g_card_selected.empty();
+    if (hold) {
+        g_mat_hold_choices = g_card_choices;
+        for (auto& c : g_mat_hold_choices)
+            c.selected = std::find(g_card_selected.begin(), g_card_selected.end(), c.index) != g_card_selected.end();
+    }
     int n = (int)g_card_selected.size();
     put32((uint32_t)0);          // type = 0  → uint32-index list mode
     put32((uint32_t)n);          // count
@@ -4109,9 +4191,10 @@ static void SendCardSelection() {
     g_awaiting_cardsel = false;
     g_card_choices.clear();
     g_card_selected.clear();
-    g_select_hint.clear();   // caption applied to this prompt only
+    g_select_hint.clear(); g_select_hint_desc = 0;   // caption applied to this prompt only
     g_cardsel_mode = SELMODE_NORMAL;   // next prompt sets its own mode
-    Process();
+    if (hold) BeginMaterialHold();
+    else      Process();
 }
 #endif
 
@@ -5208,6 +5291,7 @@ void Process() {
                     if (htype == HINT_SELECTMSG) {
                         std::string txt = strings::GetDesc(hdesc);
                         g_select_hint = txt;
+                        g_select_hint_desc = hdesc;
                         ELOG("[engine]     HINT SELECTMSG desc=%llu -> \"%s\"\n",
                              (unsigned long long)hdesc, txt.c_str());
                     } else if (htype == HINT_ZONE) {
@@ -5393,15 +5477,17 @@ void Process() {
                             duel::EngineDetachAstralay(pcon & 1, (int)pseq, code);
                         else
                             duel::EngineDetachMaterial(pcon & 1, (int)pseq, code);
-                    } else
-                        duel::EngineRemoveAt(pcon & 1, ploc, (int)pseq, code);
+                    }
+                    int moved_foil = -1;
+                    if (!from_overlay)
+                        moved_foil = duel::EngineRemoveAt(pcon & 1, ploc, (int)pseq, code);
                     if (to_overlay) {
                         if (to_astralay)
                             duel::EngineAttachAstralay(ccon & 1, (int)cseq, code);
                         else
                             duel::EngineAttachMaterial(ccon & 1, (int)cseq, code, to_overlay_group);
                     } else {
-                        duel::EnginePlaceCard(ccon & 1, code, cloc, (int)cseq, (int)cpos);
+                        duel::EnginePlaceCard(ccon & 1, code, cloc, (int)cseq, (int)cpos, moved_foil);
                         // A card reaching the hand from somewhere everybody could
                         // see it (the Graveyard, an Xyz pile, or face-up on the
                         // field / banished / Extra Deck) is public: a spectator
@@ -6261,6 +6347,12 @@ void Process() {
                             EngineSetResponse(&resp, sizeof(resp));
                             g_handled_response = true;
                             auto_handled_prompt = true;
+                            // The guest's empty window, passed here for them: their
+                            // own pass for it may still arrive (TakeRelayedResponse).
+                            if (g_net_role == NetRole::Host && !is_mine && ccount == 0) {
+                                g_host_passed_empty.push_back(g_prompt_serial);
+                                if (g_host_passed_empty.size() > 64) g_host_passed_empty.pop_front();
+                            }
                         } else if (guest_relays) {
                             int32_t resp = auto_resp;
                             EngineSetResponse(&resp, sizeof(resp));   // relay to host
@@ -7078,10 +7170,10 @@ void Process() {
                     // Remove BOTH before placing EITHER — card1's destination is
                     // card2's source and vice-versa, so one-at-a-time would clobber.
                     // Each card keeps its own position (pos1/pos2) into the new zone.
-                    duel::EngineRemoveAt(con1 & 1, loc1, (int)seq1, code1);
-                    duel::EngineRemoveAt(con2 & 1, loc2, (int)seq2, code2);
-                    duel::EnginePlaceCard(con2 & 1, code1, loc2, (int)seq2, (int)pos1);
-                    duel::EnginePlaceCard(con1 & 1, code2, loc1, (int)seq1, (int)pos2);
+                    const int foil1 = duel::EngineRemoveAt(con1 & 1, loc1, (int)seq1, code1);
+                    const int foil2 = duel::EngineRemoveAt(con2 & 1, loc2, (int)seq2, code2);
+                    duel::EnginePlaceCard(con2 & 1, code1, loc2, (int)seq2, (int)pos1, foil1);
+                    duel::EnginePlaceCard(con1 & 1, code2, loc1, (int)seq1, (int)pos2, foil2);
                     // DIAGNOSTIC: dump the resulting field-zone slots so a guest-side
                     // log tells us whether the swap actually landed in b.field (the
                     // hover reads field.id, so if this shows the OLD codes the state
@@ -7729,6 +7821,8 @@ void PaceTick(float dt) {
     if (g_pace_timer <= 0.0f) {
         g_pace_paused = false;
         g_pace_timer  = 0.0f;
+        g_mat_hold    = false;          // the materials may go now
+        g_mat_hold_choices.clear();
         Process();   // continue draining the chain from where we paused
     }
 #else

@@ -36,8 +36,13 @@ def content_files():
         if f.is_file() and (f.name == "kaidan-client.exe" or f.suffix.lower() == ".dll"):
             out.append(f"bin/{f.name}")
     add_tree("assets", skip_files=("kaidan.rc",))
-    add_tree("expansions", skip_dirs=("exports",))
-    for f in ("configs/strings.conf", "configs/README.txt"):
+    # Skips match installer/kaidan.iss: the card editor's test card stays out,
+    # and so does its settings file (.card_editor.cfg: the target database,
+    # set code and archetypes last used), which is each player's own.
+    add_tree("expansions", skip_dirs=("exports",),
+             skip_files=("kaidan-cdb.cdb", "c31514905.lua", "31514905.png",
+                         "31514905.jpg", "31514905.crop", ".card_editor.cfg"))
+    for f in ("configs/strings.conf", "configs/README.txt", "configs/relay.cfg"):
         if (ROOT / f).is_file(): out.append(f)
     return sorted(set(out))
 

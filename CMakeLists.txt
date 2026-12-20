@@ -207,6 +207,7 @@ add_executable(kaidan-client WIN32
     src/ui/aux_window.cpp
     src/ui/editor_window.cpp
     src/ui/crop_window.cpp
+    src/ui/foils.cpp
     src/video/video.cpp
     src/util/open_path.cpp
     src/net/lan.cpp

@@ -30,6 +30,9 @@ struct SearchFilter {
     int   source     = -1;     // card source: -1 all; 0 = Your Cards (Expansions); 1.. = repo folder
     int   cdb        = 0;      // specific .cdb file: 0 = All Files; 1.. = index into Cdbs().
                                // When >= 1 this takes precedence over `source`.
+    bool  regex      = false;  // `name` is a regular expression (ECMAScript, case-
+                               // insensitive) matched against name and card text.
+                               // A query written /like this/ is one too.
 };
 
 namespace card_db {

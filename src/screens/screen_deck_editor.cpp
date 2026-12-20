@@ -12,6 +12,7 @@
 #include "ui/chrome.hpp"
 #include "ui/skin.hpp"
 #include "ui/textures.hpp"
+#include "ui/foils.hpp"
 #include "deck_store.hpp"
 #include "deck_code.hpp"
 #include "deck_ace.hpp"
@@ -238,7 +239,8 @@ static const size_t kUndoCap = 100;
 static bool SameCards(const std::vector<DeckEntry>& a, const std::vector<DeckEntry>& b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
-        if (a[i].id != b[i].id || a[i].count != b[i].count) return false;
+        if (a[i].id != b[i].id || a[i].count != b[i].count ||
+            std::strcmp(a[i].foil, b[i].foil) != 0) return false;
     return true;
 }
 
@@ -315,7 +317,8 @@ void Set(const std::string& deck_name, uint32_t code) {
     prefs::SetInt(AceKey(deck_name).c_str(), (int)code);
 }
 
-uint32_t ForLastDeck() {
+uint32_t ForLastDeck(std::string* foil) {
+    if (foil) foil->clear();
     const std::string name = deck_store::GetLastDeck();
     if (name.empty()) return 0;
     const uint32_t ace = Get(name);
@@ -327,7 +330,15 @@ uint32_t ForLastDeck() {
     auto has = [ace](const std::vector<uint32_t>& v) {
         return std::find(v.begin(), v.end(), ace) != v.end();
     };
-    return (has(d.main) || has(d.extra) || has(d.side)) ? ace : 0;
+    if (!(has(d.main) || has(d.extra) || has(d.side))) return 0;
+    if (foil) {
+        auto pick = [&](const std::vector<uint32_t>& ids, const std::vector<std::string>& keys) {
+            for (size_t i = 0; i < ids.size() && i < keys.size() && foil->empty(); ++i)
+                if (ids[i] == ace && !keys[i].empty()) *foil = keys[i];
+        };
+        pick(d.main, d.main_foil); pick(d.extra, d.extra_foil); pick(d.side, d.side_foil);
+    }
+    return ace;
 }
 
 } // namespace deck_ace
@@ -395,7 +406,7 @@ static const char* kMonsterTypes[] = {
     // Kaidan custom typing. APPENDED, not inserted: card_db.cpp's SubtypeMask()
     // maps this dropdown BY INDEX, so slotting it next to the other ability types
     // would silently re-point every filter after it.
-    "Astral"
+    "Astral", "Manifest", "Ambush"
 };
 static const char* kSpellTypes[] = {
     "All", "Normal", "Quick-Play", "Continuous", "Equip", "Field", "Ritual"
@@ -424,7 +435,7 @@ void ScreenDeckEditor::OnEnter() {
     // anything that is not a click on the list) would come back to a list that
     // scrolls on its own with the marker nowhere on screen to explain it. Before
     // the resume branch below, because that branch returns early.
-    autoscroll_on_ = autoscroll_held_ = autoscroll_moved_ = false;
+    autoscroll_ = skin::Autoscroll{};
     exit_dialog_leaving_ = false;
     // Returning from a Test Hand / Test Duel: keep the working deck EXACTLY as it
     // was, including unsaved changes, and keep the search results and scroll state
@@ -535,6 +546,7 @@ void ScreenDeckEditor::RunSearch() {
     if (cdb_idx_  < 0 || cdb_idx_  >= (int)card_db::Cdbs().size())    cdb_idx_  = 0;
     f.source    = repo_idx_;   // 0 = Your Cards (Expansions); 1.. = repository folder
     f.cdb       = cdb_idx_;    // 0 = All Files; 1.. = a specific .cdb (overrides source)
+    f.regex     = prefs::GetBool("deckedit_regex", false);
 
     search_results_ = card_db::Search(f);
     search_db_gen_  = card_db::Generation();   // these pointers belong to THIS load
@@ -876,6 +888,7 @@ bool ScreenDeckEditor::MoveEntryAcrossSections(int from_section, int from_entry,
     DeckEntry moved;
     moved.id = srcent.id;
     std::snprintf(moved.name, sizeof(moved.name), "%s", srcent.name);
+    std::snprintf(moved.foil, sizeof(moved.foil), "%s", srcent.foil);
     moved.count = 1;
 
     // Peel one copy off the source: drop the count, erase the entry if it empties.
@@ -975,6 +988,16 @@ void ScreenDeckEditor::StartTestHand(App& app) {
 
     if (main_ids.empty()) return;   // nothing to test
 
+    // This deck's foils, for the duel to hand out to the right copies.
+    {
+        duel::ClearDeckFoils();
+        std::vector<uint32_t> ids; std::vector<std::string> keys;
+        for (const auto* sec : { &main_cards_, &extra_cards_, &side_cards_ })
+            for (const auto& e : *sec)
+                for (int i = 0; i < e.count; ++i) { ids.push_back(e.id); keys.push_back(e.foil); }
+        duel::RegisterDeckFoils(ids, keys);
+    }
+
     // Everything below runs one frame from now, behind a black curtain that this
     // frame will present — see App::RequestTransition.
     //
@@ -1029,12 +1052,20 @@ static DeckData BuildDeckData(const char* name,
                               const std::vector<DeckEntry>& side) {
     DeckData d;
     d.name = name;
-    auto fill = [](std::vector<uint32_t>& out, const std::vector<DeckEntry>& src) {
-        for (auto& e : src) for (int i = 0; i < e.count; ++i) out.push_back(e.id);
+    auto fill = [](std::vector<uint32_t>& out, std::vector<std::string>& foil,
+                   const std::vector<DeckEntry>& src) {
+        bool any = false;
+        for (auto& e : src)
+            for (int i = 0; i < e.count; ++i) {
+                out.push_back(e.id);
+                foil.push_back(e.foil);
+                any |= e.foil[0] != '\0';
+            }
+        if (!any) foil.clear();
     };
-    fill(d.main,  main);
-    fill(d.extra, extra);
-    fill(d.side,  side);
+    fill(d.main,  d.main_foil,  main);
+    fill(d.extra, d.extra_foil, extra);
+    fill(d.side,  d.side_foil,  side);
     return d;
 }
 
@@ -1059,6 +1090,7 @@ uint64_t ScreenDeckEditor::DeckSignature() const {
         for (const auto& e : *secs[sidx]) {
             mix(e.id);
             mix((uint64_t)e.count);
+            for (const char* f = e.foil; *f; ++f) mix((uint64_t)(unsigned char)*f);
         }
     }
     return h;
@@ -1131,18 +1163,23 @@ void ScreenDeckEditor::LoadDeckByIndex(int idx) {
     // player can drag individual copies into any position and the saved order is
     // preserved. Identical copies are simply adjacent entries.
     main_cards_.clear(); extra_cards_.clear(); side_cards_.clear();
-    auto rebuild = [](std::vector<DeckEntry>& out, const std::vector<uint32_t>& ids) {
-        for (uint32_t id : ids) {
+    auto rebuild = [](std::vector<DeckEntry>& out, const std::vector<uint32_t>& ids,
+                      const std::vector<std::string>& foil) {
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const uint32_t id = ids[i];
             DeckEntry e; e.id = id; e.count = 1;
             const Card* c = card_db::Find(id);
             if (c) std::snprintf(e.name, sizeof(e.name), "%s", c->name.c_str());
             else   std::snprintf(e.name, sizeof(e.name), "Unknown #%u", id);
+            // Kept even when this install does not have that foil: it still
+            // saves back out, and draws once the foil is installed.
+            if (i < foil.size()) std::snprintf(e.foil, sizeof(e.foil), "%s", foil[i].c_str());
             out.push_back(e);
         }
     };
-    rebuild(main_cards_,  d.main);
-    rebuild(extra_cards_, d.extra);
-    rebuild(side_cards_,  d.side);
+    rebuild(main_cards_,  d.main,  d.main_foil);
+    rebuild(extra_cards_, d.extra, d.extra_foil);
+    rebuild(side_cards_,  d.side,  d.side_foil);
 
     // Warm the whole deck's art in the background the moment the deck is chosen
     // (decoded on worker threads, streamed to the GPU a few MB per frame), so
@@ -1217,11 +1254,34 @@ void ScreenDeckEditor::RenderSearchPanel() {
     // Searching a phrase also HIGHLIGHTS it — in the preview text and in the
     // result rows — so both routes to a search light the same phrase the same
     // way.
-    if (skin::DpTextField("##search", search_buf_, sizeof(search_buf_), w, fh,
-                          ImGuiInputTextFlags_EnterReturnsTrue,
-                          "Search by name or card text")) {
-        hl_term_ = search_buf_;
-        RunSearch();
+    // The ".*" button beside it switches the box to regular expressions (a
+    // query written /like this/ is one either way). Remembered.
+    {
+        bool rx_on = prefs::GetBool("deckedit_regex", false);
+        const float bw = fh * 1.45f;
+        const ImVec2 row0 = ImGui::GetCursorScreenPos();
+        if (skin::DpTextField("##search", search_buf_, sizeof(search_buf_), w - bw - g, fh,
+                              ImGuiInputTextFlags_EnterReturnsTrue,
+                              rx_on ? "Regular expression (name or text)"
+                                    : "Search by name or card text")) {
+            const size_t n = std::strlen(search_buf_);
+            const bool is_rx = rx_on || (n >= 2 && search_buf_[0] == '/' && search_buf_[n - 1] == '/');
+            // A pattern is not a phrase: highlighting it literally would light nothing.
+            hl_term_ = is_rx ? std::string() : std::string(search_buf_);
+            RunSearch();
+        }
+        const ImVec2 after = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(ImVec2(row0.x + w - bw, row0.y));
+        if (skin::DpButton("##search_rx", ".*", bw, fh, rx_on)) {
+            prefs::SetBool("deckedit_regex", !rx_on);
+            if (search_buf_[0]) {
+                if (!rx_on) hl_term_.clear();
+                RunSearch();
+            }
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(rx_on ? "RegEx: On" : "RegEx: Off");
+        ImGui::SetCursorScreenPos(after);
     }
 
     // ── The filter block folds ────────────────────────────────────────────────
@@ -1539,95 +1599,10 @@ void ScreenDeckEditor::RenderSearchPanel() {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::Col(theme::HEX_BLACK, 0.24f));
     ImGui::BeginChild("##thumb_grid", ImVec2(-1, grid_h), false);
 
-    // ── Middle-click autoscroll ──────────────────────────────────────────────
-    //
-    // Windows' gesture, both halves of it: press the wheel and the list scrolls
-    // at a rate set by how far the cursor has drifted from where you pressed,
-    // with a marker left at the anchor. A quick CLICK latches it on until the
-    // next click; press-drag-release ends on the release. They are one gesture
-    // and people use whichever their hand does, so both are here — and the only
-    // thing separating them is whether the cursor ever left the dead zone while
-    // the button was down.
-    //
-    // Placed FIRST inside the child, before a single row is submitted. Two
-    // reasons, and both of them have bitten this codebase already: the scroll
-    // functions act on whichever window is current, and IsWindowHovered() is
-    // only a clean answer while no item has claimed the pointer.
-    {
-        const ImVec2 mp = ImGui::GetIO().MousePos;
-        const bool over = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-
-        // Start. Only over the list, and only when there is something to scroll:
-        // latching autoscroll onto "NO MATCHES" would leave a marker on screen
-        // with no way to discover what turns it off.
-        if (over && !autoscroll_on_ && ImGui::IsMouseClicked(ImGuiMouseButton_Middle) &&
-            ImGui::GetScrollMaxY() > 0.0f) {
-            autoscroll_on_    = true;
-            autoscroll_held_  = true;
-            autoscroll_moved_ = false;
-            autoscroll_ax_    = mp.x;
-            autoscroll_ay_    = mp.y;
-        } else if (autoscroll_on_) {
-            const float dy   = mp.y - autoscroll_ay_;
-            const float dead = S(14.0f);
-
-            if (autoscroll_held_) {
-                if (std::fabs(dy) > dead || std::fabs(mp.x - autoscroll_ax_) > dead)
-                    autoscroll_moved_ = true;
-                if (!ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
-                    autoscroll_held_ = false;
-                    // Released after a drag: that was the drag mode, and it ends
-                    // here. Released without moving: that was a click, and it
-                    // stays on until the next one.
-                    if (autoscroll_moved_) autoscroll_on_ = false;
-                }
-            } else {
-                // Latched. Any click at all ends it — the same "whatever you
-                // press, this goes away first" rule the duel's restriction
-                // reader follows, and for the same reason: a mode you cannot
-                // leave by clicking is a mode people get stuck in.
-                if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) ||
-                    ImGui::IsMouseClicked(ImGuiMouseButton_Left)   ||
-                    ImGui::IsMouseClicked(ImGuiMouseButton_Right)  ||
-                    ImGui::GetIO().MouseWheel != 0.0f)
-                    autoscroll_on_ = false;
-            }
-
-            if (autoscroll_on_) {
-                // Rate from the distance past the dead zone, slightly faster
-                // than linear so a small drift creeps and a big one moves —
-                // which is what makes the gesture feel like Windows' rather than
-                // like a constant-speed conveyor. Capped, because the curve has
-                // no natural ceiling and a cursor flung to the bottom of a
-                // 4K screen would otherwise jump the whole list in a frame.
-                const float mag = std::fabs(dy) - dead;
-                if (mag > 0.0f) {
-                    float v = std::pow(mag / S(110.0f), 1.45f) * S(900.0f);
-                    const float vmax = S(2600.0f);
-                    if (v > vmax) v = vmax;
-                    if (dy < 0.0f) v = -v;
-                    float step = ImGui::GetIO().DeltaTime;
-                    if (step > 0.1f) step = 0.1f;     // a hitch must not teleport
-                    ImGui::SetScrollY(ImGui::GetScrollY() + v * step);
-                }
-                // The anchor marker, on the foreground list so the rows cannot
-                // draw over it. Two arrowheads and a hub — the shape is what
-                // says "this is the origin", not any one part of it.
-                ImDrawList* fdl = ImGui::GetForegroundDrawList();
-                const ImVec2 a(autoscroll_ax_, autoscroll_ay_);
-                const float  r = S(11.0f);
-                fdl->AddCircleFilled(a, r, theme::U32(theme::HEX_BLACK, 0.55f), 20);
-                fdl->AddCircle(a, r, theme::U32(theme::HEX_DP_GOLD, 0.85f), 20, S(1.4f));
-                fdl->AddCircleFilled(a, S(2.2f), theme::U32(theme::HEX_DP_GOLD_HI, 0.95f), 10);
-                const ImU32 ac = theme::U32(theme::HEX_DP_GOLD_HI, 0.9f);
-                const float ay0 = a.y - S(5.0f), ay1 = a.y + S(5.0f), ah = S(4.0f);
-                fdl->AddTriangleFilled(ImVec2(a.x, ay0 - ah),
-                                       ImVec2(a.x - ah, ay0), ImVec2(a.x + ah, ay0), ac);
-                fdl->AddTriangleFilled(ImVec2(a.x, ay1 + ah),
-                                       ImVec2(a.x - ah, ay1), ImVec2(a.x + ah, ay1), ac);
-            }
-        }
-    }
+    // Middle-click autoscroll (skin::MiddleAutoscroll). First inside the
+    // child, before a row is submitted: the scroll calls act on the current
+    // window, and hover is only a clean answer while no item holds the pointer.
+    skin::MiddleAutoscroll(autoscroll_);
 
     if (!search_done_) {
         float aw = ImGui::GetContentRegionAvail().x;
@@ -1667,8 +1642,14 @@ void ScreenDeckEditor::RenderSearchPanel() {
                     - pad * 2.0f;
         if (art_h < S(30.0f)) art_h = S(30.0f);
         if (art_h > S(72.0f)) art_h = S(72.0f);
+        // Whole pixels. ImGui truncates every row's advance to a whole pixel
+        // while the clipper places the first visible row from the fractional
+        // pitch, so a fractional row height made the rows (and the hover box
+        // behind the name / stats) snap up and down by a pixel or more each
+        // time a row crossed the top under a spun mouse wheel.
+        art_h = std::floor(art_h);
         float art_w   = art_h * (560.0f / 816.0f);   // TRUE card aspect (816/560)
-        float row_h   = art_h + pad * 2.0f;
+        float row_h   = std::floor(art_h + pad * 2.0f);
 
         ImDrawList* rdl = ImGui::GetWindowDrawList();
 
@@ -1687,18 +1668,24 @@ void ScreenDeckEditor::RenderSearchPanel() {
         // makes each row, so the real step is row_h + spacing. Handing the clipper
         // the bare row_h would drift a fraction of a row per screen and misplace the
         // rows it decides to build.
-        float row_pitch = row_h + ImGui::GetStyle().ItemSpacing.y;
+        // The gap is folded INTO each row's button (spacing pushed to zero), so
+        // there is no dead strip between rows for the pointer to fall through:
+        // hover used to blink off, and the previewer swap, as a gap passed under
+        // a still cursor during a scroll.
+        float row_pitch = row_h + std::floor(ImGui::GetStyle().ItemSpacing.y);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                            ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.0f));
         clipper.Begin((int)search_results_.size(), row_pitch);
         while (clipper.Step())
         for (int ri = clipper.DisplayStart; ri < clipper.DisplayEnd; ++ri) {
             const Card* c = search_results_[(size_t)ri];
             ImGui::PushID((int)c->id);
 
-            ImVec2 rmin = ImGui::GetCursorScreenPos();
+            ImVec2 rmin = ImFloor(ImGui::GetCursorScreenPos());
             float  rw   = ImGui::GetContentRegionAvail().x;
 
             // Full-width clickable row
-            bool clicked  = ImGui::InvisibleButton("##row", ImVec2(rw, row_h));
+            bool clicked  = ImGui::InvisibleButton("##row", ImVec2(rw, row_pitch));
             bool hov      = ImGui::IsItemHovered();
             bool rclicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
 
@@ -1807,6 +1794,7 @@ void ScreenDeckEditor::RenderSearchPanel() {
             if (rclicked) AddMaxCopies(c);    // right-click: max copies (overflow to side)
             ImGui::PopID();
         }
+        ImGui::PopStyleVar();
 
         // ── Look-ahead ───────────────────────────────────────────────────────
         // The clipper builds only the rows on screen, so until now a row's art
@@ -2148,6 +2136,16 @@ void ScreenDeckEditor::RenderCardInfo() {
             dl->AddRect(imin, imax, theme::U32(theme::HEX_BORDER));
         } else {
             DrawCardFit(dl, tex, tw, th, imin, imax, true, pfade);
+        }
+        // The hovered deck copy's foil, over whichever face was just drawn.
+        const int pv_foil = hover_foil_;
+        if (pv_foil > 0) {
+            const float bw = imax.x - imin.x, bh = imax.y - imin.y;
+            const float asp = 816.0f / 560.0f;
+            float dw = bw, dh = bw * asp;
+            if (dh > bh) { dh = bh; dw = bh / asp; }
+            const ImVec2 fa(imin.x + (bw - dw) * 0.5f, imin.y + (bh - dh) * 0.5f);
+            foils::DrawRect(dl, pv_foil, fa, ImVec2(fa.x + dw, fa.y + dh), 1.0f);
         }
     } else {
         // Empty slot — blend into the crimson background instead of a flat gray
@@ -3425,14 +3423,29 @@ void ScreenDeckEditor::RenderDeckList() {
                     dl->AddRect(cmin, cmax, theme::U32(theme::HEX_GOLD, 0.45f), S(3.0f), 0, S(1.5f));
                 } else {
                     DrawCardFit(dl, tex, tw, th, cmin, cmax, false, tfade);
+                    // The foil on this copy — or, while the Foils window has one
+                    // picked, a preview of it on the card under the cursor.
+                    int foil = foils::Find(e.foil);
+                    if (show_foils_ && hov && foil_pick_ >= 0) foil = foil_pick_;
+                    if (foil > 0 && tex && tw > 0 && th > 0) {
+                        const float bw = cmax.x - cmin.x, bh = cmax.y - cmin.y;
+                        const float sc = (bw / tw < bh / th) ? bw / tw : bh / th;
+                        const float dw = tw * sc, dh = th * sc;
+                        const ImVec2 fa(cmin.x + (bw - dw) * 0.5f, cmin.y + (bh - dh) * 0.5f);
+                        foils::DrawRect(dl, foil, fa, ImVec2(fa.x + dw, fa.y + dh), tfade);
+                    }
                 }
                 // Red rim when hovered — normally, AND while a card is being
-                // dragged over this one, so you can see the drop target.
+                // dragged over this one, so you can see the drop target. Gold
+                // while foiling: the click paints, it does not remove.
                 bool drag_over = (ImGui::GetDragDropPayload() != nullptr) &&
                                  ImGui::IsMouseHoveringRect(cmin, cmax);
                 if (hov || drag_over) {
-                    dl->AddRect(cmin, cmax, theme::U32(theme::HEX_CRIMSON), 0, 0, S(2.0f));
-                    if (hov) next_hover_ = e.id;
+                    const bool painting = show_foils_ && foil_pick_ >= 0 && !drag_over;
+                    dl->AddRect(cmin, cmax, painting ? theme::U32(theme::HEX_DP_GOLD)
+                                                     : theme::U32(theme::HEX_CRIMSON),
+                                0, 0, S(2.0f));
+                    if (hov) { next_hover_ = e.id; next_hover_foil_ = foils::Find(e.foil); }
                 }
                 // The ace marker: a gold diamond pinned to the card's top-left
                 // corner, on a dark backing so it reads over any artwork. Sized
@@ -3481,7 +3494,20 @@ void ScreenDeckEditor::RenderDeckList() {
                         shaded(ar * 0.86f,  rgb(246, 231, 177), rgb(220, 185, 102), rgb(150, 112, 47)); // face
                     }
                 }
-                if (clicked) { removed_index = i; remove_stack = false; }
+                if (clicked && show_foils_) {
+                    // The Foils window is open: a left click paints this one copy
+                    // with the picked foil (clicking the same foil again takes it
+                    // off) instead of removing the card.
+                    if (foil_pick_ > 0) {
+                        const char* key = foils::KeyOf(foil_pick_);
+                        if (std::strcmp(e.foil, key) == 0) e.foil[0] = '\0';
+                        else std::snprintf(e.foil, sizeof(e.foil), "%s", key);
+                    } else if (foil_pick_ == 0) {
+                        e.foil[0] = '\0';
+                    } else {
+                        ShowToast("Pick a foil first");
+                    }
+                } else if (clicked) { removed_index = i; remove_stack = false; }
                 if (rclick)  { removed_index = i; remove_stack = true;  }
                 if (mclick)  { add_copy_id = e.id; }   // middle-click: +1 copy
 
@@ -3794,6 +3820,138 @@ void ScreenDeckEditor::RequestLeave(App& app) {
 // Escape, with nothing above the screen (App::RouteEscape). The four modals
 // handle and claim their own; the "+ New Deck" row claims its own. What is left
 // is the screen itself, and Escape there means leave.
+// ─────────────────────────────────────────────────────────────────────────────
+// FOILS — a palette of the installed foils. Not modal: the deck stays live under
+// it, and while it is open a left click on a deck card paints that one copy
+// with the picked foil (see the grid) instead of removing it.
+// ─────────────────────────────────────────────────────────────────────────────
+void ScreenDeckEditor::RenderFoilsWindow(float sw, float sh, float top) {
+    (void)sh;
+    if (!show_foils_) return;
+    const auto& list = foils::List();
+    // Sized to sit over the search column, so the whole deck stays clickable.
+    const float w    = S(292.0f);
+    const float padx = S(16.0f);
+    ImGui::SetNextWindowPos(ImVec2(sw - w - S(14.0f), top + S(6.0f)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(w, 0));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,    ImVec2(padx, S(18.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(S(10.0f), S(10.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    const bool vis = ImGui::Begin("##foils_window", nullptr,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoScrollbar);
+    if (vis) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        {
+            const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+            skin::DpPanel(dl, wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
+        }
+        const float bw = w - padx * 2.0f;
+
+        int foiled = 0;
+        for (const auto* sec : { &main_cards_, &extra_cards_, &side_cards_ })
+            for (const auto& e : *sec) if (e.foil[0]) foiled += e.count;
+        char right[32];
+        std::snprintf(right, sizeof(right), "%d FOILED", foiled);
+        skin::DpSectionHead(bw, "CARD FOILS", right);
+        skin::DpRule(bw);
+
+        ImFont* bf = fonts::Body ? fonts::Body : ImGui::GetFont();
+        ImFont* lf = fonts::Label ? fonts::Label : ImGui::GetFont();
+        {
+            const char* hint = list.empty()
+                ? "No foils installed (assets/ui/foils)."
+                : "Pick a foil, then click a card.";
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float fs = S(12.5f);
+            const ImVec2 ts = bf->CalcTextSizeA(fs, FLT_MAX, bw, hint);
+            dl->AddText(bf, fs, p, theme::U32(theme::HEX_DP_INK, 0.72f), hint, nullptr, bw);
+            ImGui::Dummy(ImVec2(bw, ts.y));
+        }
+
+        // Swatches: REMOVE first, then every foil. Each is a crop of the middle
+        // of the sheet, which is where its pattern reads best.
+        const int   cols   = 4;
+        const float gapx   = S(7.0f);
+        const float tile_w = (bw - gapx * (cols - 1)) / cols;
+        const float tile_h = tile_w * 1.05f;
+        const float lab_h  = S(15.0f);
+        const float row_h  = tile_h + lab_h + S(6.0f);
+        const int   count  = (int)list.size() + 1;
+        const ImVec2 g0    = ImGui::GetCursorScreenPos();
+        const float  vcrop = (tile_h / tile_w) / (816.0f / 560.0f);   // visible share of the sheet's height
+        for (int k = 0; k < count; ++k) {
+            const int col = k % cols, row = k / cols;
+            const ImVec2 a(g0.x + col * (tile_w + gapx), g0.y + row * row_h);
+            const ImVec2 b(a.x + tile_w, a.y + tile_h);
+            ImGui::SetCursorScreenPos(a);
+            ImGui::PushID(k);
+            const bool hit = ImGui::InvisibleButton("##sw", ImVec2(tile_w, tile_h + lab_h));
+            const bool hov = ImGui::IsItemHovered();
+            ImGui::PopID();
+            if (hit) foil_pick_ = (foil_pick_ == k) ? -1 : k;
+            const bool sel = (foil_pick_ == k);
+
+            dl->AddRectFilled(a, b, theme::U32(theme::HEX_BLACK, 0.55f), S(3.0f));
+            if (k == 0) {
+                // REMOVE: an empty well with a struck ring.
+                const ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+                const float r = tile_w * 0.24f;
+                const ImU32 ic = theme::U32(theme::HEX_DP_GOLD, sel || hov ? 0.95f : 0.60f);
+                dl->AddCircle(c, r, ic, 32, S(2.0f));
+                dl->AddLine(ImVec2(c.x - r * 0.70f, c.y + r * 0.70f),
+                            ImVec2(c.x + r * 0.70f, c.y - r * 0.70f), ic, S(2.0f));
+            } else {
+                int tw = 0, th = 0;
+                ImTextureID t = foils::Texture(k, (int)(tile_h / vcrop), &tw, &th);
+                if (t) {
+                    const float v0 = 0.5f - vcrop * 0.5f, v1 = 0.5f + vcrop * 0.5f;
+                    dl->AddImageRounded(t, a, b, ImVec2(0, v0), ImVec2(1, v1),
+                                        IM_COL32(255, 255, 255, sel || hov ? 255 : 215), S(3.0f));
+                }
+            }
+            if (sel) {
+                skin::GlowRect(dl, a, b, theme::U32(theme::HEX_DP_GOLD_HI, 0.55f), S(7.0f), S(3.0f));
+                dl->AddRect(a, b, theme::U32(theme::HEX_DP_GOLD_HI), S(3.0f), 0, S(2.0f));
+            } else {
+                dl->AddRect(a, b, theme::U32(theme::HEX_DP_GOLD, hov ? 0.75f : 0.28f), S(3.0f), 0,
+                            hov ? S(1.5f) : S(1.0f));
+            }
+            const char* name = k == 0 ? "Remove" : list[(size_t)k - 1].name.c_str();
+            const float fs = S(11.0f);
+            const float nw = std::min(lf->CalcTextSizeA(fs, FLT_MAX, 0.0f, name).x, tile_w);
+            skin::FitTextOneLine(dl, lf, fs, ImVec2(a.x + (tile_w - nw) * 0.5f, b.y + S(3.0f)),
+                                 theme::U32(sel ? theme::HEX_DP_GOLD_HI : theme::HEX_DP_INK,
+                                            sel ? 1.0f : 0.78f),
+                                 name, tile_w);
+        }
+        const int rows = (count + cols - 1) / cols;
+        ImGui::SetCursorScreenPos(g0);
+        ImGui::Dummy(ImVec2(bw, rows * row_h - S(6.0f)));
+
+        skin::DpRule(bw);
+        const float bh = skin::DpButtonH();
+        const float half = (bw - S(10.0f)) * 0.5f;
+        if (skin::DpButton("##foil_clear", "CLEAR ALL", half, bh, false)) {
+            for (auto* sec : { &main_cards_, &extra_cards_, &side_cards_ })
+                for (auto& e : *sec) e.foil[0] = '\0';
+        }
+        ImGui::SameLine(0.0f, S(10.0f));
+        if (skin::DpButton("##foil_done", "DONE", half, bh, true)) show_foils_ = false;
+
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !skin::EscapeClaimed()) {
+            show_foils_ = false;
+            skin::ClaimEscape();
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+}
+
 bool ScreenDeckEditor::OnEscape(App& app) {
     RequestLeave(app);
     return true;
@@ -3916,8 +4074,9 @@ void ScreenDeckEditor::Render(App& app) {
 
     // Promote any new hover from last frame into the persistent preview. If
     // nothing new was hovered (next_hover_ == 0), keep showing the last card.
-    if (next_hover_ != 0) hover_card_ = next_hover_;
+    if (next_hover_ != 0) { hover_card_ = next_hover_; hover_foil_ = next_hover_foil_; }
     next_hover_ = 0;
+    next_hover_foil_ = 0;
     preview_text_hovered_ = false;   // set true by the previewer if its text is hovered
 
     // ── Undo / redo ───────────────────────────────────────────────────────────
@@ -3984,10 +4143,10 @@ void ScreenDeckEditor::Render(App& app) {
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,      theme::Col(theme::HEX_CRIMSON_DIM, 0.40f));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive,       theme::Col(theme::HEX_CRIMSON_DIM, 0.60f));
     ImGui::PushStyleColor(ImGuiCol_Border,              theme::Col(theme::HEX_GOLD, 0.32f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,         theme::Col(theme::HEX_BLACK, 0.28f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,       theme::Col(theme::HEX_DP_GOLD, 0.42f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered,theme::Col(theme::HEX_DP_GOLD, 0.72f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, theme::Col(theme::HEX_DP_GOLD_HI, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,         ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,       ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered,ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Header,              theme::Col(theme::HEX_CRIMSON_DIM, 0.65f));
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered,       theme::Col(theme::HEX_CRIMSON, 0.65f));
     ImGui::PushStyleColor(ImGuiCol_HeaderActive,        theme::Col(theme::HEX_CRIMSON, 0.80f));
@@ -4024,6 +4183,12 @@ void ScreenDeckEditor::Render(App& app) {
         ImGui::SetCursorPos(ImVec2(bx + tw + gap, by));
         if (skin::DpButton("##handtestcfg", "HAND TEST SETTINGS", sw_btn, bh, false))
             show_testsettings_dialog_ = true;
+
+        // FOILS opens the foil palette beside the deck. Drawn lit while it is
+        // open, since the deck's left click means something else until it shuts.
+        ImGui::SetCursorPos(ImVec2(bx + tw + gap + sw_btn + gap, by));
+        if (skin::DpButton("##foils", "FOILS", S(110.0f), bh, show_foils_))
+            show_foils_ = !show_foils_;
     }
     // (The KAI / DAN SETTINGS tab is drawn globally by settings_overlay.cpp on the
     // foreground draw list, so we do NOT render one here — doing so produced a
@@ -4292,6 +4457,8 @@ void ScreenDeckEditor::Render(App& app) {
             skin::ClaimEscape();
         }
     }
+
+    RenderFoilsWindow(sw, sh, chrome_h);
 
     // ── Hand Test Settings ────────────────────────────────────────────────────
     // Rebuilt in the design-port vocabulary in round 209; its chrome became

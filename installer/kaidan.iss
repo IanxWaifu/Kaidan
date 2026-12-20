@@ -87,9 +87,13 @@ Source: "{#Root}\assets\*"; DestDir: "{app}\assets"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Card data, scripts and pictures. `exports` is the card editor's output
-; folder — that is the player's own work, never shipped.
+; folder — that is the player's own work, never shipped. Nor is the card
+; editor's test card (passcode 31514905, in kaidan-cdb.cdb): it is a scratch
+; card, not part of the game. Nor is the card editor's settings file
+; (.card_editor.cfg), which is each player's own. Keep this list in step with
+; make_update.py.
 Source: "{#Root}\expansions\*"; DestDir: "{app}\expansions"; \
-    Excludes: "exports"; \
+    Excludes: "exports,kaidan-cdb.cdb,c31514905.lua,31514905.*,.card_editor.cfg"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Base engine strings (game data, so updates may replace it).
@@ -100,10 +104,8 @@ Source: "{#Root}\configs\README.txt";   DestDir: "{app}\configs"; Flags: ignorev
 ; who points the game at another server keeps that in player.cfg instead.
 Source: "{#Root}\configs\relay.cfg";    DestDir: "{app}\configs"; Flags: ignoreversion
 
-; The community repositories to sync on first launch. Only the LIST ships —
-; the game downloads the repositories itself. Never overwritten, so a player
-; who added their own keeps them through updates.
-Source: "{#Root}\repositories\sync.cfg"; DestDir: "{app}\repositories"; Flags: onlyifdoesntexist uninsneveruninstall
+; No repositories/sync.cfg: the game asks on first launch which community
+; repositories to install (ui/repo_install), so nothing is added unasked.
 
 ; Player data — settings, profile, decks, replays, LAN address — is created by
 ; the game on first run and is deliberately NOT shipped from this PC.

@@ -52,6 +52,13 @@ enum CardType : uint32_t {
     // Allocated from the TOP of the space downward (mainline's highest is TYPE_LINK
     // 0x4000000), leaving 0x8000000..0x40000000 as buffer for it to grow into.
     TYPE_ASTRAL        = 0x80000000,
+    // Kaidan custom typings: Manifest (carries a Spell box) and Ambush (a Trap
+    // box). There is no free bit left in the core's 32-bit type, so they take
+    // EDOPro's Speed Duel / Rush bits, TYPE_ACTION and TYPE_PLUS, which Kaidan
+    // never plays: no card in its databases carries them and the core never
+    // tests them. Mirrored in expansions/script/constant.lua.
+    TYPE_MANIFEST      = 0x10000000,
+    TYPE_AMBUSH        = 0x20000000,
 };
 
 // ── ATTRIBUTE bitmask (datas.attribute) ──────────────────────────────────────

@@ -622,19 +622,6 @@ void ScreenMultiplayer::Render(App& app) {
                 dl->AddCircle(av_c, av_r + S(2.5f), GoldHi(0.85f * av_t), 32, S(1.2f));
             profile::DrawAvatarBadge(dl, av_c, av_r);
 
-            // The record, on the caption's line. Dropped rather than squeezed
-            // when the well is too narrow to hold it beside "YOUR NAME".
-            {
-                char rec[40]; profile::FormatRecord(rec, sizeof(rec));
-                const float rsz = S(12.0f);
-                const float rw  = ui::skin::TrackedTextWidth(fb, rsz, rec, S(1.2f));
-                const float lw  = ui::skin::TrackedTextWidth(fb, S(12.0f), "YOUR NAME", S(2.1f));
-                if (lw + S(12.0f) + rw <= nick_w - S(32.0f))
-                    ui::skin::TrackedText(dl, fb, rsz,
-                                          ImVec2(nick_x + nick_w - S(16.0f) - rw, y + S(28.0f)),
-                                          Gold(0.95f), rec, S(1.2f));
-            }
-
             const float av_adv = av_r * 2.0f + S(10.0f);
             ImGui::SetCursorScreenPos(ImVec2(nick_x + S(16.0f) + av_adv, y + S(43.0f)));
             ui::skin::DpTextField("mp_nick", nick_buf_, sizeof(nick_buf_),
@@ -849,10 +836,10 @@ void ScreenMultiplayer::Render(App& app) {
         const float list_h = (b.y - S(10.0f)) - ty;
         ImGui::SetCursorScreenPos(ImVec2(a.x + S(1.0f), ty));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,          theme::Col(theme::HEX_BLACK, 0.28f));
-        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,        theme::Col(theme::HEX_DP_GOLD, 0.42f));
-        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, theme::Col(theme::HEX_DP_GOLD, 0.72f));
-        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive,  theme::Col(theme::HEX_DP_GOLD_HI, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,          ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,        ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive,  ImVec4(0, 0, 0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, S(12.0f));
         ImGui::BeginChild("##mp_rows", ImVec2(tbl_w - S(2.0f), list_h > S(40.0f) ? list_h : S(40.0f)),
                           0, ImGuiWindowFlags_NoBackground);

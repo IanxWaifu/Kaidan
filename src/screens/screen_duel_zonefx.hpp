@@ -13,6 +13,9 @@ namespace kaidan::zonefx {
 // strike and the arcs are light, and light adds.
 void Additive(ImDrawList* dl, bool on);
 void BlendAdd(const ImDrawList*, const ImDrawCmd*);
+// Multiply until the next reset: draw with colour (a,a,a,a) for strength a.
+void BlendMul(const ImDrawList*, const ImDrawCmd*);
+void Multiply(ImDrawList* dl, bool on);
 
 // One column strike at time t of a strike lasting len seconds. q runs
 // (outer-left, outer-right, inner-right, inner-left).

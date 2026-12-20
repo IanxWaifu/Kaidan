@@ -254,6 +254,49 @@ static inline void CrashPhase(const char* p) { g_crash_phase = p; }
 // Wheel travel held back from ImGui and released a little each frame (smooth
 // scrolling), and a queued card-database reload (0 none, 1 announce, 2 run).
 static float g_wheel_pending_x = 0.0f, g_wheel_pending_y = 0.0f;
+// Add wheel travel to what is held back. Turning the other way must reverse
+// at once: netted against the glide, as it first was, three quick notches
+// down and one up still moved the page DOWN and up-down-up read as a pause.
+// But a hard flick also throws in a stray notch the other way (the wheel's
+// sensor bounces, more so on a worn wheel), and dropping the glide for that
+// stopped a long scroll dead after a moment of travel. Told apart by timing:
+// no hand turns a wheel back within 80 ms of a notch the other way, so an
+// opposite notch that close behind is held, not obeyed. A second one within
+// the hold makes it a real reversal; a notch the old way, or 150 ms with
+// nothing more, drops it as a bounce. Later than 80 ms, it reverses at once.
+static int    g_wheel_dir     = 0;      // direction of the last believed notch
+static Uint32 g_wheel_dir_ms  = 0;      // and when it came
+static float  g_wheel_rev_y   = 0.0f;   // other-way travel not yet believed
+static Uint32 g_wheel_rev_ms  = 0;
+static void QueueWheel(float dx, float dy) {
+    if (dx != 0.0f && g_wheel_pending_x != 0.0f && (dx > 0.0f) != (g_wheel_pending_x > 0.0f)) g_wheel_pending_x = 0.0f;
+    g_wheel_pending_x += dx;
+    if (dy == 0.0f) return;
+    const Uint32 now = SDL_GetTicks();
+    const int dir = dy > 0.0f ? 1 : -1;
+    if (g_wheel_dir == 0 || dir == g_wheel_dir) {           // the same way: carry on
+        g_wheel_rev_y = 0.0f;                               // and any stray was a bounce
+        if (g_wheel_pending_y != 0.0f && (g_wheel_pending_y > 0.0f) != (dy > 0.0f)) g_wheel_pending_y = 0.0f;
+        g_wheel_pending_y += dy;
+        g_wheel_dir = dir; g_wheel_dir_ms = now;
+        return;
+    }
+    if (now - g_wheel_dir_ms >= 80 && g_wheel_rev_y == 0.0f) {   // a hand turned it back
+        g_wheel_pending_y = dy;
+        g_wheel_dir = dir; g_wheel_dir_ms = now;
+        return;
+    }
+    if (g_wheel_rev_y == 0.0f) g_wheel_rev_ms = now;
+    g_wheel_rev_y += dy;
+    if (std::fabs(g_wheel_rev_y) >= 2.0f) {                 // two of them: it is meant
+        g_wheel_pending_y = g_wheel_rev_y; g_wheel_rev_y = 0.0f;
+        g_wheel_dir = dir; g_wheel_dir_ms = now;
+    }
+}
+// Once a frame: a held stray that nothing has confirmed in 150 ms is dropped.
+static void SettleWheelReverse() {
+    if (g_wheel_rev_y != 0.0f && SDL_GetTicks() - g_wheel_rev_ms >= 150) g_wheel_rev_y = 0.0f;
+}
 static int   g_db_reload_pending = 0;
 static bool  g_db_reload_again   = false;   // more changed while a load was building
 
@@ -1632,8 +1675,7 @@ void App::Run() {
             if (!consumed && e.type == SDL_MOUSEWHEEL && e.wheel.windowID == main_id) {
                 // Held back and fed to ImGui a little per frame (see BeginFrame),
                 // so lists glide to a stop instead of jumping a fixed step.
-                g_wheel_pending_x += -e.wheel.preciseX;
-                g_wheel_pending_y +=  e.wheel.preciseY;
+                QueueWheel(-e.wheel.preciseX, e.wheel.preciseY);
                 consumed = true;
             }
             if (!consumed) {
@@ -3061,13 +3103,33 @@ void App::BeginFrame() {
     // approach, so a notch starts moving at once and eases out over ~120ms, the
     // same at any frame rate. Every reader of io.MouseWheel in the game scales
     // by it, so fractional steps are fine everywhere.
-    if (g_wheel_pending_x != 0.0f || g_wheel_pending_y != 0.0f) {
+    //
+    // ImGui's input queue normally "trickles": a mouse move queued behind a
+    // wheel event waits for the next frame, and a wheel behind a move waits
+    // too. With a wheel event added EVERY frame while the travel glides out,
+    // each frame got through only half of what arrived, so the queue of mouse
+    // moves grew without end — the cursor-anchored hover box then replayed
+    // stale positions and leapt about while the wheel was spun over a card.
+    // While the glide is running, the whole queue is taken each frame instead.
+    SettleWheelReverse();
+    const bool wheel_gliding = g_wheel_pending_x != 0.0f || g_wheel_pending_y != 0.0f;
+    ImGui::GetIO().ConfigInputTrickleEventQueue = !wheel_gliding;
+    if (wheel_gliding) {
         float wdt = ImGui::GetIO().DeltaTime;
         if (wdt <= 0.0f || wdt > 0.1f) wdt = 1.0f / 60.0f;
         float share = 1.0f - std::exp(-wdt * 20.0f);
-        float ox = g_wheel_pending_x * share, oy = g_wheel_pending_y * share;
-        if (std::fabs(g_wheel_pending_x) < 0.02f) ox = g_wheel_pending_x;
-        if (std::fabs(g_wheel_pending_y) < 0.02f) oy = g_wheel_pending_y;
+        // Never less than 0.03 of a notch a frame (or what is left). ImGui
+        // rounds a window's scroll to whole pixels every frame, so a slice
+        // worth under half a pixel was thrown away outright. At a high frame
+        // rate the share is small, the tail of every notch went that way, and
+        // on a short scroll step a gentle notch could vanish entirely: the
+        // list just sat there, which read as the wheel sticking.
+        auto slice = [share](float pend) {
+            const float want = pend * share;
+            const float floor_amt = std::min(std::fabs(pend), 0.03f);
+            return std::fabs(want) >= floor_amt ? want : std::copysign(floor_amt, pend);
+        };
+        float ox = slice(g_wheel_pending_x), oy = slice(g_wheel_pending_y);
         g_wheel_pending_x -= ox;
         g_wheel_pending_y -= oy;
         ImGui::GetIO().AddMouseWheelEvent(ox, oy);
@@ -3481,6 +3543,10 @@ void DevMouseInject() {
                         if (ac == "up")     s_steps.push_back({ t + 0.05, x, y, 2 });
                         if (ac == "rclick") { s_steps.push_back({ t + 0.05, x, y, 3 });
                                               s_steps.push_back({ t + 0.10, x, y, 4 }); }
+                        // "wheel" / "wheeldn": one notch, through the same
+                        // smoothing a real wheel goes through.
+                        if (ac == "wheel")   s_steps.push_back({ t + 0.01, x, y, 5 });
+                        if (ac == "wheeldn") s_steps.push_back({ t + 0.01, x, y, 6 });
                     }
                     a = b + 1;
                 }
@@ -3493,7 +3559,9 @@ void DevMouseInject() {
             s_pos  = ImVec2(st.x * io.DisplaySize.x, st.y * io.DisplaySize.y);
             s_have = true;
             io.AddMousePosEvent(s_pos.x, s_pos.y);
-            if (st.kind != 0)
+            if (st.kind == 5 || st.kind == 6)
+                QueueWheel(0.0f, (st.kind == 5) ? 1.0f : -1.0f);
+            else if (st.kind != 0)
                 io.AddMouseButtonEvent(st.kind >= 3 ? ImGuiMouseButton_Right : ImGuiMouseButton_Left,
                                        st.kind == 1 || st.kind == 3);
             engine::DebugLog("[dev] mouse %d at %.0f,%.0f\n", st.kind, s_pos.x, s_pos.y);
@@ -3567,6 +3635,8 @@ void App::RenderCurrentScreen() {
                 if (b > a) g_dev.jumps.push_back(rest.substr(a, b - a));
                 a = b + 1;
             }
+            // The shot waits for the last jump (one every 1.5 s) to settle.
+            g_dev.delay = std::max(g_dev.delay, 1.5 * (double)(g_dev.jumps.size() + 1) + 1.5);
         }
     }
     if (g_dev.on && g_dev.jump_i < g_dev.jumps.size() &&
@@ -3711,6 +3781,29 @@ void App::RenderCurrentScreen() {
     if (std::getenv("KAIDAN_DEV_UPDATE_AUTODL") &&
         updater::State().phase == updater::Phase::Available)
         updater::StartDownload();
+    // ── Automatic update (Settings > Update Automatically) ──────────────────
+    // Only the launch-time check can bring an update here (nothing checks
+    // again mid-session). A newer version is downloaded in the background,
+    // never while a card sync is running. The restart that puts it in only
+    // happens while the player is still on the main menu the game opened on,
+    // with no transition under way; once they have gone anywhere else it is
+    // left staged, and ApplyPendingAtStartup puts it in at the next launch.
+    if (current_ != Screen::MainMenu) updater::ForbidAutoRestart();
+    if (updater::AutoCheck() && !net::repo_sync::IsBusy()) {
+        const updater::Phase ph = updater::State().phase;
+        if (ph == updater::Phase::Available) {
+            updater::StartDownload();
+        } else if (ph == updater::Phase::Ready && updater::AutoRestartAllowed() &&
+                   current_ == Screen::MainMenu && !TransitionActive()) {
+            static double s_ready_t = -1.0;              // a moment to read the notice
+            if (s_ready_t < 0.0) s_ready_t = ImGui::GetTime();
+            if (ImGui::GetTime() - s_ready_t > 1.5) {
+                prefs::Flush();
+                if (updater::RestartToApply()) RequestQuit();
+                else updater::ForbidAutoRestart();     // leave it for the next launch
+            }
+        }
+    }
     ScreenFor(current_)->Render(*this);
     // The persistent Settings tab + overlay, drawn on top of every screen.
     settings::Render(*this, current_ == Screen::Duel);

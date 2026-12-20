@@ -98,6 +98,11 @@ enum class Id {
     RpsRockTie,      // both threw the same
     RpsScissorsTie,
     RpsPaperTie,
+    // ── Picking summon materials ─────────────────────────────────────────────
+    // A seamless loop that runs while materials are being chosen: restarted
+    // from the top by each new pick, stopped when the selection ends (the
+    // summon begins, or it is cancelled). Played with RestartLoop / StopLoop.
+    SelectShineLoop,
     COUNT
 };
 
@@ -133,6 +138,12 @@ void Shutdown();
 
 // Play a one-shot effect (no-op if SFX disabled or the file is missing).
 void Play(Id id);
+
+// A looping effect: RestartLoop starts `id` from its beginning on a loop (if it
+// is already playing, it cuts back to the top), StopLoop fades it out. One
+// instance per id. Gated like Play(); muting or suspending effects stops it.
+void RestartLoop(Id id);
+void StopLoop(Id id, int fade_ms = 150);   // fade_ms: how long it takes to die away
 
 // Play the cue for a special summon of the given method. With MDuel SFX off
 // (the default) this is exactly Play(Id::SpecialSummon) no matter the kind, so

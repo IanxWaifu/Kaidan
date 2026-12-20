@@ -57,8 +57,15 @@ bool ApplyPendingAtStartup();
 // as it starts) — the caller then quits.
 bool RestartToApply();
 
-// Preference: check automatically when the game starts (default on).
+// Preference: update automatically (default on). Only ever when the game
+// opens: it checks then, downloads a newer version in the background, and,
+// if the player is still on the main menu it opened on, closes and reopens on
+// it. Never mid-session: once the player has gone into a duel or lobby, a
+// finished download waits and is put in the next time the game opens.
 bool AutoCheck();
 void SetAutoCheck(bool on);
+// The automatic restart is still allowed this session (never left the menu).
+bool AutoRestartAllowed();
+void ForbidAutoRestart();
 
 } // namespace kaidan::updater

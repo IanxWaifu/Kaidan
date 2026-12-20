@@ -51,6 +51,8 @@ void Parse() {
         else if (k == "tl")   g_cfg.tl   = std::atoi(v.c_str());
         else if (k == "pace") g_cfg.pace = (float)std::atof(v.c_str());
         else if (k == "nocheck") g_cfg.nocheck = (v == "1");
+        else if (k == "chain" && v.rfind("always:", 0) == 0)
+            g_cfg.chain_always = (float)std::atof(v.c_str() + 7);
     }
     g_cfg.on = true;
     engine::DebugLog("[devnet] config %s seat=%d deck=%s nick=%s mode=%d port=%d\n",
@@ -395,6 +397,17 @@ void Tick(bool on_duel_screen) {
         if (dt > 0.250) ++g_w.hitch_250;
     }
     if (g_w.time_in_duel >= g_w.next_report) { g_w.next_report += 30.0; ReportFrames("so far"); }
+    // chain=always:<s> — a player who used Always Pause and then left it, which
+    // latches a guest into answering its empty chain windows for the duel.
+    if (g_cfg.chain_always > 0.0f) {
+        const engine::ChainMode want = g_w.time_in_duel < g_cfg.chain_always
+                                     ? engine::ChainMode::Always : engine::ChainMode::OnAvail;
+        if (engine::GetChainMode() != want) {
+            engine::SetChainMode(want);
+            engine::DebugLog("[devnet] chain mode -> %s\n",
+                             want == engine::ChainMode::Always ? "Always" : "OnAvail");
+        }
+    }
 
     // The link.
     const bool up = net::lan::IsMultiHost() ? (net::lan::GuestCount() > 0) : net::lan::DuelLinkUp();

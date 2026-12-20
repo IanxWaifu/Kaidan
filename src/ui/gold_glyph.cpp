@@ -3,6 +3,7 @@
 #include "imgui_internal.h"   // ImGui::ShadeVertsLinearColorGradientKeepAlpha
 
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace kaidan::ui::glyph {
@@ -170,18 +171,30 @@ void Draw(ImDrawList* dl, Glyph g, ImVec2 min, float size, float alpha) {
 }
 
 void Label(ImDrawList* dl, ImFont* font, float font_px, ImVec2 center,
-           const char* text, float alpha) {
+           const char* text, float alpha, float tracking) {
     if (!dl || !font || !text || !*text || font_px <= 0.0f || alpha <= 0.0f) return;
     if (alpha > 1.0f) alpha = 1.0f;
-    const ImVec2 ts = font->CalcTextSizeA(font_px, FLT_MAX, 0.0f, text);
+    ImVec2 ts = font->CalcTextSizeA(font_px, FLT_MAX, 0.0f, text);
+    // Letter by letter when spaced out: each letter's own width plus the gap.
+    const float gap = font_px * tracking;
+    const size_t n = std::strlen(text);
+    if (gap != 0.0f && n > 1) ts.x += gap * (float)(n - 1);
     const ImVec2 p(std::floor(center.x - ts.x * 0.5f + 0.5f),
                    std::floor(center.y - ts.y * 0.5f + 0.5f));
+    auto put = [&](ImVec2 at, ImU32 col) {
+        if (gap == 0.0f || n < 2) { dl->AddText(font, font_px, at, col, text); return; }
+        float x = at.x;
+        for (size_t i = 0; i < n; ++i) {
+            const char c[2] = { text[i], 0 };
+            dl->AddText(font, font_px, ImVec2(x, at.y), col, c);
+            x += font->CalcTextSizeA(font_px, FLT_MAX, 0.0f, c).x + gap;
+        }
+    };
     const float sh = font_px * 0.07f;
-    dl->AddText(font, font_px, ImVec2(p.x + sh, p.y + sh * 1.3f),
-                IM_COL32(0, 0, 0, (int)(150.0f * alpha)), text);
+    put(ImVec2(p.x + sh, p.y + sh * 1.3f), IM_COL32(0, 0, 0, (int)(150.0f * alpha)));
     // White, then shaded over the letters' own height, as Draw does its strokes.
     const int v0 = dl->VtxBuffer.Size;
-    dl->AddText(font, font_px, p, IM_COL32(255, 255, 255, (int)(255.0f * alpha)), text);
+    put(p, IM_COL32(255, 255, 255, (int)(255.0f * alpha)));
     ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, v0, dl->VtxBuffer.Size,
         ImVec2(0.0f, p.y + ts.y * 0.2f), ImVec2(0.0f, p.y + ts.y * 0.85f), kGoldTop, kGoldBot);
 }

@@ -59,6 +59,8 @@ bool RenderOffscreen(ImDrawData* data, int w, int h, std::vector<unsigned char>&
 bool CaptureWindow(SDL_Window* window, std::vector<unsigned char>& rgba, int& w, int& h);
 // Draw callback: additive blending until the next render-state reset.
 void SetAdditive(const ImDrawList*, const ImDrawCmd*);
+// Draw callback: multiply blending (dst * (1 - a + src)) until the next reset.
+void SetMultiply(const ImDrawList*, const ImDrawCmd*);
 
 // RGBA8 textures, linear filtering, clamped: the only kind the UI uses.
 // Ids are small non-zero integers so they fit the texture caches' 32 bits.

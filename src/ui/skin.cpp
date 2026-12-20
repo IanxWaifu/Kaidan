@@ -1427,10 +1427,10 @@ bool DpComboBegin(const char* id, const char* preview, float w, float h,
     ImGui::PushStyleColor(ImGuiCol_HeaderActive,   theme::Col(theme::HEX_DP_GOLD, 0.22f));
     // The list scrolls when there are more rows than fit, and ImGui's stock
     // scrollbar is a blue that belongs to no part of this game.
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,          theme::Col(theme::HEX_BLACK, 0.28f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,        theme::Col(theme::HEX_DP_GOLD, 0.42f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, theme::Col(theme::HEX_DP_GOLD, 0.72f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive,  theme::Col(theme::HEX_DP_GOLD_HI, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,          ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,        ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive,  ImVec4(0, 0, 0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,   0.0f);
     float cpad = (h - ImGui::GetFontSize()) * 0.5f;
     if (cpad < S(2.0f)) cpad = S(2.0f);   // never negative, whatever the font is
@@ -2553,6 +2553,84 @@ int DpPrompt(const char* id, const char* title, const char* body,
     ImGui::End();
     ImGui::PopStyleVar();
     return hit;
+}
+
+// ── Middle-click autoscroll ──────────────────────────────────────────────────
+void MiddleAutoscroll(Autoscroll& st) {
+    const ImVec2 mp = ImGui::GetIO().MousePos;
+    const bool over = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem |
+                                            ImGuiHoveredFlags_ChildWindows);
+
+    // Start. Only over the list, and only when there is something to scroll:
+    // latching autoscroll onto "NO MATCHES" would leave a marker on screen
+    // with no way to discover what turns it off.
+    if (over && !st.on && ImGui::IsMouseClicked(ImGuiMouseButton_Middle) &&
+        ImGui::GetScrollMaxY() > 0.0f) {
+        st.on    = true;
+        st.held  = true;
+        st.moved = false;
+        st.ax    = mp.x;
+        st.ay    = mp.y;
+    } else if (st.on) {
+        const float dy   = mp.y - st.ay;
+        const float dead = S(14.0f);
+
+        if (st.held) {
+            if (std::fabs(dy) > dead || std::fabs(mp.x - st.ax) > dead)
+                st.moved = true;
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+                st.held = false;
+                // Released after a drag: that was the drag mode, and it ends
+                // here. Released without moving: that was a click, and it
+                // stays on until the next one.
+                if (st.moved) st.on = false;
+            }
+        } else {
+            // Latched. Any click at all ends it — the same "whatever you
+            // press, this goes away first" rule the duel's restriction
+            // reader follows, and for the same reason: a mode you cannot
+            // leave by clicking is a mode people get stuck in.
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) ||
+                ImGui::IsMouseClicked(ImGuiMouseButton_Left)   ||
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right)  ||
+                ImGui::GetIO().MouseWheel != 0.0f)
+                st.on = false;
+        }
+
+        if (st.on) {
+            // Rate from the distance past the dead zone, slightly faster
+            // than linear so a small drift creeps and a big one moves —
+            // which is what makes the gesture feel like Windows' rather than
+            // like a constant-speed conveyor. Capped, because the curve has
+            // no natural ceiling and a cursor flung to the bottom of a
+            // 4K screen would otherwise jump the whole list in a frame.
+            const float mag = std::fabs(dy) - dead;
+            if (mag > 0.0f) {
+                float v = std::pow(mag / S(110.0f), 1.45f) * S(900.0f);
+                const float vmax = S(2600.0f);
+                if (v > vmax) v = vmax;
+                if (dy < 0.0f) v = -v;
+                float step = ImGui::GetIO().DeltaTime;
+                if (step > 0.1f) step = 0.1f;     // a hitch must not teleport
+                ImGui::SetScrollY(ImGui::GetScrollY() + v * step);
+            }
+            // The anchor marker, on the foreground list so the rows cannot
+            // draw over it. Two arrowheads and a hub — the shape is what
+            // says "this is the origin", not any one part of it.
+            ImDrawList* fdl = ImGui::GetForegroundDrawList();
+            const ImVec2 a(st.ax, st.ay);
+            const float  r = S(11.0f);
+            fdl->AddCircleFilled(a, r, theme::U32(theme::HEX_BLACK, 0.55f), 20);
+            fdl->AddCircle(a, r, theme::U32(theme::HEX_DP_GOLD, 0.85f), 20, S(1.4f));
+            fdl->AddCircleFilled(a, S(2.2f), theme::U32(theme::HEX_DP_GOLD_HI, 0.95f), 10);
+            const ImU32 ac = theme::U32(theme::HEX_DP_GOLD_HI, 0.9f);
+            const float ay0 = a.y - S(5.0f), ay1 = a.y + S(5.0f), ah = S(4.0f);
+            fdl->AddTriangleFilled(ImVec2(a.x, ay0 - ah),
+                                   ImVec2(a.x - ah, ay0), ImVec2(a.x + ah, ay0), ac);
+            fdl->AddTriangleFilled(ImVec2(a.x, ay1 + ah),
+                                   ImVec2(a.x - ah, ay1), ImVec2(a.x + ah, ay1), ac);
+        }
+    }
 }
 
 } // namespace kaidan::ui::skin

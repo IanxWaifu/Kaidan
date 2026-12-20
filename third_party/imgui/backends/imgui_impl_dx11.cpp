@@ -84,6 +84,7 @@ struct ImGui_ImplDX11_Data
     ID3D11RasterizerState*      pRasterizerState;
     ID3D11BlendState*           pBlendState;
     ID3D11BlendState*           AdditiveBlend;
+    ID3D11BlendState*           MultiplyBlend;
     ID3D11DepthStencilState*    pDepthStencilState;
     int                         VertexBufferSize;
     int                         IndexBufferSize;
@@ -167,6 +168,13 @@ void ImGui_ImplDX11_SetAdditive(const ImDrawList*, const ImDrawCmd*)
 {
     auto* bd = ImGui_ImplDX11_GetBackendData();
     bd->pd3dDeviceContext->OMSetBlendState(bd->AdditiveBlend, nullptr, 0xffffffff);
+}
+// dst * (1 - a + src): with src = tex * a (vertex colour grey a, alpha a) this
+// is a multiply of strength a. Destination alpha is left as it was.
+void ImGui_ImplDX11_SetMultiply(const ImDrawList*, const ImDrawCmd*)
+{
+    auto* bd = ImGui_ImplDX11_GetBackendData();
+    bd->pd3dDeviceContext->OMSetBlendState(bd->MultiplyBlend, nullptr, 0xffffffff);
 }
 
 static void ImGui_ImplDX11_DrawCallback_ResetRenderState(const ImDrawList*, const ImDrawCmd*)       {} // Intentionally empty. Used as an identifier for rendering loop to call its code. Simpler to implement this way.
@@ -560,6 +568,12 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
         desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
         if (FAILED(bd->pd3dDevice->CreateBlendState(&desc, &bd->AdditiveBlend)))
             return false;
+        desc.RenderTarget[0].SrcBlend = D3D11_BLEND_DEST_COLOR;
+        desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+        if (FAILED(bd->pd3dDevice->CreateBlendState(&desc, &bd->MultiplyBlend)))
+            return false;
     }
 
     // Create the rasterizer state
@@ -625,6 +639,7 @@ void    ImGui_ImplDX11_InvalidateDeviceObjects()
     if (bd->pVB)                    { bd->pVB->Release(); bd->pVB = nullptr; }
     if (bd->pBlendState)            { bd->pBlendState->Release(); bd->pBlendState = nullptr; }
     if (bd->AdditiveBlend) { bd->AdditiveBlend->Release(); bd->AdditiveBlend = nullptr; }
+    if (bd->MultiplyBlend) { bd->MultiplyBlend->Release(); bd->MultiplyBlend = nullptr; }
     if (bd->pDepthStencilState)     { bd->pDepthStencilState->Release(); bd->pDepthStencilState = nullptr; }
     if (bd->pRasterizerState)       { bd->pRasterizerState->Release(); bd->pRasterizerState = nullptr; }
     if (bd->pPixelShader)           { bd->pPixelShader->Release(); bd->pPixelShader = nullptr; }

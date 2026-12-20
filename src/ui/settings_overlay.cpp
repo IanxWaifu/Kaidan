@@ -194,6 +194,54 @@ std::vector<BgClip> g_bgs;          // scanned from assets/background/*.webm
 int                 g_bg_idx = -1;  // -1 = None
 bool                g_bg_scanned = false;
 
+// ── Who the wheel belongs to: the page, or a list nested in it ──────────────
+// Called just before the page's BeginChild, after ImGui has picked the window
+// to scroll this frame but before either window has moved, so taking the roll
+// away from a list costs nothing visible. The page keeps it when:
+//   • the list is already at the end the wheel is heading for (ImGui keeps
+//     scroll in whole pixels and ScrollMax is fractional, so a list at its foot
+//     sits at 159 of 159.8: a whole pixel of slack, or it never "ends");
+//   • the list is no longer under the pointer (the page moved it away while
+//     ImGui still held the wheel on it);
+//   • the page was being rolled under a pointer that has hardly moved, within
+//     the last second. ImGui lets go of its lock 0.7 s after the last notch, or
+//     when the mouse twitches 6 px, and the list then under the pointer used to
+//     take the next flick and scroll through its own rows while the page stood
+//     still: the pause in a fast run down the page. Moving onto a list on
+//     purpose, or resting there, still lets the list have the wheel.
+static ImGuiWindow* g_wheel_page = nullptr;   // the page, as of last frame
+static ui::skin::Autoscroll g_autoscroll;         // middle-click autoscroll on the page
+static double       g_wheel_page_t = -10.0;   // when the page last took a roll
+static ImVec2       g_wheel_page_at;          // and where the pointer was then
+
+static void RouteSettingsWheel() {
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    ImGuiWindow* page = g_wheel_page;
+    const float wy = g.IO.MouseWheel;
+    if (!page || !page->WasActive || wy == 0.0f) return;
+    ImGuiWindow* w = g.WheelingWindow;
+    if (w == page) { g_wheel_page_t = g.Time; g_wheel_page_at = g.IO.MousePos; return; }
+    bool nested = false;
+    for (ImGuiWindow* p = w ? w->ParentWindow : nullptr; p; p = p->ParentWindow)
+        if (p == page) { nested = true; break; }
+    if (!nested || page->ScrollMax.y <= 0.0f) return;
+    const bool at_end = (wy > 0.0f && w->Scroll.y <= 1.0f) ||
+                        (wy < 0.0f && w->Scroll.y >= w->ScrollMax.y - 1.0f);
+    const bool under  = w->OuterRectClipped.Contains(g.IO.MousePos);
+    const float drift = S(24.0f);
+    const ImVec2 d(g.IO.MousePos.x - g_wheel_page_at.x, g.IO.MousePos.y - g_wheel_page_at.y);
+    const bool recent = (g.Time - g_wheel_page_t) < 1.0 && (d.x * d.x + d.y * d.y) < drift * drift;
+    if (!(at_end || !under || recent)) return;
+    w->ScrollTarget.y = FLT_MAX;                          // the list stays where it is
+    g.WheelingWindow = page;                              // and the rest of the roll is the page's
+    g.WheelingWindowRefMousePos = g.IO.MousePos;
+    g.WheelingWindowReleaseTimer = 0.70f;
+    const float step = ImTrunc(ImMin(5.0f * page->FontRefSize, page->InnerRect.GetHeight() * 0.67f));
+    ImGui::SetScrollY(page, page->Scroll.y - wy * step);
+    g_wheel_page_t  = g.Time;
+    g_wheel_page_at = g.IO.MousePos;
+}
+
 // Scan the folder ONCE. Options are files, not an enum, so a new backdrop is just
 // a .webm dropped into assets/background/.
 void ScanBackgrounds() {
@@ -377,8 +425,8 @@ bool g_vsync_enabled = true;
 // closely, while a menu never does anything that rewards a high refresh rate. The
 // menu number is what makes an idle title screen cost almost nothing.
 Pacing g_pacing = Pacing::Balanced;
-int g_fps_cap      = 60;
-int g_menu_fps_cap = 30;
+int g_fps_cap      = 144;
+int g_menu_fps_cap = 144;
 
 // The offered choices. 0 is unlimited and is deliberately last — with V-Sync
 // off (see above) it is the entry that can cost the most, so it should not sit
@@ -549,7 +597,7 @@ void SetDuelView(DuelView v) {
 // deal-in flight, the fly-out sourcing, the hover pop — was tuned against, so
 // the arc is something you opt into rather than something that arrives with an
 // update and moves your hand out from under you.
-namespace { bool g_md_hands = false; }
+namespace { bool g_md_hands = true; }   // on by default
 
 bool MdHandsEnabled() { return g_md_hands; }
 
@@ -656,6 +704,7 @@ bool PerfOverlayShown() { LoadMisc(); return g_perf_shown; }
 void SetPerfOverlayShown(bool on) { LoadMisc(); g_perf_shown = on; prefs::SetBool("perf_overlay", on); }
 void DevOpen(bool detached, bool scroll_bottom) {
     g_open = true; g_just_opened = true; g_detached = detached;
+    g_autoscroll = ui::skin::Autoscroll{};   // never carried over from the last visit
     if (detached) g_center_next = true;
     g_dev_bottom = scroll_bottom;
 }
@@ -730,7 +779,7 @@ void SetTurnGlowStrength(int pct) {
 
 // ── Face-Down Shown ───────────────────────────────────────────────────────────
 // Default OFF — see the header. Stores the SHOWN value, matching the row.
-namespace { bool g_facedown_shown = false; }
+namespace { bool g_facedown_shown = true; }   // on by default
 
 bool FaceDownShown() { return g_facedown_shown; }
 
@@ -879,8 +928,8 @@ void InitPrefs() {
     g_vsync_enabled = prefs::GetBool("vsync", true);
     const int pacing = prefs::GetInt("frame_pacing", 1);
     g_pacing = (pacing >= 0 && pacing <= 2) ? static_cast<Pacing>(pacing) : Pacing::Balanced;
-    g_fps_cap      = ClampFps(prefs::GetInt("fps_cap", 60));
-    g_menu_fps_cap = ClampFps(prefs::GetInt("menu_fps_cap", 30));
+    g_fps_cap      = ClampFps(prefs::GetInt("fps_cap", 144));
+    g_menu_fps_cap = ClampFps(prefs::GetInt("menu_fps_cap", 144));
 
     int pg = prefs::GetInt("settings_page", (int)Page::General);
     if (pg < 0 || pg >= (int)Page::COUNT) pg = (int)Page::General;
@@ -928,9 +977,9 @@ void InitPrefs() {
     // Default false, agreeing with the static initializer above: an upgrading
     // player's settings.conf has no such key, and the aid should stay off until
     // it is asked for.
-    g_facedown_shown = prefs::GetBool("facedown_shown", false);
+    g_facedown_shown = prefs::GetBool("facedown_shown", true);
     g_hide_ip      = prefs::GetBool("hide_ip", false);
-    g_md_hands     = prefs::GetBool("md_hands", false);
+    g_md_hands     = prefs::GetBool("md_hands", true);
 
     ScanBackgrounds();
     std::string want = prefs::GetStr("background", "main_menu");
@@ -1286,10 +1335,10 @@ void Render(App& app, bool in_duel) {
     ImGui::PushStyleColor(ImGuiCol_FrameBg,           theme::Col(theme::HEX_DP_FIELD, 1.00f));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,    theme::Col(theme::HEX_DP_FIELD, 1.00f));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive,     theme::Col(theme::HEX_DP_FIELD, 1.00f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,       theme::Col(theme::HEX_BLACK, 0.28f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,     theme::Col(theme::HEX_DP_GOLD, 0.42f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, theme::Col(theme::HEX_DP_GOLD, 0.72f));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive,  theme::Col(theme::HEX_DP_GOLD_HI, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg,       ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,     ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive,  ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_CheckMark,         theme::Col(theme::HEX_DP_GOLD_HI, 1.00f));
     // Body text is warm off-white rather than ImGui's flat grey, separators are
     // gold at a whisper, and combo rows highlight crimson like everything else
@@ -2236,6 +2285,7 @@ void Render(App& app, bool in_duel) {
     // ImGui 1.90; passing the old name into the flags word is a compile error
     // with obsolete symbols disabled, and silently wrong padding with them
     // enabled. Version-guarded rather than assumed.
+    RouteSettingsWheel();
 #if defined(IMGUI_VERSION_NUM) && IMGUI_VERSION_NUM >= 19000
     ImGui::BeginChild("##settings_content", ImVec2(0, -footer_h),
                       ImGuiChildFlags_AlwaysUseWindowPadding, 0);
@@ -2244,6 +2294,7 @@ void Render(App& app, bool in_duel) {
                       ImGuiWindowFlags_AlwaysUseWindowPadding);
 #endif
     ImGui::PopStyleColor();   // ChildBg — the column is open, nested lists keep theirs
+    g_wheel_page = ImGui::GetCurrentWindow();
     // Font scale inherits from the panel (0.82). See the rail above.
 
     // A rail click asked for a jump on the PREVIOUS frame; spend it now, inside
@@ -2293,6 +2344,12 @@ void Render(App& app, bool in_duel) {
             else                                 ImGui::SetScrollY(cur + step);
         }
     }
+
+    // Middle-click autoscroll, as on the deck editor's results: press the
+    // wheel and drift up or down. Still before any item of the page, and it
+    // takes the scroll from a rail glide the way the wheel does.
+    ui::skin::MiddleAutoscroll(g_autoscroll);
+    if (g_autoscroll.on) { g_scroll_glide = -1.0f; g_pin_page = -1; }
 
     // Clear the help dwell when nothing is hovered. Without this, hovering a (?)
     // and then switching page (or collapsing the section, or closing the panel)
@@ -2419,13 +2476,14 @@ void Render(App& app, bool in_duel) {
     }
 
     // ── Hide IP Addresses ─────────────────────────────────────────────────────
-    // Streaming safety. Masks every address the LAN and Multiplayer screens
-    // print — yours, the discovered hosts', and the one typed into Host Address
-    // — without touching the networking itself. Applies live, so it can be
+    // Streaming safety. Masks every address the LAN screen prints — yours, the
+    // discovered hosts', and the one typed into Host Address — without touching
+    // the networking itself. (Online rooms go through the relay and never show
+    // an address, so the caption names LAN only.) Applies live, so it can be
     // turned on after a lobby is already open.
     {
         const int nv = switchRow("Hide IP Address",
-                                 "Mask your address in LAN and online rooms",
+                                 "Mask your address in LAN rooms",
                                  HideIpEnabled());
         if (nv >= 0) SetHideIpEnabled(nv != 0);
     }
@@ -3391,8 +3449,8 @@ void Render(App& app, bool in_duel) {
         }
         // ── Updates ──────────────────────────────────────────────────────────
         {
-            const int nv = switchRow("Check for Updates at Start-up",
-                                     "Looks for a newer version each time the game opens",
+            const int nv = switchRow("Update Automatically",
+                                     "When the game opens, installs a new version and restarts",
                                      updater::AutoCheck());
             if (nv >= 0) updater::SetAutoCheck(nv != 0);
         }
@@ -3573,6 +3631,12 @@ void Render(App& app, bool in_duel) {
             ImFont* fb = fonts::Body ? fonts::Body : ImGui::GetFont();
             const float fsz = S(14.0f), ssz = S(12.5f);
 
+            // Column heads over the list. Space is kept here; the labels are
+            // drawn from inside the list, which is where the columns are known.
+            ImDrawList* hdr_dl = ImGui::GetWindowDrawList();
+            const ImVec2 hdr_p = ImGui::GetCursorScreenPos();
+            const float  hdr_h = S(20.0f);
+            ImGui::Dummy(ImVec2(rbw, hdr_h));
             ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::Col(theme::HEX_BLACK, 0.22f));
             // A little taller than it was: a repository's databases list under it.
             ImGui::BeginChild("##repo_list", ImVec2(rbw, S(300.0f)), true);
@@ -3595,6 +3659,42 @@ void Render(App& app, bool in_duel) {
             const float xb  = S(26.0f);                                  // the X
             const float swX = lw - xb - S(16.0f) - swW;                  // switch column
             const ImU32 red0 = theme::U32(theme::HEX_DP_RED_T, 0.0f);
+            // The auto-update circle sits in its own column at the far left,
+            // wide enough for its head; everything else in the row starts after it.
+            const float hsz = S(12.0f);
+            const char* kHdAuto = "Auto-Update";
+            const char* kHdName = "Repo Name";
+            const char* kHdOn   = "On/Off";
+            const char* kHdDel  = "Delete";
+            const float ax = std::max(S(30.0f), fb->CalcTextSizeA(hsz, FLT_MAX, 0.0f, kHdAuto).x + S(14.0f));
+            {
+                // The heads, each over its column, and a faint gold split
+                // running down the list between the columns.
+                const float x0 = ImGui::GetCursorScreenPos().x;
+                const ImU32 hc = theme::U32(theme::HEX_DP_GOLD, 0.80f);
+                const float hy = hdr_p.y + (hdr_h - hsz) * 0.5f;
+                auto head_at = [&](const char* s, float cx, bool centre) {
+                    const float w = fb->CalcTextSizeA(hsz, FLT_MAX, 0.0f, s).x;
+                    hdr_dl->AddText(fb, hsz, ImVec2(std::floor(centre ? cx - w * 0.5f : cx), hy), hc, s);
+                };
+                head_at(kHdAuto, x0 + ax * 0.5f - S(2.0f), true);
+                head_at(kHdName, x0 + ax + S(10.0f), false);
+                head_at(kHdOn,   x0 + swX + swW * 0.5f, true);
+                head_at(kHdDel,  x0 + lw - xb * 0.5f - S(4.0f), true);
+                ImDrawList* ldl = ImGui::GetWindowDrawList();
+                const float wy0 = ImGui::GetWindowPos().y + S(6.0f);
+                const float wy1 = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y - S(6.0f);
+                auto split_at = [&](float x) {
+                    x = std::floor(x) + 0.5f;
+                    const float ym = (wy0 + wy1) * 0.5f;
+                    const ImU32 s0 = theme::U32(theme::HEX_DP_GOLD, 0.0f), s1 = theme::U32(theme::HEX_DP_GOLD, 0.16f);
+                    ldl->AddRectFilledMultiColor(ImVec2(x, wy0), ImVec2(x + 1.0f, ym), s0, s0, s1, s1);
+                    ldl->AddRectFilledMultiColor(ImVec2(x, ym), ImVec2(x + 1.0f, wy1), s1, s1, s0, s0);
+                };
+                split_at(x0 + ax - S(3.0f));
+                split_at(x0 + swX - S(12.0f));
+                split_at(x0 + lw - xb - S(11.0f));
+            }
             // Rows are laid out by hand; ItemSpacing would only add gaps between
             // a row and its own drop-down.
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(S(10.0f), 0.0f));
@@ -3608,9 +3708,10 @@ void Render(App& app, bool in_duel) {
                 const bool expanded = ex_it != g_repo_expanded.end();
 
                 // ── The row itself opens its databases ───────────────────────
-                // Everything left of the switch is the click target.
-                ImGui::SetCursorScreenPos(p0);
-                ImGui::InvisibleButton("##row", ImVec2(std::max(1.0f, swX - S(8.0f)), rh));
+                // Everything between the auto-update circle and the switch is
+                // the click target.
+                ImGui::SetCursorScreenPos(ImVec2(p0.x + ax, p0.y));
+                ImGui::InvisibleButton("##row", ImVec2(std::max(1.0f, swX - S(8.0f) - ax), rh));
                 const bool row_hot = ImGui::IsItemHovered();
                 if (row_hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
@@ -3623,10 +3724,10 @@ void Render(App& app, bool in_duel) {
                 // The Settings rows' hover: a crimson glow from the left edge.
                 if (ht > 0.0f) {
                     const ImU32 rc = theme::U32(theme::HEX_DP_RED_T, 0.26f * ht);
-                    dl->AddRectFilledMultiColor(p0, ImVec2(p0.x + lw * 0.62f, p0.y + rh), rc, red0, red0, rc);
+                    dl->AddRectFilledMultiColor(ImVec2(p0.x + ax, p0.y), ImVec2(p0.x + lw * 0.62f, p0.y + rh), rc, red0, red0, rc);
                 }
                 // The tick at the left: lit gold while the repository is on.
-                dl->AddRectFilled(ImVec2(p0.x + S(2.0f), p0.y + S(10.0f)), ImVec2(p0.x + S(4.5f), p0.y + rh - S(10.0f)),
+                dl->AddRectFilled(ImVec2(p0.x + ax + S(2.0f), p0.y + S(10.0f)), ImVec2(p0.x + ax + S(4.5f), p0.y + rh - S(10.0f)),
                                   theme::U32(r.enabled ? theme::HEX_DP_GOLD_HI : theme::HEX_DP_DIM, r.enabled ? 0.9f : 0.6f),
                                   S(1.0f));
                 // Gold hairline under the row, fading out at both ends.
@@ -3637,10 +3738,10 @@ void Render(App& app, bool in_duel) {
                     dl->AddRectFilledMultiColor(ImVec2(rm, ry), ImVec2(p0.x + lw, ry + 1.0f), g1, g0, g0, g1);
                 }
                 // The chevron turns with the drop-down.
-                ui::skin::FoldChevron(dl, ImVec2(p0.x + S(17.0f), p0.y + rh * 0.5f), S(5.0f),
+                ui::skin::FoldChevron(dl, ImVec2(p0.x + ax + S(17.0f), p0.y + rh * 0.5f), S(5.0f),
                                       theme::U32(theme::HEX_DP_GOLD_HI, 0.55f + 0.40f * ht),
                                       ui::skin::FoldT("##cdbs", open_now));
-                const float tx = p0.x + S(32.0f);
+                const float tx = p0.x + ax + S(32.0f);
                 char line1[256];
                 std::snprintf(line1, sizeof(line1), "%s / %s", r.owner.c_str(), r.repo.c_str());
                 dl->AddText(fb, fsz, ImVec2(tx, p0.y + S(8.0f)),
@@ -3652,6 +3753,10 @@ void Render(App& app, bool in_duel) {
                 ImU32 c2 = theme::U32(theme::HEX_DP_MUTED, 1.0f);
                 if (!r.enabled)  { std::snprintf(line2, sizeof(line2), "branch %s  -  turned off (kept on this PC, not loaded)", r.branch.c_str());
                                    c2 = theme::U32(theme::HEX_DP_DIM, 1.0f); }
+                else if (!r.auto_update) {
+                    if (st && st->ok) std::snprintf(line2, sizeof(line2), "branch %s  -  auto-update off, %d files", r.branch.c_str(), st->checked);
+                    else              std::snprintf(line2, sizeof(line2), "branch %s  -  auto-update off (not checked for new cards)", r.branch.c_str());
+                }
                 else if (busy)     std::snprintf(line2, sizeof(line2), "branch %s  -  syncing...", r.branch.c_str());
                 else if (!st)      std::snprintf(line2, sizeof(line2), "branch %s  -  not synced yet", r.branch.c_str());
                 else if (!st->ok) { std::snprintf(line2, sizeof(line2), "branch %s  -  failed: %s", r.branch.c_str(), st->error.c_str());
@@ -3665,6 +3770,74 @@ void Render(App& app, bool in_duel) {
                                                  r.branch.c_str(), st->checked, st->updated);
                 ui::skin::FitTextOneLine(dl, fb, ssz, ImVec2(tx, p0.y + S(29.0f)), c2, line2,
                                          swX - S(14.0f) - (tx - p0.x));
+
+                // ── Auto-update: the circle at the far left ──────────────────
+                // On: a bright gold ring with a gold dot and a soft gold glow.
+                // Off: a dim, hollow ring. Hover lifts it, a press sinks it,
+                // and a switch pops the dot and throws a ring outward.
+                {
+                    const float cd = S(22.0f);
+                    const ImVec2 cp(p0.x + (ax - cd) * 0.5f - S(2.0f), p0.y + (rh - cd) * 0.5f);
+                    ImGui::SetCursorScreenPos(cp);
+                    const bool cclick = ImGui::InvisibleButton("##autoupd", ImVec2(cd, cd));
+                    const bool chot = ImGui::IsItemHovered();
+                    const bool cdown = ImGui::IsItemActive();
+                    const ImGuiID cid = ImGui::GetItemID();
+                    if (chot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    const float ct = ui::skin::Anim(cid, chot);
+                    const float on_t = ui::skin::Anim(ImGui::GetID("##autoupd_on"), r.auto_update);
+                    ImGuiStorage* stg = ImGui::GetStateStorage();
+                    const ImGuiID kid = ImGui::GetID("##autoupd_kick");
+                    const float since = (float)(now - (double)stg->GetFloat(kid, -100.0f));
+                    const ImVec2 c(cp.x + cd * 0.5f, cp.y + cd * 0.5f);
+                    // Lift on hover, sink while held.
+                    const float sc = cdown ? 0.90f : (1.0f + 0.08f * ct);
+                    const float rr = (cd * 0.5f - S(1.5f)) * sc;
+                    // Glow behind it while on.
+                    if (on_t > 0.01f) {
+                        for (int g = 3; g >= 1; --g)
+                            dl->AddCircleFilled(c, rr + S(2.2f) * (float)g,
+                                                theme::U32(theme::HEX_DP_GOLD_HI, 0.07f * on_t), 28);
+                    }
+                    // Body: dark when off, a warm crimson when on; brighter on hover.
+                    dl->AddCircleFilled(c, rr, theme::U32(theme::HEX_BLACK, 0.45f), 28);
+                    if (on_t > 0.01f)
+                        dl->AddCircleFilled(c, rr, theme::U32(theme::HEX_DP_RED_T, 0.45f * on_t), 28);
+                    if (ct > 0.0f)
+                        dl->AddCircleFilled(c, rr, theme::U32(theme::HEX_DP_RED_T, 0.35f * ct), 28);
+                    // Ring: dim muted gold when off, bright and heavier when on.
+                    const ImU32 ring = ui::skin::LerpCol(theme::U32(theme::HEX_DP_DIM, 0.85f + 0.15f * ct),
+                                                         theme::U32(theme::HEX_DP_GOLD_HI, 1.0f), std::max(on_t, ct * 0.5f));
+                    dl->AddCircle(c, rr, ring, 28, S(1.2f) + S(0.8f) * on_t);
+                    // The dot: pops past full size when switched on.
+                    if (on_t > 0.01f) {
+                        float pop = 1.0f;
+                        if (since < 0.35f && r.auto_update) pop = 1.0f + 0.45f * std::sin(since / 0.35f * 3.14159265f);
+                        dl->AddCircleFilled(c, rr * 0.50f * on_t * pop, theme::U32(theme::HEX_DP_GOLD_HI, 1.0f), 20);
+                    }
+                    // The switch's ripple.
+                    if (since < 0.45f) {
+                        const float u = since / 0.45f, k = 1.0f - u;
+                        dl->AddCircle(c, rr + S(14.0f) * u,
+                                      theme::U32(r.auto_update ? theme::HEX_DP_GOLD_HI : theme::HEX_DP_DIM, 0.85f * k * k),
+                                      28, S(1.0f) + S(1.5f) * k);
+                    }
+                    if (chot) {
+                        ImGui::BeginTooltip();
+                        ImGui::TextUnformatted(r.auto_update ? "Auto-Update On" : "Auto-Update Off");
+                        ImGui::EndTooltip();
+                    }
+                    if (cclick) {
+                        const bool nv = !r.auto_update;
+                        rs::SetRepoAutoUpdate(r.folder, nv);
+                        stg->SetFloat(kid, (float)now);
+                        g_repo_msg = nv
+                            ? r.owner + "/" + r.repo + ": auto-update on. It is checked for new cards on each sync."
+                            : r.owner + "/" + r.repo + ": auto-update off. It keeps the cards it has and is not updated.";
+                        g_repo_msg_bad = false;
+                        if (nv && r.enabled && !busy) rs::StartSyncAll();   // catch up now
+                    }
+                }
 
                 // ── On / off ──────────────────────────────────────────────────
                 {
@@ -3726,7 +3899,7 @@ void Render(App& app, bool in_duel) {
                 if (ui::skin::FoldBegin("##cdbs", open_now, false, fold_h)) {
                     ImDrawList* fdl = ImGui::GetWindowDrawList();
                     const ImVec2 q0 = ImGui::GetCursorScreenPos();
-                    const float thread_x = std::floor(q0.x + S(17.0f)) + 0.5f;
+                    const float thread_x = std::floor(q0.x + ax + S(17.0f)) + 0.5f;
                     const float y0 = q0.y + S(4.0f);
                     // The stair's rail: a gold thread down from the chevron to
                     // the last database, with an elbow out to each one.
@@ -3736,7 +3909,7 @@ void Render(App& app, bool in_duel) {
                                      theme::U32(theme::HEX_DP_GOLD, 0.35f), S(1.0f));
                     }
                     if (cc.files.empty()) {
-                        fdl->AddText(fb, ssz, ImVec2(q0.x + S(32.0f), y0 + (cdh - ssz) * 0.5f),
+                        fdl->AddText(fb, ssz, ImVec2(q0.x + ax + S(32.0f), y0 + (cdh - ssz) * 0.5f),
                                      theme::U32(theme::HEX_DP_DIM, 1.0f),
                                      r.enabled ? "No card databases downloaded yet."
                                                : "No card databases on this PC.");
@@ -3750,7 +3923,7 @@ void Render(App& app, bool in_duel) {
                         const bool live = on && r.enabled;
                         // Elbow from the rail, ending in a small diamond that is
                         // lit while the database is loaded.
-                        const float ex = q0.x + S(30.0f);
+                        const float ex = q0.x + ax + S(30.0f);
                         fdl->AddLine(ImVec2(thread_x, mid), ImVec2(ex - S(4.0f), mid),
                                      theme::U32(theme::HEX_DP_GOLD, 0.35f), S(1.0f));
                         {
@@ -3998,18 +4171,18 @@ void Render(App& app, bool in_duel) {
                 gfx::Select(0);
                 SetVsyncEnabled(true);
                 SetPacing(Pacing::Balanced);
-                SetFpsCap(60);
-                SetMenuFpsCap(30);
+                SetFpsCap(144);
+                SetMenuFpsCap(144);
                 SetUiScale(UiScale::P100);
                 SetPreviewText(PreviewText::Medium);
                 SetDuelView(DuelView::Perspective3D);
                 SetAttackAnimation(AttackAnimation::Swing);
                 SetCardSpeed(1);
-                SetMdHandsEnabled(false);
+                SetMdHandsEnabled(true);
                 SetCloseupArtsEnabled(true);
                 SetTurnGlowEnabled(true);
                 SetTurnGlowStrength(100);
-                SetFaceDownShown(false);
+                SetFaceDownShown(true);
                 SetHideIpEnabled(false);
                 SetSummonAnimationsDisabled(false);
                 SetEffectSpotlightAutoFocusDisabled(false);

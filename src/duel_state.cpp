@@ -3,9 +3,15 @@
 // anything that decides "is this MY card" has to compare against it rather than
 // assume seat 0 — see EnginePlaceCard's ELOC_HAND branch.
 #include "duel_engine.hpp"
+#include "ui/foils.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <random>
+#include <string>
+#include <unordered_map>
 
 namespace kaidan::duel {
 
@@ -20,6 +26,12 @@ State        g_state;
 // them onto the monster once it lands in a zone.
 struct PendingMaterials { int player; int ovseq; std::vector<uint32_t> mats; };
 std::vector<PendingMaterials> g_pending_materials;
+
+// Foils: the registered decks, and per seat a shuffled pool of the foils still
+// to be handed out for each passcode (one entry per copy, 0 for a plain one).
+struct FoilDeck { std::vector<uint32_t> ids; std::vector<int16_t> foil; };
+std::vector<FoilDeck> g_foil_decks;
+std::unordered_map<uint32_t, std::deque<int16_t>> g_foil_pool[2];
 
 PendingMaterials* FindPending(int player, int ovseq) {
     for (auto& pm : g_pending_materials)
@@ -90,6 +102,8 @@ void StartHandTest(const std::vector<uint32_t>& main_ids,
 
 // ── Engine-driven updates ────────────────────────────────────────────────────
 
+static void SeedFoilPools(const std::vector<uint32_t>* seat_ids[2][2]);
+
 void EngineReset(bool no_opponent,
                  const std::vector<uint32_t>& p0_main,
                  const std::vector<uint32_t>& p0_extra,
@@ -118,6 +132,87 @@ void EngineReset(bool no_opponent,
     };
     seed(g_state.players[0], p0_main, p0_extra);
     if (!no_opponent) seed(g_state.players[1], p1_main, p1_extra);
+    static const std::vector<uint32_t> kNone;
+    const std::vector<uint32_t>* seat_ids[2][2] = {
+        { &p0_main, &p0_extra },
+        { no_opponent ? &kNone : &p1_main, no_opponent ? &kNone : &p1_extra } };
+    SeedFoilPools(seat_ids);
+}
+
+void RegisterDeckFoils(const std::vector<uint32_t>& ids, const std::vector<std::string>& keys) {
+    FoilDeck d;
+    d.ids = ids;
+    d.foil.resize(ids.size(), 0);
+    bool any = false;
+    for (size_t i = 0; i < ids.size() && i < keys.size(); ++i) {
+        d.foil[i] = (int16_t)foils::Find(keys[i]);
+        any |= d.foil[i] > 0;
+    }
+    if (any) g_foil_decks.push_back(std::move(d));
+}
+
+void ClearDeckFoils() { g_foil_decks.clear(); }
+
+int FoilFor(int player, const CardInst& c) {
+    if (c.foil >= 0) return c.foil;
+    if (player < 0 || player > 1 || c.id == 0) return 0;
+    // KAIDAN_DEV_DUEL_FOIL=<key> foils every card in a dev duel with that sheet,
+    // or "all" deals the sheets out by card id, so foils can be looked at on a
+    // full board without building foiled decks first.
+    static const char* dev_foil = std::getenv("KAIDAN_DEV_DUEL_FOIL");
+    if (dev_foil && *dev_foil) {
+        const int n = (int)foils::List().size();
+        const int f = std::strcmp(dev_foil, "all") == 0 && n > 0 ? 1 + (int)(c.id % (uint32_t)n)
+                                                                 : foils::Find(dev_foil);
+        const_cast<CardInst&>(c).foil = (int16_t)f;
+        return f;
+    }
+    int16_t f = 0;
+    auto it = g_foil_pool[player].find(c.id);
+    if (it != g_foil_pool[player].end() && !it->second.empty()) {
+        f = it->second.front();
+        it->second.pop_front();
+    }
+    // The board's cards are this module's own state; the draw sites only hold
+    // them const because drawing should not change them. Deciding the foil once
+    // is the exception, and it lives here so it is made in exactly one place.
+    const_cast<CardInst&>(c).foil = f;
+    return f;
+}
+
+// Fill both seats' pools from the registered decks (see RegisterDeckFoils).
+static void SeedFoilPools(const std::vector<uint32_t>* seat_ids[2][2]) {
+    g_foil_pool[0].clear();
+    g_foil_pool[1].clear();
+    if (g_foil_decks.empty()) return;
+    std::vector<bool> used(g_foil_decks.size(), false);
+    for (int p = 0; p < 2; ++p) {
+        std::unordered_map<uint32_t, int> have;
+        size_t total = 0;
+        for (int k = 0; k < 2; ++k)
+            for (uint32_t id : *seat_ids[p][k]) { ++have[id]; ++total; }
+        if (total == 0) continue;
+        int best = -1; size_t best_n = 0;
+        for (size_t r = 0; r < g_foil_decks.size(); ++r) {
+            if (used[r]) continue;
+            std::unordered_map<uint32_t, int> left = have;
+            size_t n = 0;
+            for (uint32_t id : g_foil_decks[r].ids) {
+                auto it = left.find(id);
+                if (it != left.end() && it->second > 0) { --it->second; ++n; }
+            }
+            if (n > best_n) { best_n = n; best = (int)r; }
+        }
+        // At least half the seat's cards, so a stray registration never paints
+        // an unrelated deck.
+        if (best < 0 || best_n * 2 < total) continue;
+        used[(size_t)best] = true;
+        const FoilDeck& d = g_foil_decks[(size_t)best];
+        for (size_t i = 0; i < d.ids.size(); ++i)
+            g_foil_pool[p][d.ids[i]].push_back(d.foil[i]);
+        for (auto& kv : g_foil_pool[p])
+            std::shuffle(kv.second.begin(), kv.second.end(), g_rng);
+    }
 }
 
 void EngineDraw(int player, uint32_t card_id) {
@@ -127,7 +222,8 @@ void EngineDraw(int player, uint32_t card_id) {
     // it to the hand. If not found (shouldn't happen), still add to hand.
     auto it = std::find_if(b.deck.begin(), b.deck.end(),
                            [&](const CardInst& c){ return c.id == card_id; });
-    if (it != b.deck.end())      b.deck.erase(it);
+    int16_t drawn_foil = -1;
+    if (it != b.deck.end())      { drawn_foil = it->foil; b.deck.erase(it); }
     else if (!b.deck.empty()) {
         // A deck we only know the size of (a spectator's, a tag partner's after a
         // swap) is id-0 placeholders, possibly mixed with a known card that was
@@ -139,6 +235,7 @@ void EngineDraw(int player, uint32_t card_id) {
         else                     b.deck.pop_back();
     }
     CardInst c; c.id = card_id; c.face_up = true; c.known = true;
+    c.foil = drawn_foil;
     b.hand.push_back(c);
 }
 
@@ -170,8 +267,9 @@ void EngineSetLife(int player, int life) {
     g_state.players[player].life = life;
 }
 
-void EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
-    if (player < 0 || player > 1) return;
+int EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
+    if (player < 0 || player > 1) return -1;
+    int removed_foil = -1;
     Board& b = g_state.players[player];
     // Remove the EXACT instance at `sequence` when we can. Piles routinely hold
     // duplicates, and erasing the first card matching the code removed the WRONG
@@ -181,12 +279,13 @@ void EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
     // sequence; it then falls back to the old code scan.
     auto rm_first = [&](std::vector<CardInst>& v){
         if (sequence >= 0 && (size_t)sequence < v.size() && v[(size_t)sequence].id == card_id) {
+            removed_foil = v[(size_t)sequence].foil;
             v.erase(v.begin() + sequence);
             return;
         }
         auto it = std::find_if(v.begin(), v.end(),
                                [&](const CardInst& c){ return c.id == card_id; });
-        if (it != v.end()) { v.erase(it); return; }
+        if (it != v.end()) { removed_foil = it->foil; v.erase(it); return; }
         // Not in the pile by code. A pile we were only told the SIZE of (a
         // spectator's Deck / Extra Deck, a tag partner's Deck) is made of id-0
         // placeholders, and the card that just left was one of them: take one
@@ -213,9 +312,9 @@ void EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
     // comparisons and can only ever remove a card the core has already told us
     // has left this location.
     auto rm_zone = [&](CardInst* exact, CardInst** all, int n) {
-        if (exact && exact->id == card_id) { *exact = CardInst{}; return; }
+        if (exact && exact->id == card_id) { removed_foil = exact->foil; *exact = CardInst{}; return; }
         for (int i = 0; i < n; ++i)
-            if (all[i]->id == card_id) { *all[i] = CardInst{}; return; }
+            if (all[i]->id == card_id) { removed_foil = all[i]->foil; *all[i] = CardInst{}; return; }
     };
     switch (location) {
         case ELOC_MZONE: {
@@ -239,7 +338,7 @@ void EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
             break;
         }
         case ELOC_FZONE:
-            if (b.field.id == card_id) b.field = CardInst{};
+            if (b.field.id == card_id) { removed_foil = b.field.foil; b.field = CardInst{}; }
             break;
         case ELOC_HAND:   rm_first(b.hand);   break;
         case ELOC_GRAVE:  rm_first(b.grave);  break;
@@ -251,6 +350,7 @@ void EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
             EngineRemoveFromZones(player, card_id);
             break;
     }
+    return removed_foil;
 }
 
 void EngineFlipFaceUp(int player, int location, int sequence) {
@@ -353,7 +453,7 @@ void EngineSetCardCode(int player, int location, int sequence, uint32_t card_id)
         c.kact_flags = 0;          // core's QUERY_KAIDAN_ACT verdict
         c.negated    = false;      // STATUS_DISABLED / STATUS_FORBIDDEN
         if (!c.face_up) c.known = false;   // the shuffle is the forgetting
-        if (c.id != card_id) c.hint_descs.clear();
+        if (c.id != card_id) { c.hint_descs.clear(); c.foil = -1; }
         c.id = card_id;
     };
     switch (location & 0x7F) {   // the overlay bit rides along on this byte
@@ -594,7 +694,7 @@ void EngineRemoveFromZones(int player, uint32_t card_id) {
 }
 
 void EnginePlaceCard(int player, uint32_t card_id, int location,
-                     int sequence, int position) {
+                     int sequence, int position, int foil) {
     if (player < 0 || player > 1) return;
     Board& b = g_state.players[player];
     // NOTE: `known` deliberately starts FALSE here and is granted only by
@@ -608,6 +708,7 @@ void EnginePlaceCard(int player, uint32_t card_id, int location,
     // showed you its real face. Starting false makes the face-down path fall
     // through to the ownership test, which is what it was always meant to do.
     CardInst c; c.id = card_id; c.face_up = true; c.defense = false;
+    c.foil = (int16_t)(foil < 0 ? -1 : foil);
     ApplyPosition(c, position);
     // "Defense" (sideways) only ever applies in a monster zone. If a monster
     // leaves the field or moves elsewhere — e.g. becomes an equip card in the
@@ -678,6 +779,10 @@ void EnginePlaceCard(int player, uint32_t card_id, int location,
         case ELOC_DECK:
             c.face_up = false;
             c.known   = false;
+            // Shuffled in: no longer this particular copy. Its foil goes back
+            // to the pool for the next copy of the card that comes out.
+            if (c.foil >= 0 && card_id) g_foil_pool[player][card_id].push_back(c.foil);
+            c.foil = -1;
             // `sequence` here is NOT a request code — it's the card's TRUE
             // final index in ocgcore's list_main after the move already
             // happened (field.cpp's add_card sets pcard->current.sequence to

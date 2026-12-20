@@ -29,6 +29,7 @@
 #else
 #include <GL/gl.h>
 #endif
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -304,13 +305,22 @@ void ForgetLocal() {
     g_local_state = 0;
 }
 
-// Centre-crop `src` (RGBA32) to a square and box-filter it to n x n. Colour is
+// Crop `src` (RGBA32) to a square and box-filter it to n x n. Colour is
 // weighted by alpha, so a transparent edge does not drag a dark fringe into
-// the pixels beside it.
-void SquareResample(const SDL_Surface* src, int n, std::vector<unsigned char>& out) {
+// the pixels beside it. The square is (ox, oy, side) in source pixels — the
+// area picked in the crop window — or, when side <= 0, the centred one.
+void SquareResample(const SDL_Surface* src, int n, std::vector<unsigned char>& out,
+                    int ox = 0, int oy = 0, int side = 0) {
     out.assign((size_t)n * (size_t)n * 4, 0);
-    const int side = (src->w < src->h) ? src->w : src->h;
-    const int ox = (src->w - side) / 2, oy = (src->h - side) / 2;
+    const int full = (src->w < src->h) ? src->w : src->h;
+    if (side <= 0 || side > full) {
+        side = full;
+        ox = (src->w - side) / 2; oy = (src->h - side) / 2;
+    }
+    if (ox < 0) ox = 0;
+    if (oy < 0) oy = 0;
+    if (ox + side > src->w) ox = src->w - side;
+    if (oy + side > src->h) oy = src->h - side;
     const unsigned char* base = (const unsigned char*)src->pixels;
     for (int dy = 0; dy < n; ++dy) {
         int y0 = oy + (int)((int64_t)dy * side / n);
@@ -411,7 +421,17 @@ bool EncodedAvatar(std::string& png_out) {
     return !png_out.empty();
 }
 
+bool SetImageFromFileCrop(const std::string& path, float cu, float cv, float cs,
+                          std::string& err);
 bool SetImageFromFile(const std::string& path, std::string& err) {
+    return SetImageFromFileCrop(path, 0.5f, 0.5f, 1.0f, err);
+}
+
+// The picture with the area chosen in the crop window: (cu, cv) the circle's
+// centre as a fraction of the image's width and height, cs its diameter as a
+// fraction of the image's shorter side.
+bool SetImageFromFileCrop(const std::string& path, float cu, float cv, float cs,
+                          std::string& err) {
     err.clear();
     SDL_Surface* raw = IMG_Load(path.c_str());
     if (!raw) { err = "That file could not be read as an image."; return false; }
@@ -442,7 +462,17 @@ bool SetImageFromFile(const std::string& path, std::string& err) {
     bool        ok = false;
     for (int n : kSizes) {
         std::vector<unsigned char> px;
-        SquareResample(conv, n, px);
+        {
+            const int full = (conv->w < conv->h) ? conv->w : conv->h;
+            float csc = cs;
+            if (csc > 1.0f) csc = 1.0f;
+            if (csc < 0.02f) csc = 0.02f;
+            int side = (int)std::lround(full * csc);
+            if (side < 1) side = 1;
+            const int ox = (int)std::lround(cu * conv->w - side * 0.5f);
+            const int oy = (int)std::lround(cv * conv->h - side * 0.5f);
+            SquareResample(conv, n, px, ox, oy, side);
+        }
         SDL_Surface* outs = SDL_CreateRGBSurfaceWithFormatFrom(
             px.data(), n, n, 32, n * 4, SDL_PIXELFORMAT_RGBA32);
         if (!outs) continue;
@@ -530,6 +560,214 @@ bool BrowseForImage(std::string& out_path) {
 #endif
 }
 
+// ── The crop window ──────────────────────────────────────────────────────────
+// A picked image opens here first rather than being centre-cropped blind: the
+// picture sits under a fixed circle, dragged to move it and the wheel (or the
+// slider) to zoom, and Apply takes exactly the area inside the circle.
+namespace {
+struct CropState {
+    bool        open = false;      // the window is up
+    bool        want_open = false; // OpenPopup on the next AvatarBadge pass
+    std::string path;
+    std::string owner;             // the badge it was opened from (one may show twice)
+    int         src_w = 0, src_h = 0;
+    Img         preview;           // the picture, shrunk for display
+    float       cu = 0.5f, cv = 0.5f;   // circle centre, fraction of w / h
+    float       zoom = 1.0f;       // 1 = circle spans the shorter side
+};
+CropState g_crop;
+
+void CropClamp() {
+    if (g_crop.src_w <= 0 || g_crop.src_h <= 0) return;
+    if (g_crop.zoom < 1.0f) g_crop.zoom = 1.0f;
+    if (g_crop.zoom > 8.0f) g_crop.zoom = 8.0f;
+    const float full = (float)std::min(g_crop.src_w, g_crop.src_h);
+    const float side = full / g_crop.zoom;
+    const float hu = side * 0.5f / (float)g_crop.src_w, hv = side * 0.5f / (float)g_crop.src_h;
+    g_crop.cu = std::min(std::max(g_crop.cu, hu), 1.0f - hu);
+    g_crop.cv = std::min(std::max(g_crop.cv, hv), 1.0f - hv);
+}
+
+bool CropBegin(const std::string& path, const char* owner, std::string& err) {
+    SDL_Surface* raw = IMG_Load(path.c_str());
+    if (!raw) { err = "That file could not be read as an image."; return false; }
+    SDL_Surface* conv = (raw->w >= 1 && raw->h >= 1 && raw->w <= 16384 && raw->h <= 16384)
+                        ? SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_RGBA32, 0) : nullptr;
+    SDL_FreeSurface(raw);
+    if (!conv) { err = "That image could not be converted."; return false; }
+    if (SDL_LockSurface(conv) != 0) { SDL_FreeSurface(conv); err = "That image could not be converted."; return false; }
+    // Display copy: at most 768 on its long side, box-filtered.
+    const int maxd = 768;
+    const float k = std::min(1.0f, (float)maxd / (float)std::max(conv->w, conv->h));
+    Img im;
+    im.w = std::max(1, (int)std::lround(conv->w * k));
+    im.h = std::max(1, (int)std::lround(conv->h * k));
+    im.rgba.assign((size_t)im.w * (size_t)im.h * 4, 0);
+    const unsigned char* base = (const unsigned char*)conv->pixels;
+    for (int y = 0; y < im.h; ++y) {
+        const int y0 = (int)((int64_t)y * conv->h / im.h);
+        int y1 = (int)((int64_t)(y + 1) * conv->h / im.h); if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < im.w; ++x) {
+            const int x0 = (int)((int64_t)x * conv->w / im.w);
+            int x1 = (int)((int64_t)(x + 1) * conv->w / im.w); if (x1 <= x0) x1 = x0 + 1;
+            uint64_t s[4] = { 0, 0, 0, 0 }, cnt = 0;
+            for (int yy = y0; yy < y1 && yy < conv->h; ++yy) {
+                const unsigned char* row = base + (size_t)yy * (size_t)conv->pitch;
+                for (int xx = x0; xx < x1 && xx < conv->w; ++xx) {
+                    const unsigned char* px = row + (size_t)xx * 4;
+                    for (int c = 0; c < 4; ++c) s[c] += px[c];
+                    ++cnt;
+                }
+            }
+            unsigned char* d = &im.rgba[((size_t)y * (size_t)im.w + (size_t)x) * 4];
+            if (cnt) for (int c = 0; c < 4; ++c) d[c] = (unsigned char)(s[c] / cnt);
+        }
+    }
+    g_crop.src_w = conv->w; g_crop.src_h = conv->h;
+    SDL_UnlockSurface(conv);
+    SDL_FreeSurface(conv);
+    DropImg(g_crop.preview);
+    g_crop.preview = std::move(im);
+    g_crop.path = path;
+    g_crop.owner = owner ? owner : "";
+    g_crop.cu = g_crop.cv = 0.5f;
+    g_crop.zoom = 1.0f;
+    g_crop.want_open = true;
+    return true;
+}
+
+void CropEnd() {
+    DropImg(g_crop.preview);
+    g_crop = CropState{};
+}
+
+// A filled square with a round hole: the dim around the crop circle. Each
+// corner of the square is filled as a fan from that corner to its quarter arc.
+void DimAroundCircle(ImDrawList* dl, ImVec2 a, ImVec2 b, ImVec2 c, float r, ImU32 col) {
+    dl->AddRectFilled(a, ImVec2(b.x, c.y - r), col);                 // above
+    dl->AddRectFilled(ImVec2(a.x, c.y + r), b, col);                 // below
+    dl->AddRectFilled(ImVec2(a.x, c.y - r), ImVec2(c.x - r, c.y + r), col);   // left
+    dl->AddRectFilled(ImVec2(c.x + r, c.y - r), ImVec2(b.x, c.y + r), col);   // right
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    const int seg = 16;
+    const ImVec2 corner[4] = { ImVec2(c.x + r, c.y - r), ImVec2(c.x - r, c.y - r),
+                               ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y + r) };
+    for (int q = 0; q < 4; ++q) {
+        dl->PrimReserve(seg * 3, seg + 2);
+        const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+        dl->PrimWriteVtx(corner[q], uv, col);
+        for (int i = 0; i <= seg; ++i) {
+            const float ang = (q * 0.5f + 0.5f * (float)i / (float)seg) * 3.14159265f;
+            dl->PrimWriteVtx(ImVec2(c.x + std::cos(ang) * r, c.y - std::sin(ang) * r), uv, col);
+        }
+        for (int i = 0; i < seg; ++i) {
+            dl->PrimWriteIdx(base);
+            dl->PrimWriteIdx((ImDrawIdx)(base + 1 + i));
+            dl->PrimWriteIdx((ImDrawIdx)(base + 2 + i));
+        }
+    }
+}
+
+void CropWindow(const char* owner) {
+    if (g_crop.owner != (owner ? owner : "")) return;
+    if (g_crop.want_open) { ImGui::OpenPopup("##avatar_crop"); g_crop.want_open = false; g_crop.open = true; }
+    if (!g_crop.open) return;
+    const float S1 = theme::S(1.0f);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * S1, 16 * S1));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, S1);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10 * S1, 10 * S1));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::Col(theme::HEX_DP_MENU, 0.98f));
+    ImGui::PushStyleColor(ImGuiCol_Border,  theme::Col(theme::HEX_DP_GOLD, 0.60f));
+    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4(0, 0, 0, 0.55f));
+    bool keep = true;
+    if (ImGui::BeginPopupModal("##avatar_crop", nullptr,
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
+            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImFont* f = ImGui::GetFont();
+        dl->AddText(f, 15 * S1, ImGui::GetCursorScreenPos(),
+                    theme::U32(theme::HEX_DP_GOLD_HI, 1.0f), "CROP AVATAR");
+        ImGui::Dummy(ImVec2(0, 18 * S1));
+
+        const float area = 340 * S1;
+        const ImVec2 a = ImGui::GetCursorScreenPos();
+        const ImVec2 b(a.x + area, a.y + area);
+        const ImVec2 c(a.x + area * 0.5f, a.y + area * 0.5f);
+        const float  R = area * 0.42f;
+        ImGui::InvisibleButton("##crop_area", ImVec2(area, area));
+        const bool hot = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+        if (hot || act) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+
+        CropClamp();
+        const float full = (float)std::min(g_crop.src_w, g_crop.src_h);
+        const float side = full / g_crop.zoom;            // source px inside the circle
+        const float s    = (2.0f * R) / side;              // screen px per source px
+        if (act && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+            const ImVec2 d = ImGui::GetIO().MouseDelta;
+            g_crop.cu -= d.x / s / (float)g_crop.src_w;
+            g_crop.cv -= d.y / s / (float)g_crop.src_h;
+        }
+        if (hot && ImGui::GetIO().MouseWheel != 0.0f)
+            g_crop.zoom *= std::pow(1.12f, ImGui::GetIO().MouseWheel);
+        CropClamp();
+
+        dl->AddRectFilled(a, b, theme::U32(theme::HEX_BLACK, 1.0f));
+        dl->PushClipRect(a, b, true);
+        if (const unsigned int tex = EnsureTex(g_crop.preview)) {
+            const ImTextureID id = gfx::Native() ? gpu::TexRef(tex) : (ImTextureID)tex;
+            const float iw = g_crop.src_w * s, ih = g_crop.src_h * s;
+            const ImVec2 p0(c.x - g_crop.cu * iw, c.y - g_crop.cv * ih);
+            dl->AddImage(ImTextureRef(id), p0, ImVec2(p0.x + iw, p0.y + ih));
+        }
+        DimAroundCircle(dl, a, b, c, R, IM_COL32(0, 0, 0, 165));
+        dl->AddCircle(c, R, theme::U32(theme::HEX_DP_GOLD, 0.95f), 64, 1.5f * S1);
+        dl->PopClipRect();
+        dl->AddRect(a, b, theme::U32(theme::HEX_DP_GOLD, 0.35f), 0.0f, 0, S1);
+
+        // Zoom slider, and the hint.
+        ImGui::SetNextItemWidth(area);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, theme::Col(theme::HEX_DP_FIELD, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_SliderGrab, theme::Col(theme::HEX_DP_GOLD, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, theme::Col(theme::HEX_DP_GOLD_HI, 1.0f));
+        ImGui::SliderFloat("##crop_zoom", &g_crop.zoom, 1.0f, 8.0f, "Zoom %.1fx", ImGuiSliderFlags_Logarithmic);
+        ImGui::PopStyleColor(3);
+        CropClamp();
+        dl->AddText(f, 12 * S1, ImGui::GetCursorScreenPos(),
+                    theme::U32(theme::HEX_DP_MUTED, 1.0f),
+                    "Drag to move the picture. Scroll to zoom.");
+        ImGui::Dummy(ImVec2(area, 14 * S1));
+
+        // Small preview of the medallion, and the buttons.
+        const float bw = 120 * S1, bh = 34 * S1;
+        const ImVec2 row = ImGui::GetCursorScreenPos();
+        bool apply = false;
+        ImGui::SetCursorScreenPos(ImVec2(row.x + area - bw * 2.0f - 10 * S1, row.y));
+        if (ui::skin::DpButton("##crop_cancel", "Cancel", bw, bh, false)) keep = false;
+        ImGui::SameLine(0, 10 * S1);
+        if (ui::skin::DpButton("##crop_apply", "Apply", bw, bh, true)) apply = true;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) keep = false;
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))
+            apply = true;
+        if (apply) {
+            std::string err;
+            if (SetImageFromFileCrop(g_crop.path, g_crop.cu, g_crop.cv, 1.0f / g_crop.zoom, err))
+                ui::skin::Toast("Avatar image set.");
+            else
+                ui::skin::Toast(err.c_str(), true);
+            keep = false;
+        }
+        if (!keep) { ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    } else {
+        keep = false;
+    }
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar(3);
+    if (!keep) CropEnd();
+}
+} // namespace
+
 namespace {
 void BadgeGeom(ImVec2 centre, float radius, ImVec2& bc, float& br) {
     br = radius * 0.40f;
@@ -543,10 +781,16 @@ bool AvatarBadge(const char* id, ImVec2 centre, float radius) {
     BadgeGeom(centre, radius, bc, br);
     ImGui::PushID(id ? id : "##avatar_badge");
     ImGui::SetCursorScreenPos(ImVec2(bc.x - br, bc.y - br));
-    ImGui::InvisibleButton("##badge", ImVec2(br * 2.0f, br * 2.0f));
+    // Opened on the RELEASE (InvisibleButton's own return), and beside the
+    // badge rather than under the pointer. It used to open on the press, at the
+    // pointer, which put "Next emblem" right under the cursor: letting go of
+    // the very click that opened the menu picked it, so the pencil seemed to
+    // swap the emblem instead of opening anything.
+    const bool open_menu = ImGui::InvisibleButton("##badge", ImVec2(br * 2.0f, br * 2.0f));
     const bool hot = ImGui::IsItemHovered();
     if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) ImGui::OpenPopup("##avatar_menu");
+    if (open_menu) ImGui::OpenPopup("##avatar_menu");
+    ImGui::SetNextWindowPos(ImVec2(bc.x + br + theme::S(4.0f), bc.y + br * 0.2f), ImGuiCond_Appearing);
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(theme::S(10.0f), theme::S(8.0f)));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,   ImVec2(theme::S(8.0f), theme::S(6.0f)));
@@ -564,9 +808,9 @@ bool AvatarBadge(const char* id, ImVec2 centre, float radius) {
         if (ImGui::Selectable("Image...")) {
             std::string chosen;
             if (BrowseForImage(chosen)) {
+                // Into the crop window first, to pick the part that shows.
                 std::string err;
-                if (SetImageFromFile(chosen, err)) ui::skin::Toast("Avatar image set.");
-                else                               ui::skin::Toast(err.c_str(), true);
+                if (!CropBegin(chosen, id, err)) ui::skin::Toast(err.c_str(), true);
             }
         }
         // Offered whenever there is a stored picture, in use or not — it is the
@@ -581,6 +825,7 @@ bool AvatarBadge(const char* id, ImVec2 centre, float radius) {
     }
     ImGui::PopStyleColor(5);
     ImGui::PopStyleVar(3);
+    CropWindow(id);
     ImGui::PopID();
     return hot;
 }

@@ -98,6 +98,7 @@ const char* FileName(Id id) {
         case Id::RpsRockTie:        return "rps_rock_tie";
         case Id::RpsScissorsTie:    return "rps_scissors_tie";
         case Id::RpsPaperTie:       return "rps_paper_tie";
+        case Id::SelectShineLoop:   return "select_shine_loop";
         default:                return nullptr;
     }
 }
@@ -396,7 +397,10 @@ void Init() {
     g_ready = true;
 }
 
+static void StopAllLoops();   // with the loops, below
+
 void Shutdown() {
+    StopAllLoops();
     for (int i = 0; i < kCount; ++i) {
         if (g_chunks[i]) { Mix_FreeChunk(g_chunks[i]); g_chunks[i] = nullptr; }
         g_dur[i] = 0.0f;
@@ -411,6 +415,49 @@ float Duration(Id id) {
     int idx = (int)id;
     if (idx < 0 || idx >= kCount) return 0.0f;
     return g_dur[idx];
+}
+
+// The channel each looping effect is on, -1 when it is not playing.
+static int g_loop_ch[kCount];
+static bool g_loop_ch_init = false;
+
+static int MixVol() {
+    int vol = (g_volume <= 0) ? 0 : (g_volume * kMixCeil + 50) / 100;
+    if (g_volume > 0 && vol < 1) vol = 1;
+    if (vol < 0) vol = 0; if (vol > 128) vol = 128;
+    return vol;
+}
+
+static void StopAllLoops() {
+    if (!g_loop_ch_init) return;
+    for (int i = 0; i < kCount; ++i) StopLoop((Id)i);
+}
+
+void RestartLoop(Id id) {
+    if (!g_loop_ch_init) { for (int& c : g_loop_ch) c = -1; g_loop_ch_init = true; }
+    if (!g_ready || !g_enabled || g_suspended) return;
+    const int idx = (int)id;
+    if (idx < 0 || idx >= kCount) return;
+    Mix_Chunk* c = g_chunks[idx];
+    if (!c) return;
+    Mix_VolumeChunk(c, MixVol());
+    int& ch = g_loop_ch[idx];
+    int target = -1;                    // a free channel, unless it is already playing
+    if (ch >= 0 && Mix_Playing(ch) && Mix_GetChunk(ch) == c) {
+        Mix_HaltChannel(ch);            // back to the top, on the same channel
+        target = ch;
+    }
+    ch = Mix_PlayChannel(target, c, -1);
+}
+
+void StopLoop(Id id, int fade_ms) {
+    if (!g_loop_ch_init) return;
+    const int idx = (int)id;
+    if (idx < 0 || idx >= kCount) return;
+    int& ch = g_loop_ch[idx];
+    if (ch >= 0 && Mix_Playing(ch) && Mix_GetChunk(ch) == g_chunks[idx])
+        Mix_FadeOutChannel(ch, fade_ms > 0 ? fade_ms : 1);
+    ch = -1;
 }
 
 void Play(Id id) {
@@ -429,10 +476,7 @@ void Play(Id id) {
     // the bottom six positions of the slider were silent rather than quiet.
     // Same arithmetic, same fix, same nine-level coarseness caveat as
     // music::MixVol(); see the long note there.
-    int vol = (g_volume <= 0) ? 0 : (g_volume * kMixCeil + 50) / 100;
-    if (g_volume > 0 && vol < 1) vol = 1;
-    if (vol < 0) vol = 0; if (vol > 128) vol = 128;
-    Mix_VolumeChunk(c, vol);
+    Mix_VolumeChunk(c, MixVol());
     Mix_PlayChannel(-1, c, 0);   // first free channel, no loop
 }
 
@@ -459,11 +503,15 @@ void PlayLpCue(LpCue kind)      { Play(LpCueChunk(kind)); }
 float LpCueDuration(LpCue kind) { return Duration(LpCueChunk(kind)); }
 
 void SetEnabled(bool on) {
+    if (!on) StopAllLoops();
     g_enabled = on;
     SaveSettings();
 }
 
-void SetSuspended(bool suspended) { g_suspended = suspended; }
+void SetSuspended(bool suspended) {
+    if (suspended) StopAllLoops();
+    g_suspended = suspended;
+}
 bool Suspended()                  { return g_suspended; }
 bool IsEnabled() { return g_enabled; }
 

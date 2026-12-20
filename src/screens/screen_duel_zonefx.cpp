@@ -218,6 +218,16 @@ void BlendAdd(const ImDrawList* list, const ImDrawCmd* cmd) {
     else gfx::glBlendFunc(GL_SRC_ALPHA, GL_ONE);
 }
 
+void BlendMul(const ImDrawList* list, const ImDrawCmd* cmd) {
+    if (gfx::Native()) gpu::SetMultiply(list, cmd);
+    else gfx::glBlendFunc(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+void Multiply(ImDrawList* dl, bool on) {
+    if (on) dl->AddCallback(BlendMul, nullptr);
+    else    dl->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
+}
+
 void Additive(ImDrawList* dl, bool on) {
     if (on) dl->AddCallback(BlendAdd, nullptr);
     else    dl->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);

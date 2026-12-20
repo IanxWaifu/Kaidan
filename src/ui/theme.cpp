@@ -87,10 +87,13 @@ void Apply() {
     c[ImGuiCol_TitleBgCollapsed]    = Col(HEX_DEEP);
     c[ImGuiCol_MenuBarBg]           = Col(HEX_DEEP);
 
-    c[ImGuiCol_ScrollbarBg]         = Col(HEX_BLACK, 0.28f);
-    c[ImGuiCol_ScrollbarGrab]       = Col(HEX_DP_GOLD, 0.42f);
-    c[ImGuiCol_ScrollbarGrabHovered]= Col(HEX_DP_GOLD, 0.72f);
-    c[ImGuiCol_ScrollbarGrabActive] = Col(HEX_DP_GOLD_HI, 0.95f);
+    // Clear on purpose: skin::DrawScrollbars paints every bar as a rounded
+    // groove over this one, and a visible stock bar showed its square corners
+    // past the groove's rounded ends.
+    c[ImGuiCol_ScrollbarBg]         = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab]       = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrabHovered]= ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0, 0, 0, 0);
 
     c[ImGuiCol_CheckMark]           = Col(HEX_CRIMSON);
     c[ImGuiCol_SliderGrab]          = Col(HEX_CRIMSON);
@@ -198,10 +201,10 @@ void ApplyPanelStyle() {
     c[ImGuiCol_Separator]         = Col(HEX_GOLD, 0.20f);
     c[ImGuiCol_SeparatorHovered]  = Col(HEX_GOLD, 0.45f);
     c[ImGuiCol_SeparatorActive]   = Col(HEX_GOLD, 0.70f);
-    c[ImGuiCol_ScrollbarBg]       = ImVec4(0.070f, 0.070f, 0.090f, 0.600f);
-    c[ImGuiCol_ScrollbarGrab]     = Col(HEX_DP_GOLD, 0.42f);
-    c[ImGuiCol_ScrollbarGrabHovered] = Col(HEX_DP_GOLD, 0.72f);
-    c[ImGuiCol_ScrollbarGrabActive]  = Col(HEX_DP_GOLD_HI, 0.95f);
+    c[ImGuiCol_ScrollbarBg]       = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab]     = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrabActive]  = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_TitleBg]           = ImVec4(0.075f, 0.048f, 0.055f, 1.0f);
     c[ImGuiCol_TitleBgActive]     = Col(HEX_CRIMSON, 0.26f);
     c[ImGuiCol_TitleBgCollapsed]  = ImVec4(0.075f, 0.048f, 0.055f, 0.85f);

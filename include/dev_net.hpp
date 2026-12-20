@@ -36,6 +36,8 @@ struct Config {
     int         tl    = 0;       // 0 = leave as is
     float       pace  = 0.25f;
     bool        nocheck = false; // the room's "Don't check deck" (size and contents)
+    float       chain_always = 0; // chain=always:<s>: Always Pause for the duel's first <s>
+                                  // seconds, then back to the default mode
 };
 const Config& Get();
 bool On();

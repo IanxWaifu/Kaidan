@@ -1929,10 +1929,13 @@ void ScreenDuel::RenderInfoPanel(float x, float y, float w, float h) {
     uint32_t preview_seq = hover_seq_;
     uint8_t  preview_ctl = hover_ctl_;
     if (settings::EffectSpotlightAutoFocusEnabled() && !effect_spotlights_.empty()) {
+        // A log / restriction pin (link == -2) is the player's own click, not
+        // an activation: it never steals the previewer back from a hover.
         EffectSpotlight* newest = nullptr;
         for (auto& e : effect_spotlights_)
-            if (!newest || e.t0 > newest->t0) newest = &e;
-        if (newest && (float)ImGui::GetTime() - newest->t0 <= kAutoFocusDur) {
+            if (e.link != -2 && (!newest || e.t0 > newest->t0)) newest = &e;
+        if (newest && (float)ImGui::GetTime() - newest->t0 <= kAutoFocusDur &&
+            hover_changed_t_ <= newest->t0 && ImGui::GetTime() >= preview_lock_until_) {
             preview_id = newest->code;
             preview_loc = newest->location; preview_seq = newest->sequence; preview_ctl = newest->controller;
         }
@@ -1967,7 +1970,15 @@ void ScreenDuel::RenderInfoPanel(float x, float y, float w, float h) {
     dl->AddRectFilled(amn, amx, theme::U32(duelui::PANEL_BLK));
     if (c) {
         int tw=0, th=0; ImTextureID tex = textures::Get(c->id, &tw, &th);
-        DrawCardFit(dl, tex, tw, th, amn, amx);
+        g_card_foil = FoilAt(preview_ctl, preview_loc, preview_seq, preview_id);
+        {
+            // The one place in a duel a foil moves: the large preview never
+            // carries the "can activate" sheen, so its pulse cannot be taken
+            // for one.
+            foils::MotionScope foil_moves(true);
+            DrawCardFit(dl, tex, tw, th, amn, amx);
+        }
+        g_card_foil = 0;
     } else if (preview_id == kHoverCardBack) {
         // Tested against preview_id, not hover_card_: those two disagree whenever
         // effect-spotlight auto-focus has taken the panel over, and the branch

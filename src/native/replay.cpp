@@ -42,7 +42,8 @@ struct Snapshot {
             for (auto& cmd : list->CmdBuffer) {
                 if (cmd.UserCallback) {
                     Require(cmd.UserCallback == reset || cmd.UserCallback == ImDrawCallback_ResetRenderState ||
-                            cmd.UserCallback == zonefx::BlendAdd, "custom draw callback needs a native implementation");
+                            cmd.UserCallback == zonefx::BlendAdd || cmd.UserCallback == zonefx::BlendMul,
+                            "custom draw callback needs a native implementation");
                     continue;
                 }
                 if (!cmd.ElemCount) continue;
@@ -140,6 +141,8 @@ void Replay(ImDrawData* source, int width, int height, const unsigned char* rgba
                 if (cmd.UserCallback == reset && reset) cmd.UserCallback = ImDrawCallback_ResetRenderState;
                 if (cmd.UserCallback == zonefx::BlendAdd)
                     cmd.UserCallback = vk ? ImGui_ImplVulkan_SetAdditive : ImGui_ImplDX11_SetAdditive;
+                else if (cmd.UserCallback == zonefx::BlendMul)
+                    cmd.UserCallback = vk ? ImGui_ImplVulkan_SetMultiply : ImGui_ImplDX11_SetMultiply;
             }
         }
         (vk ? Vulkan : DirectX)(window.get(), snapshot.frame, width, height);

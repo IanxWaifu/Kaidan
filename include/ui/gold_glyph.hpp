@@ -27,7 +27,8 @@ void Draw(ImDrawList* dl, Glyph g, ImVec2 min, float size, float alpha = 1.0f);
 // A short word in the same gold (light at the top, bronze at the bottom, thin
 // drop shadow), centred on `center`. For a button whose symbol is a word, such
 // as the test duel's SYS button.
+// `tracking` adds space between the letters, as a fraction of font_px.
 void Label(ImDrawList* dl, ImFont* font, float font_px, ImVec2 center,
-           const char* text, float alpha = 1.0f);
+           const char* text, float alpha = 1.0f, float tracking = 0.0f);
 
 } // namespace kaidan::ui::glyph

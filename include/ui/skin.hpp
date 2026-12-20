@@ -263,6 +263,22 @@ void  RenderToasts();
 // click-to-page, wheel); this only replaces how it looks. Call once per frame,
 // after every window has ended and before ImGui::Render().
 void  DrawScrollbars();
+
+// ── Middle-click autoscroll ─────────────────────────────────────────────────
+// Windows' gesture, both halves of it: press the wheel and the window scrolls
+// at a rate set by how far the cursor has drifted from where you pressed, with
+// a marker left at the anchor. A quick CLICK latches it on until the next click
+// (any button, or the wheel); press-drag-release ends on the release. Call
+// FIRST inside the scrolling window, before any item is submitted: it scrolls
+// the current window, and starts only while the pointer is over it (nested
+// children included) and there is something to scroll.
+struct Autoscroll {
+    bool  on    = false;
+    bool  moved = false;   // left the dead zone while held
+    bool  held  = false;   // wheel button still down
+    float ax = 0.0f, ay = 0.0f;   // anchor, screen coords
+};
+void  MiddleAutoscroll(Autoscroll& st);
 // Drop-in replacement for ImGui::Button (same sizing, layout and style colours)
 // with the skin's eased hover, press feedback and click sound.
 bool  Button(const char* label, const ImVec2& size = ImVec2(0, 0));

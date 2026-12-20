@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cctype>
+#include <cstdio>
 
 namespace fs = std::filesystem;
 
@@ -65,6 +66,13 @@ bool Save(const DeckData& deck, const std::string& author) {
     for (uint32_t id : deck.extra) f << id << "\n";
     f << "!side\n";
     for (uint32_t id : deck.side)  f << id << "\n";
+    // Foils last, as comments: "#foil <m|e|s> <index> <key>". EDOPro and every
+    // other .ydk reader treat a # line they do not know as a comment.
+    const std::vector<std::string>* fl[3] = { &deck.main_foil, &deck.extra_foil, &deck.side_foil };
+    const char sec[3] = { 'm', 'e', 's' };
+    for (int s = 0; s < 3; ++s)
+        for (size_t i = 0; i < fl[s]->size(); ++i)
+            if (!(*fl[s])[i].empty()) f << "#foil " << sec[s] << " " << i << " " << (*fl[s])[i] << "\n";
 
     return f.good();
 }
@@ -88,6 +96,19 @@ bool Load(const std::string& name, DeckData& out) {
             if (t == "#main")       sec = MAIN;
             else if (t == "#extra") sec = EXTRA;
             else if (t == "!side")  sec = SIDE;
+            else if (t.rfind("#foil ", 0) == 0) {
+                // "#foil <m|e|s> <index> <key>"
+                char which = 0; unsigned long idx = 0; char key[64] = {};
+                if (std::sscanf(t.c_str() + 6, " %c %lu %63s", &which, &idx, key) == 3 && idx < 4096) {
+                    std::vector<std::string>* dst = which == 'm' ? &out.main_foil
+                                                  : which == 'e' ? &out.extra_foil
+                                                  : which == 's' ? &out.side_foil : nullptr;
+                    if (dst) {
+                        if (dst->size() <= idx) dst->resize(idx + 1);
+                        (*dst)[idx] = key;
+                    }
+                }
+            }
             // "#created by ..." and any other comment: ignore
             continue;
         }

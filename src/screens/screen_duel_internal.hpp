@@ -29,6 +29,7 @@
 #include "ui/skin.hpp"              // skin:: primitives it builds on
 #include "ui/theme.hpp"             // theme::U32 in the card helpers
 #include "ui/textures.hpp"          // CardBack / DrawCardFit*
+#include "ui/foils.hpp"             // foils laid over card faces
 #include "ui/settings_overlay.hpp"   // CardBackTexture
 #include "duel_state.hpp"           // duel::CardInst / duel::Current in LocalCanSee
 #include "duel_engine.hpp"          // engine::LocalSeat in LocalCanSee
@@ -36,6 +37,7 @@
 #include <cmath>     // std::fabs / std::sqrt in the projection helpers
 #include <cstdint>
 #include <string>
+#include <algorithm>
 #include <vector>
 
 namespace kaidan {
@@ -188,6 +190,16 @@ namespace dfx {
     void LpShed(float cx, float cy, float w, bool heal);
     // A few sparks off a chain ring as it lands (resolve = false) or resolves.
     void ChainSparks(float cx, float cy, float r, bool resolve);
+    // Embers off a chain seal: a few drifting up (burst = false, called a
+    // little at a time while the link is the newest), or a burst thrown up and
+    // out as the link resolves.
+    void ChainEmbers(float cx, float cy, float r, int n, bool burst);
+    // A chain link arriving: gold motes pulled in onto the ring's line over
+    // `pull_t` seconds (the activation's gather), then let go.
+    void ChainGather(float cx, float cy, float r, float pull_t);
+    // A chain link landing or resolving: the summon's ember burst and streaks,
+    // thrown off the ring.
+    void ChainBurst(float cx, float cy, float r, bool resolve);
     // A glint sweeping across a card as it opens face-up. u = the flip's 0..1;
     // draws only over its second half. Called from the zone cell, so in 3D view
     // it is laid on the card's own quad (`side` = the card lies sideways).
@@ -227,6 +239,14 @@ void DuelDevLandRim(float x, float y, float w, float h, int kind);
 inline ImTextureID CardBack(float draw_h, int* w, int* h) {
     return textures::GetUIScaled(settings::CardBackTexture(), (int)draw_h, w, h);
 }
+
+// Foil (1-based, 0 = none) laid over the FACE the DrawCardFit* calls draw while
+// it is set. A draw site sets it from the card's CardInst::foil around its face
+// draw and clears it after, so a card back never gets one; a face-down card
+// shown through the peek gets it, under the back layer drawn on top.
+inline int g_card_foil = 0;
+inline int FoilOf(const duel::CardInst& c) { return c.foil > 0 ? c.foil : 0; }
+inline float TintAlpha(ImU32 t) { return (float)((t >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f; }
 
 // ── A card part-way through a quarter turn ───────────────────────────────────
 // turn = 0 is exactly DrawCardFit's upright card; turn = 1 is exactly
@@ -290,6 +310,14 @@ inline void DrawCardFitTurn(ImDrawList* dl, ImTextureID tex, int tw, int th,
     else
         dl->AddImageQuad(tex, P[0], P[1], P[2], P[3],
                          ImVec2(1, 1), ImVec2(0, 1), ImVec2(0, 0), ImVec2(1, 0), tint);
+    if (g_card_foil > 0) {
+        if (!flip180)
+            foils::DrawQuad(dl, g_card_foil, P[0], P[1], P[2], P[3],
+                            ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1), TintAlpha(tint));
+        else
+            foils::DrawQuad(dl, g_card_foil, P[0], P[1], P[2], P[3],
+                            ImVec2(1, 1), ImVec2(0, 1), ImVec2(0, 0), ImVec2(1, 0), TintAlpha(tint));
+    }
 }
 // While >= 0, every DrawCardFit / DrawCardFitRotated call draws the card at
 // this fraction of a quarter turn instead. The zone cell sets it for the one
@@ -338,8 +366,14 @@ inline void DrawCardFit(ImDrawList* dl, ImTextureID tex, int tw, int th,
         ImVec2 c = PvMap(dmax),  d = PvMap(ImVec2(dmin.x, dmax.y));
         dl->AddImageQuad(tex, a, b, c, d,
                          uv0, ImVec2(uv1.x, uv0.y), uv1, ImVec2(uv0.x, uv1.y), tint);
+        if (g_card_foil > 0)
+            foils::DrawQuad(dl, g_card_foil, a, b, c, d,
+                            uv0, ImVec2(uv1.x, uv0.y), uv1, ImVec2(uv0.x, uv1.y), TintAlpha(tint));
     } else {
         dl->AddImage(tex, ImVec2(ox, oy), ImVec2(ox + w, oy + h), uv0, uv1, tint);
+        if (g_card_foil > 0)
+            foils::DrawRect(dl, g_card_foil, ImVec2(ox, oy), ImVec2(ox + w, oy + h),
+                            TintAlpha(tint), flip180);
     }
 }
 
@@ -421,6 +455,14 @@ inline void DrawCardFitRotated(ImDrawList* dl, ImTextureID tex, int tw, int th,
     else
         dl->AddImageQuad(tex, p1, p2, p3, p4,
                          ImVec2(0,0), ImVec2(1,0), ImVec2(1,1), ImVec2(0,1), tint);
+    if (g_card_foil > 0) {
+        if (!flip180)
+            foils::DrawQuad(dl, g_card_foil, p1, p2, p3, p4,
+                            ImVec2(1,1), ImVec2(0,1), ImVec2(0,0), ImVec2(1,0), TintAlpha(tint));
+        else
+            foils::DrawQuad(dl, g_card_foil, p1, p2, p3, p4,
+                            ImVec2(0,0), ImVec2(1,0), ImVec2(1,1), ImVec2(0,1), TintAlpha(tint));
+    }
 }
 
 // Return an ImU32 RGBA color that cycles through a narrow band of HSV over time,
@@ -446,6 +488,143 @@ inline void DrawCardFitRotated(ImDrawList* dl, ImTextureID tex, int tw, int th,
 //
 // Red's arc straddles the 0/1 wrap, so it is computed unwrapped and folded back —
 // ColorConvertHSVtoRGB does not wrap for you, and a negative hue comes out black.
+// A soft light in the middle of a card that has been CHOSEN during a selection
+// (materials, tributes, targets) — so a picked card reads as picked from across
+// the board, not only by its rim getting thicker. A radial fan: bright at the
+// centre, fading to nothing at the ellipse's edge, with a tight white core over
+// a wider warm one. It breathes slowly; no sweep, no lines.
+//   c        the card's centre on screen
+//   rx, ry   the glow's half-extents (about the card's own half-size)
+// ── A picked card's beam of light ────────────────────────────────────────────
+// A card already chosen in a selection (summon materials, costs, targets) gets
+// a cyan rim and a column of light rising from its centre, so what has been
+// picked reads at a glance. On the 3D field the column stands up off the
+// tilted board: it leans the way upright things do in that perspective (away
+// from the board's centre line, more towards the sides) and is sized by the
+// zone, so far zones get a shorter beam. In the 2D view and in the hand it
+// simply rises up the screen. The pool at its foot is squashed onto the board.
+constexpr ImU32 kSelectedCyan = IM_COL32(64, 214, 255, 255);
+
+struct SelectBeam {
+    ImVec2 base;      // the card's centre
+    ImVec2 up;        // base -> top of the beam, on screen
+    float  w;         // beam width at its foot
+    float  prx, pry;  // the pool of light on the card
+};
+// Field beams are queued and drawn once every field card is down, so a zone
+// drawn later cannot cover the beam of the one in front of it.
+inline std::vector<SelectBeam>& SelectBeams() { static std::vector<SelectBeam> v; return v; }
+
+inline void DrawSelectBeam(ImDrawList* dl, const SelectBeam& b) {
+    const float t = (float)ImGui::GetTime();
+    const float p = 0.5f + 0.5f * std::sin(t * 2.4f);
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    const float ulen = std::sqrt(b.up.x * b.up.x + b.up.y * b.up.y);
+    if (ulen < 1.0f) return;
+    const ImVec2 n(-b.up.y / ulen, b.up.x / ulen);        // across the beam
+    const ImVec2 top(b.base.x + b.up.x, b.base.y + b.up.y);
+    auto with_a = [](ImU32 c, int a) { return (c & ~IM_COL32_A_MASK) | ((ImU32)std::clamp(a, 0, 255) << IM_COL32_A_SHIFT); };
+
+    // Pool of light on the card face.
+    auto fan = [&](float rx, float ry, ImU32 inner, ImU32 outer) {
+        const int seg = 40;
+        dl->PrimReserve(seg * 3, seg + 1);
+        const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+        dl->PrimWriteVtx(b.base, uv, inner);
+        for (int i = 0; i < seg; ++i) {
+            const float a = (float)i / (float)seg * 6.2831853f;
+            dl->PrimWriteVtx(ImVec2(b.base.x + std::cos(a) * rx, b.base.y + std::sin(a) * ry), uv, outer);
+        }
+        for (int i = 0; i < seg; ++i) {
+            dl->PrimWriteIdx(base);
+            dl->PrimWriteIdx((ImDrawIdx)(base + 1 + i));
+            dl->PrimWriteIdx((ImDrawIdx)(base + 1 + (i + 1) % seg));
+        }
+    };
+    // The faintest sway: the column's line drifts sideways a few pixels near
+    // its top and not at all at its foot, on two slow incommensurate waves so
+    // it never reads as a loop. `h` is the height along the beam, 0 foot..1 top.
+    auto sway = [&](float h) {
+        return b.w * h * (0.045f * std::sin(t * 1.30f + h * 4.0f) +
+                          0.020f * std::sin(t * 2.30f + h * 9.0f + 1.3f));
+    };
+    // The foot is the near half of an ellipse, as the bottom of a column of
+    // light standing on a tilted board is: squashed as much as the pool is.
+    const float squash = (b.prx > 0.0f) ? std::clamp(b.pry / b.prx, 0.2f, 1.0f) : 1.0f;
+    const ImVec2 dn(-b.up.x / ulen, -b.up.y / ulen);       // towards the viewer
+
+    // One soft column: bright down its middle, clear at both edges, fading out
+    // towards the top. w0 at the foot, w1 at the top. Built as a strip of rows
+    // so it can sway, and with its foot curved round the ellipse and faded in
+    // over a short band instead of cut off along a straight line.
+    auto column = [&](float w0, float w1, float reach, ImU32 c, int a0) {
+        constexpr int kAcross = 5;                          // u = -1, -.5, 0, .5, 1
+        constexpr int kFoot = 4, kBody = 14;
+        constexpr int kRows = kFoot + kBody + 1;
+        static const float u_at[kAcross] = { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f };
+        static const float x_a[kAcross]  = {  0.0f,  0.5f, 1.0f, 0.5f, 0.0f };
+        const float foot_h = 0.06f;                         // fade-in band, of the height
+        dl->PrimReserve((kRows - 1) * (kAcross - 1) * 6, kRows * kAcross);
+        const ImDrawIdx i0 = (ImDrawIdx)dl->_VtxCurrentIdx;
+        for (int r = 0; r < kRows; ++r) {
+            float h, dip, fa;
+            if (r <= kFoot) {
+                const float f = (float)r / (float)kFoot;     // 0 curved edge .. 1 body
+                h   = f * foot_h;
+                dip = 1.0f - f;
+                fa  = f * f * (3.0f - 2.0f * f);
+            } else {
+                const float f = (float)(r - kFoot) / (float)kBody;
+                h   = foot_h + f * (1.0f - foot_h);
+                dip = 0.0f;
+                fa  = 1.0f;
+            }
+            const float hh = h * reach;                      // height along the whole beam
+            const float wr = w0 + (w1 - w0) * h;
+            const float ar = (float)a0 * fa * (1.0f - h);
+            const float sx = sway(hh);
+            const ImVec2 ctr(b.base.x + b.up.x * hh + n.x * sx, b.base.y + b.up.y * hh + n.y * sx);
+            for (int k = 0; k < kAcross; ++k) {
+                const float u = u_at[k];
+                const float e = dip * w0 * squash * std::sqrt(std::max(0.0f, 1.0f - u * u));
+                dl->PrimWriteVtx(ImVec2(ctr.x + n.x * u * wr + dn.x * e,
+                                        ctr.y + n.y * u * wr + dn.y * e),
+                                 uv, with_a(c, (int)(ar * x_a[k])));
+            }
+        }
+        for (int r = 0; r + 1 < kRows; ++r)
+            for (int k = 0; k + 1 < kAcross; ++k) {
+                const ImDrawIdx q = (ImDrawIdx)(i0 + r * kAcross + k);
+                dl->PrimWriteIdx(q); dl->PrimWriteIdx((ImDrawIdx)(q + 1)); dl->PrimWriteIdx((ImDrawIdx)(q + kAcross + 1));
+                dl->PrimWriteIdx(q); dl->PrimWriteIdx((ImDrawIdx)(q + kAcross + 1)); dl->PrimWriteIdx((ImDrawIdx)(q + kAcross));
+            }
+    };
+    // The lit footprint the column stands in: as wide as the haze, so the
+    // column's foot dissolves into light on the card rather than ending on it.
+    fan(b.w * 1.05f, b.w * 1.05f * squash,
+        IM_COL32(70, 200, 255, (int)(55 + 20 * p)), IM_COL32(60, 190, 255, 0));
+    fan(b.prx * (1.0f + 0.06f * p), b.pry * (1.0f + 0.06f * p),
+        IM_COL32(110, 225, 255, (int)(120 + 40 * p)), IM_COL32(64, 200, 255, 0));
+    column(b.w * 1.00f, b.w * 1.30f, 1.00f, IM_COL32(60, 190, 255, 255), (int)(60 + 25 * p));   // haze
+    column(b.w * 0.50f, b.w * 0.60f, 1.00f, IM_COL32(90, 215, 255, 255), (int)(150 + 40 * p));  // halo
+    column(b.w * 0.20f, b.w * 0.12f, 0.95f, IM_COL32(230, 252, 255, 255), (int)(230 + 25 * p)); // core
+    fan(b.prx * 0.38f, b.pry * 0.38f,
+        IM_COL32(245, 254, 255, (int)(200 + 45 * p)), IM_COL32(200, 245, 255, 0));
+    // Motes of light drifting up the beam, swaying with it.
+    for (int i = 0; i < 6; ++i) {
+        float ph = t * 0.42f + (float)i / 6.0f;
+        ph -= std::floor(ph);
+        const float hh = ph * 0.95f;
+        const float side = std::sin((float)i * 2.17f + 0.6f) * 0.28f * b.w + sway(hh);
+        const ImVec2 mp(b.base.x + b.up.x * hh + n.x * side,
+                        b.base.y + b.up.y * hh + n.y * side);
+        const float a = std::sin(ph * 3.14159265f) * (1.0f - ph * 0.5f);
+        dl->AddCircleFilled(mp, std::max(1.0f, b.w * 0.035f),
+                            IM_COL32(230, 252, 255, (int)(190 * a)), 10);
+    }
+    (void)top;
+}
+
 inline ImU32 HueShiftingSelect(bool enemy, float alpha) {
     float t = (float)ImGui::GetTime();
     float h;
@@ -534,6 +713,23 @@ inline const duel::CardInst* FieldCellAt(int controller, uint8_t location,
         return nullptr;
     }
     return nullptr;
+}
+
+// Foil of the copy at (controller, location, sequence) when it is still card
+// `id` — the previewer's hovered instance. 0 when the slot names no single copy.
+inline int FoilAt(int controller, uint8_t location, uint32_t sequence, uint32_t id) {
+    if (controller < 0 || controller > 1 || id == 0) return 0;
+    const duel::CardInst* c = FieldCellAt(controller, location, sequence);
+    const duel::Board& b = duel::Current().players[controller];
+    const std::vector<duel::CardInst>* pile =
+        location == 0x02 ? &b.hand  : location == 0x10 ? &b.grave :
+        location == 0x20 ? &b.banish : location == 0x40 ? &b.extra : nullptr;
+    // A pile destination with no index (0xFFFF) means the card that just landed
+    // on top of it.
+    if (!c && pile && !pile->empty())
+        c = sequence < pile->size() ? &(*pile)[sequence]
+          : sequence == 0xFFFFu    ? &pile->back() : nullptr;
+    return (c && c->id == id) ? duel::FoilFor(controller, *c) : 0;
 }
 
 // Should a SELECTION CANDIDATE be drawn as a card back rather than its art?
