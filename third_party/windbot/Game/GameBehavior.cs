@@ -24,6 +24,13 @@ namespace WindBot.Game
 
         private Room _room;
         private Duel _duel;
+        // Cards pushed out of a field slot by a card that landed on it before
+        // they left (see OnMove), keyed by controller, location and sequence.
+        private readonly Dictionary<int, ClientCard> _displaced = new Dictionary<int, ClientCard>();
+        private static int SlotKey(int player, int location, int sequence)
+        {
+            return (player << 16) | ((location & 0xFFF) << 4) | (sequence & 0xF);
+        }
         private int _hand;
         private bool _debug;
         private long _select_hint;
@@ -424,6 +431,7 @@ namespace WindBot.Game
 
         private void OnStart(BinaryReader packet)
         {
+            _displaced.Clear();
             int type = packet.ReadByte();
             _duel.IsFirst = (type & 0xF) == 0;
             _duel.Turn = 0;
@@ -730,7 +738,39 @@ namespace WindBot.Game
                 previous.location = 0; // the card is removed when it go to overlay, so here we treat it as a new card
             }
             else
-                _duel.RemoveCard((CardLocation)previous.location, card, previous.controler, previous.sequence);
+            {
+                // An effect that swaps an Xyz Monster with one of its own
+                // materials is reported as two moves: the material lands on the
+                // monster's zone FIRST, then the monster leaves that zone for the
+                // overlay. By the second move the slot holds the new card, and
+                // taking "whatever is in the slot" moved the wrong one and left
+                // the zone empty, so the next activation from it found nothing
+                // there and crashed the bot. The card pushed aside is kept
+                // (below) and is the one that moves when its id says so.
+                ClientCard pushed;
+                int key = SlotKey(previous.controler, previous.location, previous.sequence);
+                if ((card == null || card.Id != cardId) && cardId != 0 &&
+                    _displaced.TryGetValue(key, out pushed) && (pushed.Id == cardId || pushed.Id == 0))
+                {
+                    _displaced.Remove(key);
+                    card = pushed;      // already off the board: nothing to remove
+                }
+                else
+                    _duel.RemoveCard((CardLocation)previous.location, card, previous.controler, previous.sequence);
+            }
+
+            if ((current.location & (int)CardLocation.Overlay) == 0 &&
+                (current.location & (int)CardLocation.Onfield) != 0)
+            {
+                ClientCard there = _duel.GetCard(current.controler, (CardLocation)current.location, current.sequence);
+                int key = SlotKey(current.controler, current.location, current.sequence);
+                // After a detach `card` is the Xyz Monster the material came off,
+                // not the card that is moving (previous.location is 0 then).
+                if (there != null && (previous.location == 0 || there != card))
+                    _displaced[key] = there;
+                else
+                    _displaced.Remove(key);
+            }
 
             if ((current.location & (int)CardLocation.Overlay) != 0)
             {
@@ -840,6 +880,13 @@ namespace WindBot.Game
             int cardId = packet.ReadInt32();
             LocationInfo info = new LocationInfo(packet, _duel.IsFirst);
             ClientCard card = _duel.GetCard(info.controler, info.location, info.sequence, info.position);
+            // The bot's board can lose track of a card (an effect it does not
+            // model); an activation from that spot must not take the bot down.
+            if (card == null)
+            {
+                Logger.WriteLine("Chaining from an untracked spot (loc " + info.location + " seq " + info.sequence + "), card " + cardId);
+                card = new ClientCard(cardId, (CardLocation)info.location, info.sequence, info.controler);
+            }
             if (card.Id == 0)
                 card.SetId(cardId);
             int cc = GetLocalPlayer(packet.ReadByte());

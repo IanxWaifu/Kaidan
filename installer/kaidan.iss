@@ -77,6 +77,11 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 ; The game and its libraries.
 Source: "{#Root}\bin\{#AppExe}"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#Root}\bin\*.dll";     DestDir: "{app}\bin"; Flags: ignoreversion
+; The bot opponents (WindBot). Its logs are written on each run, never shipped.
+; Keep this list in step with make_update.py.
+Source: "{#Root}\bin\windbot\*"; DestDir: "{app}\bin\windbot"; \
+    Excludes: "windbot_log.txt,bridge_log.txt,crash.log"; \
+    Flags: ignoreversion recursesubdirs createallsubdirs
 ; The licence. Kaidan is AGPL-3.0 (it builds in ygopro-core and WindBot, both
 ; AGPL-3.0), and the licence travels with every copy of the program.
 Source: "{#Root}\LICENSE";         DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion

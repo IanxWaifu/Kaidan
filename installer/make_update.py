@@ -35,6 +35,8 @@ def content_files():
     for f in sorted((ROOT / "bin").iterdir()):
         if f.is_file() and (f.name == "kaidan-client.exe" or f.suffix.lower() == ".dll"):
             out.append(f"bin/{f.name}")
+    # The bot opponents; their logs are written on each run (kaidan.iss).
+    add_tree("bin/windbot", skip_files=("windbot_log.txt", "bridge_log.txt", "crash.log"))
     add_tree("assets", skip_files=("kaidan.rc",))
     # Skips match installer/kaidan.iss: the card editor's test card stays out,
     # and so does its settings file (.card_editor.cfg: the target database,
