@@ -409,7 +409,23 @@ bool        g_crop_snap = false;
 inline void CropSnapReset();
 float       g_crop_u0 = 0.0f, g_crop_v0 = 0.0f, g_crop_u1 = 1.0f, g_crop_v1 = 1.0f;
 bool        g_crop_had = false;
+std::string g_crop_for;                 // the art file the snapshot was taken of
+bool        g_crop_snap_early = false;  // ...taken before the full-card detection ran
 inline void CropSnapReset() { g_crop_snap = false; }
+// Closing the window any way but USE CROP (Cancel, its X, Escape, the OS
+// window's own close button, closing the editor) leaves the crop as it was
+// when the window opened: the box applies live, so closing has to undo. Only
+// for the same art: a card picked from the library while the window was open
+// brings its own crop, which a restore would overwrite.
+void CropDiscard() {
+    if (g_crop_snap && g_crop_for == st.art_path) {
+        st.art_u0 = g_crop_u0; st.art_v0 = g_crop_v0;
+        st.art_u1 = g_crop_u1; st.art_v1 = g_crop_v1;
+        st.art_crop = g_crop_had;
+    }
+    g_crop_open = false;
+    CropSnapReset();
+}
 bool        g_crop_external = false;    // ...and true while it lives in its OWN OS window
 // Set when a new art file arrives; cleared once AutoCropFullCard has had a look.
 // Deferred rather than run on the spot because GetExternal returns 0x0 until the
@@ -4113,8 +4129,15 @@ void RenderCropBody() {
     // needs an undo point, and the moment to take one is when the window opens.
     // Without it CANCEL and USE CROP would do exactly the same thing, which is
     // the worst kind of button.
-    if (!g_crop_snap) {
+    // Taken again when the art changes under an open window (another card
+    // picked from the library, a new image dropped in): Cancel then means "as
+    // this art was when it arrived", never another image's crop. And kept fresh
+    // while the full-card detection has yet to look at new art: its crop lands
+    // a moment after the card loads, and that is the crop the card shows.
+    if (!g_crop_snap || g_crop_for != st.art_path || g_crop_snap_early) {
         g_crop_snap = true;
+        g_crop_snap_early = g_autocrop_pending;   // so the frame after it runs retakes
+        g_crop_for = st.art_path;
         g_crop_u0 = st.art_u0; g_crop_v0 = st.art_v0;
         g_crop_u1 = st.art_u1; g_crop_v1 = st.art_v1;
         g_crop_had = st.art_crop;
@@ -4177,7 +4200,7 @@ void RenderCropBody() {
         ImGui::Dummy(ImVec2(fw, head_h + S(12)));
         const float ry = p.y + head_h + S(9);
         dl->AddLine(ImVec2(p.x - S(4), ry), ImVec2(p.x + fw + S(4), ry), Gold(0.25f), S(1));
-        if (xhit) { g_crop_open = false; CropSnapReset(); ImGui::PopFont(); return; }
+        if (xhit) { CropDiscard(); ImGui::PopFont(); return; }
     }
 
     if (!src || aw <= 0 || ah <= 0) {
@@ -4556,14 +4579,7 @@ void RenderCropBody() {
         }
         ImGui::SetCursorScreenPos(ImVec2(p.x + fw - uw - S(12) - cw2, by));
         if (ui::skin::DpButton("crop_cancel", "Cancel", cw2, foot_bh, false)) {
-            // Put the crop back the way it was when this window opened. See the
-            // snapshot at the top: the box applies live, so CANCEL has to undo
-            // rather than merely close.
-            st.art_u0 = g_crop_u0; st.art_v0 = g_crop_v0;
-            st.art_u1 = g_crop_u1; st.art_v1 = g_crop_v1;
-            st.art_crop = g_crop_had;
-            g_crop_open = false;
-            CropSnapReset();
+            CropDiscard();      // back the way it was when this window opened
         }
         ImGui::SetCursorScreenPos(p);
         ImGui::Dummy(ImVec2(fw, foot_h));
@@ -4600,7 +4616,7 @@ void RenderArtCropWindow() {
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
-    if (!g_crop_open) CropSnapReset();
+    if (!g_crop_open) CropDiscard();    // its own close button: not kept
 }
 
 void RenderPreview() {
@@ -6203,7 +6219,7 @@ void SetExternal(bool v) { g_external = v; }
 
 // ── Artwork window, hosted elsewhere ─────────────────────────────────────────
 bool IsCropOpen()            { return g_crop_open; }
-void SetCropOpen(bool v)     { g_crop_open = v; CropSnapReset(); }
+void SetCropOpen(bool v)     { if (v) { g_crop_open = true; CropSnapReset(); } else CropDiscard(); }
 void SetCropExternal(bool v) { g_crop_external = v; }
 
 // Fill the dedicated Artwork OS window. Mirrors RenderStandalone: one borderless
@@ -6269,6 +6285,16 @@ void DevJump(const char* title) {
                          st.art_u0, st.art_v0, st.art_u1, st.art_v1);
         return;
     }
+    // "cropopen" / "cropuv:u0,v0,u1,v1" (a drag) / "cropclose" (X or Escape) /
+    // "cropuse" (USE CROP) drive the Artwork window for tests.
+    if (s_title == "cropopen")  { SetCropOpen(true);  return; }
+    if (s_title == "cropclose") { SetCropOpen(false); return; }
+    if (s_title == "cropuse")   { st.art_crop = true; g_crop_open = false; CropSnapReset(); return; }
+    if (s_title.rfind("cropuv:", 0) == 0) {
+        std::sscanf(s_title.c_str() + 7, "%f,%f,%f,%f", &st.art_u0, &st.art_v0, &st.art_u1, &st.art_v1);
+        st.art_crop = true;
+        return;
+    }
     if (s_title == "dirty") {
         engine::DebugLog("[editor] form %s\n", IsDirty() ? "has unsaved changes" : "is unchanged");
         return;
@@ -6284,12 +6310,12 @@ void Open()  { if (!g_cfg_loaded) { LoadProjectCfg(); g_cfg_loaded = true; } g_o
 // BatchCancel comes BEFORE SaveProjectCfg in both: the cfg records the set code
 // and archetypes out of the form, and mid-export the form is holding whichever
 // card the batch had reached rather than the one being edited.
-void Close() { BatchCancel(); SaveProjectCfg(); g_open = false; g_crop_open = false; CropSnapReset();
+void Close() { BatchCancel(); CropDiscard(); SaveProjectCfg(); g_open = false;
                g_exit_ask = false; g_close_request = false; }
 void Toggle(){ if (!g_cfg_loaded) { LoadProjectCfg(); g_cfg_loaded = true; }
                g_open = !g_open;
                if (g_open) { g_just_opened = true; RefreshLibrary(); PrewarmAssets(); }
-               else { BatchCancel(); SaveProjectCfg(); g_crop_open = false; CropSnapReset(); } }
+               else { BatchCancel(); CropDiscard(); SaveProjectCfg(); } }
 bool IsOpen(){ return g_open; }
 
 void OnDropFile(const char* path) {

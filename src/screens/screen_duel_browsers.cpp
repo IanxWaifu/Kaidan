@@ -1928,6 +1928,9 @@ void ScreenDuel::RenderEffectTerminal(App& app) {
 void ScreenDuel::RenderEffectChoices(App& app) {
     (void)app;
     bool yn  = engine::AwaitingEffectYN();
+    // Dev captures: KAIDAN_DEV_EFFYN=<text> shows the Yes/No prompt with that text.
+    static const char* s_dev_yn = std::getenv("KAIDAN_DEV_EFFYN");
+    if (s_dev_yn && *s_dev_yn) yn = true;
     bool opt = engine::AwaitingOption();
     bool pos = engine::AwaitingPosition();
     if (!yn && !opt && !pos) { effchoice_open_ = false; return; }
@@ -2053,6 +2056,20 @@ void ScreenDuel::RenderEffectChoices(App& app) {
     float pw = std::min(sw * 0.42f, S(480.f));
     float rows = opt ? (float)nopt : 1.0f;
     float ph = S(96.f) + rows * S(42.f);
+    // The Yes/No question wraps inside the box instead of running off its right
+    // edge, and the box grows by however many lines that took.
+    std::string yn_q;
+    const float yn_wrap = pw - S(36.f);
+    if (yn) {
+        yn_q = strings::GetDesc(engine::EffectYNDesc());
+        if (s_dev_yn && *s_dev_yn) yn_q = s_dev_yn;
+        if (yn_q.empty()) yn_q = "Activate this effect?";
+        if (fonts::Body) ImGui::PushFont(fonts::Body);
+        const float line_h = ImGui::GetTextLineHeight();
+        const float text_h = ImGui::CalcTextSize(yn_q.c_str(), nullptr, false, yn_wrap).y;
+        if (fonts::Body) ImGui::PopFont();
+        if (text_h > line_h) ph += text_h - line_h;
+    }
     // Center on the DUEL MAT (mat_x_ + mat_w_/2, mat_y_ + mat_h_/2). The window
     // center sits left of the mat because of the sidebar, and sh*0.30 floated it
     // into the upper third — both made the prompt look off-center.
@@ -2066,7 +2083,8 @@ void ScreenDuel::RenderEffectChoices(App& app) {
     effchoice_x1_ = px + pw; effchoice_y1_ = py + ph;
 
     ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(pw, ph), ImGuiCond_Appearing);
+    // Always, not Appearing: the next question can need more lines than this one.
+    ImGui::SetNextWindowSize(ImVec2(pw, ph), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(18.f), S(14.f)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(6.f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x140E1C, 0.98f));
@@ -2093,11 +2111,10 @@ void ScreenDuel::RenderEffectChoices(App& app) {
                     theme::U32(theme::HEX_GOLD),
                     cd ? cd->name.c_str() : "Effect");
         if (fonts::Label) ImGui::PopFont();
-        std::string q = strings::GetDesc(engine::EffectYNDesc());
-        if (q.empty()) q = "Activate this effect?";
         if (fonts::Body) ImGui::PushFont(fonts::Body);
-        dl->AddText(ImVec2(wp.x + S(18.f), wp.y + S(42.f)),
-                    theme::U32(theme::HEX_WHITE), q.c_str());
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                    ImVec2(wp.x + S(18.f), wp.y + S(42.f)),
+                    theme::U32(theme::HEX_WHITE), yn_q.c_str(), nullptr, yn_wrap);
         if (fonts::Body) ImGui::PopFont();
 
         ImGui::SetCursorPos(ImVec2(S(36.f), ph - S(48.f)));
