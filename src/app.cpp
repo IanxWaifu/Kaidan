@@ -67,6 +67,7 @@
 #include <vector>
 #include <algorithm>
 
+static bool g_dev_step60 = false;   // see KAIDAN_DEV_STEP
 namespace kaidan {
 
 
@@ -424,7 +425,19 @@ void GpuTimerInit() {
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <SDL_syswm.h>
 namespace {
+// Show a test window under every other one, without taking the keyboard or a place on
+// the taskbar.
+void SendToBack(SDL_Window* w) {
+    SDL_SysWMinfo wm{};
+    SDL_VERSION(&wm.version);
+    if (!SDL_GetWindowWMInfo(w, &wm)) return;
+    const HWND h = wm.info.win.window;
+    SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+    if (IsIconic(h)) ShowWindow(h, SW_SHOWNOACTIVATE);
+    SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+}
 LONG WINAPI KaidanCrashFilter(EXCEPTION_POINTERS* ep) {
     char buf[512];
     const EXCEPTION_RECORD* er = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord : nullptr;
@@ -464,6 +477,8 @@ LONG WINAPI KaidanCrashFilter(EXCEPTION_POINTERS* ep) {
     return EXCEPTION_CONTINUE_SEARCH;   // still let Windows report it normally
 }
 } // namespace
+#else
+static void SendToBack(SDL_Window* w) { SDL_ShowWindow(w); }
 #endif
 
 // ── Process-wide memory, for the [perf] line ─────────────────────────────────
@@ -760,7 +775,10 @@ bool App::Init() {
     // Dev screenshot runs are SILENT: route audio to SDL's dummy device so a
     // capture never plays music or effects over whatever the user is doing.
     // Saved volume preferences are not touched.
-    { const char* dv = std::getenv("KAIDAN_DEV_SHOT"); if (dv && *dv) SDL_setenv("SDL_AUDIODRIVER", "dummy", 1); }
+    { const char* dv = std::getenv("KAIDAN_DEV_SHOT"); if (dv && *dv) {
+        SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+        SDL_SetHint("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1");   // and never takes the keyboard from it
+    } }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Kaidan TCG",
             "SDL_Init failed. Check your graphics drivers.", nullptr);
@@ -933,10 +951,25 @@ bool App::Init() {
         if (win_y < usable.y) win_y = usable.y;
     }
 
+    // A test capture keeps out of the way: a small window in the top right corner,
+    // behind everything else, that never takes the keyboard.
+    const bool dev_shot = [] { const char* v = std::getenv("KAIDAN_DEV_SHOT"); return v && *v; }();
     auto openDisplay = [&] {
-        window_ = SDL_CreateWindow(kTitle, win_x, win_y, winW, winH,
-            gfx::WindowFlag() | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+        Uint32 flags = gfx::WindowFlag() | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+        if (dev_shot) {
+            flags |= SDL_WINDOW_HIDDEN;
+            int pw = 1600, ph = 900;
+            if (const char* dz = std::getenv("KAIDAN_DEV_SIZE")) std::sscanf(dz, "%dx%d", &pw, &ph);
+            winW = pw; winH = ph;
+            if (gfx::NativeD3D11() && !std::getenv("KAIDAN_DEV_RESIZE")) {
+                gfx::SetDevPicture(pw, ph);
+                winW = 400; winH = (int)(400.0f * (float)ph / (float)pw + 0.5f);
+            } else gfx::SetDevPicture(0, 0);
+            if (have_usable) { win_x = usable.x + usable.w - winW - 10; win_y = usable.y + 34; }
+        }
+        window_ = SDL_CreateWindow(kTitle, win_x, win_y, winW, winH, flags);
         if (!window_) return false;
+        if (dev_shot) SendToBack(window_);
         gl_ctx_ = gfx::CreateContext(window_);
         if (gl_ctx_) return true;
         SDL_DestroyWindow(window_);
@@ -969,7 +1002,7 @@ bool App::Init() {
     //
     // Only ever shrinks and only ever moves the window DOWN/RIGHT into view, so
     // on a display where the estimates were already fine this does nothing.
-    if (have_usable) {
+    if (have_usable && !dev_shot) {
         int bt = 0, bl = 0, bb = 0, br = 0;
         if (SDL_GetWindowBordersSize(window_, &bt, &bl, &bb, &br) == 0) {
             const int margin  = 24;
@@ -1461,6 +1494,10 @@ void App::Run() {
         CrashPhase("events");
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            // A capture ignores the real keyboard: a space typed elsewhere would
+            // pause the replay it is filming.
+            static const bool s_capture = std::getenv("KAIDAN_DEV_SHOT") != nullptr;
+            if (s_capture && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP || e.type == SDL_TEXTINPUT)) continue;
             // Global handling first (works regardless of which window has focus).
             if (e.type == SDL_QUIT) running_ = false;
             if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE
@@ -1525,6 +1562,7 @@ void App::Run() {
                         // aspect and end up LARGER than the screen: 3440x1440
                         // becomes 3440x1935, hanging 495px off the bottom.
                         if (fullscreen_) break;
+                        { int pw, ph; if (gfx::DevPicture(&pw, &ph)) break; }
 #ifdef KAIDAN_NATIVE_REPLAY
                         // A fixed-size validation capture may exceed the desktop work area.
                         if (std::getenv("KAIDAN_DEV_NATIVE_REPLAY") && std::getenv("KAIDAN_DEV_SHOT") &&
@@ -3135,6 +3173,7 @@ void App::BeginFrame() {
         ImGui::GetIO().AddMouseWheelEvent(ox, oy);
     }
     ImGui_ImplSDL2_NewFrame();
+    { int pw, ph; if (gfx::DevPicture(&pw, &ph)) ImGui::GetIO().DisplaySize = ImVec2((float)pw, (float)ph); }
     DevMouseInject();   // dev shots only: a scripted mouse, after the backend's own
 
     // Clamp the frame delta before anything consumes it.
@@ -3278,6 +3317,9 @@ void App::BeginFrame() {
                                                    ImGuiPopupFlags_AnyPopupLevel);
     ui::skin::ResetEscapeClaim();
 
+    // KAIDAN_DEV_STEP: while a dev capture runs, every frame is exactly 1/60 s
+    // however long saving it takes, so the frames play back at true speed.
+    if (g_dev_step60) ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
     textures::BeginFrame();   // reset per-frame texture upload budget
     // Persist any preference the UI changed, coalesced to at most one file write
@@ -3420,7 +3462,7 @@ void App::EndFrame() {
 // quits. It exists so UI work can be LOOKED at without anyone driving the mouse.
 // Scenes: menu, settings, settings_win, settings_bottom, deck, editor (arg =
 // form scroll in points). Does nothing at all when the variable is not set.
-} namespace kaidan { bool g_dev_start_handtest = false; bool g_dev_force_hand_shuffle = false; bool g_dev_fx_demo = false; bool g_dev_open_replays = false; }
+} namespace kaidan { bool g_dev_start_handtest = false; bool g_dev_force_hand_shuffle = false; bool g_dev_fx_demo = false; bool g_dev_open_replays = false; bool g_dev_fx_rec = false; }
 namespace kaidan {
 namespace {
 struct DevShot {
@@ -3455,6 +3497,9 @@ void DevShotInit() {
 }
 void DevShotCapture(SDL_Window* win) {
     if (!g_dev.on || g_dev.done || !g_dev.applied) return;
+    // A staged effect (KAIDAN_DEV_FXLIVE) says itself when to start: its "rec" op.
+    static const bool wait_rec = std::getenv("KAIDAN_DEV_FXLIVE") != nullptr;
+    if (wait_rec && !g_dev_fx_rec) return;
     if (ImGui::GetTime() - g_dev.t0 < g_dev.delay) return;
     // KAIDAN_DEV_SEQ="count,step_seconds": save a short run of frames instead of
     // one, as out_00.bmp, out_01.bmp, ... so motion can be looked at.
@@ -3464,7 +3509,8 @@ void DevShotCapture(SDL_Window* win) {
             g_dev.seq_n = std::atoi(sq);
             if (const char* c = std::strchr(sq, ',')) g_dev.seq_step = std::atof(c + 1);
             if (g_dev.seq_n < 1) g_dev.seq_n = 1;
-            if (g_dev.seq_n > 40) g_dev.seq_n = 40;
+            if (g_dev.seq_n > 40 && !std::getenv("KAIDAN_DEV_STEP")) g_dev.seq_n = 40;
+            g_dev_step60 = std::getenv("KAIDAN_DEV_STEP") != nullptr;
         }
     }
     if (ImGui::GetTime() - g_dev.t0 < g_dev.delay + g_dev.seq_i * g_dev.seq_step) return;
@@ -3576,14 +3622,14 @@ void App::RenderCurrentScreen() {
     if (g_dev.on && !g_dev.applied) {
         g_dev.applied = true;
         g_dev.t0 = ImGui::GetTime();
-        SDL_RestoreWindow(window_);
-        SDL_ShowWindow(window_);
+        SendToBack(window_);
         // KAIDAN_DEV_SIZE="1280x720": run the capture at another window size,
         // to check that a layout holds when the window is resized.
         if (const char* dz = std::getenv("KAIDAN_DEV_SIZE")) {
             int dw = std::atoi(dz), dh = 0;
             if (const char* x = std::strchr(dz, 'x')) dh = std::atoi(x + 1);
-            if (dw >= 640 && dh >= 360) SDL_SetWindowSize(window_, dw, dh);
+            int pw, ph;
+            if (dw >= 640 && dh >= 360 && !gfx::DevPicture(&pw, &ph)) SDL_SetWindowSize(window_, dw, dh);
         }
         const std::string& sc = g_dev.scene;
         if (sc == "deck") { GoTo(Screen::DeckEditor); if (!g_dev.arg.empty()) g_dev.delay = std::atof(g_dev.arg.c_str()); }

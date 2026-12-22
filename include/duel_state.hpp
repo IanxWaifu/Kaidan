@@ -60,6 +60,7 @@ struct CardInst {
     int32_t  cur_link  = -1;   // live link rating (Link monsters)
     int32_t  cur_lscale = -1;  // live left pendulum scale
     int32_t  cur_rscale = -1;  // live right pendulum scale
+    std::vector<std::pair<uint16_t, uint16_t>> counters;   // {kind, how many}, live from the core
     bool     negated   = false;// effects currently negated (STATUS_DISABLED) →
                                // the UI greys the card, stamps the negate symbol,
                                // and shakes it the moment it becomes negated.
@@ -76,6 +77,11 @@ struct CardInst {
     // is drawn (FoilFor), keeps it through every move (EngineRemoveAt hands it
     // to EnginePlaceCard), and gives it back when it is shuffled into the Deck.
     int16_t  foil = -1;
+    // Names this one copy for the battle log, so a line can light the card it is about
+    // wherever that card has gone since; 0 = no line mentions it. It stays with the card
+    // through a move, but not into a hand or Deck or face-down, where which copy it is
+    // stops being anyone's to know.
+    uint32_t log_tag = 0;
 };
 
 // One player's board.
@@ -178,6 +184,9 @@ void EngineSeedHiddenPiles(int player, int deck_count, int extra_count);
 
 // Set a player's life points (MSG_LPUPDATE / damage / recover).
 void EngineSetLife(int player, int life);
+
+// Before an EngineRemoveAt / EnginePlaceCard pair: no battle log tag is in transit.
+void EngineBeginMove();
 
 // Remove a card from a SPECIFIC previous location + sequence (precise; avoids
 // removing a same-passcode copy elsewhere). location is an ELOC_* value.
@@ -315,5 +324,8 @@ void EngineSetNegated(int player, int location, int seq, bool negated);
 // seq). Kept separate from EngineSetSpellLive/EngineSetMonsterLive because it
 // must survive for FACE-DOWN cards, which those two deliberately blank out.
 void EngineSetActFlags(int player, int location, int seq, uint32_t flags);
+void EngineSetCounters(int player, int location, int seq, const std::vector<std::pair<uint16_t, uint16_t>>& list);
+// The card in a field zone (0x04 / 0x08, numbered as the core does), or null.
+const CardInst* FieldCard(int player, int location, int seq);
 
 } // namespace kaidan::duel

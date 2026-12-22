@@ -60,11 +60,19 @@ using duel::Board;
 // derives entries from a per-frame, read-only diff of the duel state so it never
 // perturbs the animation system. RenderBattleLog draws the gilded log panel.
 void ScreenDuel::PushLog(const std::string& text, int kind, int actor,
-                         uint32_t code, uint64_t desc) {
+                         uint32_t code, uint64_t desc, const duel::CardInst* inst) {
     LogEntry e; e.text = text; e.kind = kind; e.actor = actor;
     e.t = (float)ImGui::GetTime();
     e.code = code;   // nonzero → the row is clickable (shows the card in the previewer)
     e.desc = desc;   // nonzero → clicking also pins that effect's text highlight
+    if (inst) {
+        // The board hands its cards out const, as drawing must not change them; naming
+        // one for the log is not a change anything else can see.
+        static uint32_t next = 0;
+        if (inst->log_tag == 0) const_cast<duel::CardInst*>(inst)->log_tag = ++next;
+        e.tag = inst->log_tag;
+        e.hidden = code == 0;
+    }
     // Mirrored into the engine log, so a bug report's log shows what the
     // battle log showed.
     engine::DebugLog("[battlelog] %s\n", text.c_str());
@@ -82,6 +90,7 @@ void ScreenDuel::ResetBattleLog() {
     log_primed_      = false;
     log_shown_phase_ = -1;
     log_top_link_    = 0;
+    log_lit_.clear(); log_hover_tag_ = log_pin_tag_ = 0;
     for (int p = 0; p < 2; ++p) {
         for (int i = 0; i < 7; ++i) log_mon_[p][i] = 0;
         for (int i = 0; i < 5; ++i) log_spl_[p][i] = 0;
@@ -156,7 +165,7 @@ void ScreenDuel::UpdateBattleLog() {
                         fup ? "Summoned" : "Set", nm.c_str());
                     // Clickable only when the card is public (face-up) — a set
                     // card's identity must not leak through a log click.
-                    PushLog(b, kindOf(cur), actor, fup ? cur : 0);
+                    PushLog(b, kindOf(cur), actor, fup ? cur : 0, 0, (i < 5) ? &pl.monster[i] : &pl.extra_mon[i-5]);
                     // Remember which zone this row is about, so the promotion pass
                     // at the end of this function can name it if the card is
                     // confirmed public later. See LogEntry::set_code.
@@ -183,7 +192,7 @@ void ScreenDuel::UpdateBattleLog() {
                     std::string nm = !fup ? "a card" : nameOf(cur);
                     char b[180]; std::snprintf(b, sizeof(b), "%s %s",
                         fup ? "Activated" : "Set", nm.c_str());
-                    PushLog(b, kindOf(cur), actor, fup ? cur : 0);
+                    PushLog(b, kindOf(cur), actor, fup ? cur : 0, 0, &pl.spell[i]);
                     if (!fup && !duel_log_.empty()) {
                         LogEntry& e = duel_log_.back();
                         e.set_code = cur;
@@ -203,7 +212,7 @@ void ScreenDuel::UpdateBattleLog() {
                 const bool see = LocalCanSee(pl.field, p, 0x08);
                 char b[180]; std::snprintf(b, sizeof(b), "Field: %s",
                     see ? nameOf(pl.field.id).c_str() : "a Set card");
-                PushLog(b, 2, actor, see ? pl.field.id : 0);
+                PushLog(b, 2, actor, see ? pl.field.id : 0, 0, &pl.field);
             }
             log_field_[p] = pl.field.id;
         }
@@ -229,7 +238,7 @@ void ScreenDuel::UpdateBattleLog() {
             if (log_primed_ && gn > log_gy_n_[p] && settings::LogMovesShown()) {
                 uint32_t top = pl.grave.empty() ? 0 : pl.grave.back().id;
                 char b[180]; std::snprintf(b, sizeof(b), "%s to Graveyard", nameOf(top).c_str());
-                PushLog(b, kindOf(top), actor, top);
+                PushLog(b, kindOf(top), actor, top, 0, pl.grave.empty() ? nullptr : &pl.grave.back());
             }
             log_gy_n_[p] = gn;
         }
@@ -243,7 +252,7 @@ void ScreenDuel::UpdateBattleLog() {
                 if (top && !LocalCanSee(pl.banish.back(), p, 0x20)) top = 0;
                 char b[180]; std::snprintf(b, sizeof(b), "%s banished",
                     top ? nameOf(top).c_str() : "A card was");
-                PushLog(b, top ? kindOf(top) : 0, actor, top);
+                PushLog(b, top ? kindOf(top) : 0, actor, top, 0, pl.banish.empty() ? nullptr : &pl.banish.back());
             }
             log_ban_n_[p] = bn;
         }
@@ -288,8 +297,14 @@ void ScreenDuel::UpdateBattleLog() {
                     } else {
                         char b[180]; std::snprintf(b, sizeof(b), "%s %s",
                             flagged ? "Activated" : "Effect:", nameOf(cl.code).c_str());
+                        // Where it was activated: a zone, or its place in a pile or hand.
+                        const duel::Board& cb = st.players[cl.controller & 1];
+                        const uint8_t at = (uint8_t)(cl.location & 0x7F);
+                        const duel::CardInst* inst = FieldCellAt(cl.controller & 1, at, cl.sequence);
+                        const std::vector<duel::CardInst>* pile = at == 0x02 ? &cb.hand : at == 0x10 ? &cb.grave : at == 0x20 ? &cb.banish : at == 0x40 ? &cb.extra : nullptr;
+                        if (pile && cl.sequence < pile->size()) inst = &(*pile)[cl.sequence];
                         PushLog(b, kind, cl.controller == engine::LocalSeat() ? 1 : 2,
-                                cl.code, cl.desc);
+                                cl.code, cl.desc, inst && inst->id == cl.code ? inst : nullptr);
                     }
                 }
                 if (cl.link > top) top = cl.link;
@@ -349,9 +364,31 @@ void ScreenDuel::UpdateBattleLog() {
         e.kind = kindOf(e.set_code);
         e.code = e.set_code;     // the row becomes clickable, like a face-up one
         e.set_code = 0;          // latched
+        e.hidden = false;
     }
 
     log_primed_ = true;
+}
+
+// Ease the lights of the lines pointed at or picked, and let go of the rest.
+void ScreenDuel::UpdateLogLights(float dt) {
+    const float now = (float)ImGui::GetTime();
+    if (log_pin_tag_ != 0 && now - log_pin_t_ > 2.6f) log_pin_tag_ = 0;
+    // One line at a time. A line picked by a click holds until the mouse goes to another;
+    // one that only scrolled under a still mouse does not count.
+    if (log_pin_tag_ != 0 && log_hover_tag_ != log_pin_tag_) {
+        const ImVec2 d = ImGui::GetIO().MouseDelta;
+        if (log_hover_tag_ != 0 && (d.x != 0.0f || d.y != 0.0f)) log_pin_tag_ = 0;
+        else log_hover_tag_ = 0;
+    }
+    for (const uint32_t t : { log_hover_tag_, log_pin_tag_ })
+        if (t != 0 && LogLitFor(t) <= 0.0f) log_lit_.push_back({ t, 0.001f });
+    for (LogLit& l : log_lit_) {
+        const float to = l.tag == log_pin_tag_ ? 1.0f : l.tag == log_hover_tag_ ? 0.80f : 0.0f;
+        l.k += (to - l.k) * (1.0f - std::exp(-dt * (to > l.k ? 16.0f : 7.0f)));
+    }
+    log_lit_.erase(std::remove_if(log_lit_.begin(), log_lit_.end(), [&](const LogLit& l) {
+        return l.k < 0.01f && l.tag != log_pin_tag_ && l.tag != log_hover_tag_; }), log_lit_.end());
 }
 
 // kPanelFoldedH moved to screen_duel_internal.hpp — the duel screen's layout
@@ -403,6 +440,7 @@ static bool PanelFoldArrow(ImDrawList* dl, ImVec2 mn, ImVec2 mx, bool open, int 
 }
 
 void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
+    log_hover_tag_ = 0;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 pmn(x, y), pmx(x + w, y + h);
     duelui::Plaque(dl, pmn, pmx, duelui::CRIMSON, S(7.0f));
@@ -441,6 +479,7 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
             float room = w - S(20.0f) - fold_w;
             if (need > room && need > 0.0f) tabsz *= (room / need);
         }
+        bool want_menu = false;
         auto draw_tab = [&](const char* label, int id, int errn){
             ImVec2 ts = lf->CalcTextSizeA(tabsz, FLT_MAX, 0.0f, label);
             float badge_w = (errn > 0) ? S(18.0f) : 0.0f;
@@ -449,6 +488,10 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
             ImGui::SetCursorScreenPos(ImVec2(tabx, tab_y));
             ImGui::InvisibleButton("##logtab", ImVec2(tw + S(4.0f), tab_h));
             bool hov = ImGui::IsItemHovered();
+            if (id == 0) {
+                log_title_ = ImVec4(tabx, tab_y, tabx + tw + S(4.0f), tab_y + tab_h);
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && !settings::PointerInPanel()) want_menu = true;
+            }
             if (ImGui::IsItemClicked()) {
                 if (id == 1 && log_tab_ != 1) console_seen_ = (size_t)-1;  // force scroll to newest
                 log_tab_ = id;
@@ -485,6 +528,37 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
         };
         draw_tab("BATTLE LOG", 0, 0);
         draw_tab("CONSOLE", 1, engine::ConsoleErrorCount());
+
+        // ── Right-click on the title: pictures, or back to text ──────────────
+        // One line, always the one you don't have. The same setting as Settings >
+        // Advanced > Battle Log Pictures.
+        if (want_menu) ImGui::OpenPopup("##logmenu");
+        ImGui::SetNextWindowPos(ImVec2(std::floor(log_title_.x), std::floor(log_title_.w + S(3.0f))));
+        ImGui::SetNextWindowSize(ImVec2(S(92.0f), 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg,       theme::Col(theme::HEX_DP_MENU, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border,        theme::Col(theme::HEX_DP_GOLD, 0.55f));
+        ImGui::PushStyleColor(ImGuiCol_Header,        theme::Col(theme::HEX_DP_GOLD, 0.16f));
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, theme::Col(theme::HEX_DP_GOLD, 0.14f));
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive,  theme::Col(theme::HEX_DP_GOLD, 0.22f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,    ImVec2(0, S(3.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding,    S(3.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize,    ImVec2(1.0f, 1.0f));
+        if (ImGui::BeginPopup("##logmenu")) {
+            log_menu_open_ = true;
+            const bool  on = settings::LogPicturesShown();
+            const float rh = S(22.0f), ts = S(13.0f);
+            const ImVec2 ip = ImGui::GetCursorScreenPos();
+            const bool hit = ImGui::Selectable("##pics", false, 0, ImVec2(0, rh));
+            ImFont* bf = fonts::Body ? fonts::Body : ImGui::GetFont();
+            ImGui::GetWindowDrawList()->AddText(bf, ts, ImVec2(ip.x + S(10.0f), ip.y + (rh - ts) * 0.5f),
+                theme::U32(ImGui::IsItemHovered() ? theme::HEX_DP_GOLD_HI : theme::HEX_DP_INK, 1.0f), on ? "Text Only" : "Images");
+            if (hit) { settings::SetLogPicturesShown(!on); log_tab_ = 0; log_open_ = true; }
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar(5);
+        ImGui::PopStyleColor(5);
         // Both tabs stay live while folded: clicking CONSOLE with the panel shut
         // switches which body will be there when it opens, which is what someone
         // reaching for the tab means. The error badge stays visible too — the
@@ -642,6 +716,8 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
     float availw = ImGui::GetContentRegionAvail().x;
     ImFont* sf = fonts::Serif ? fonts::Serif : ImGui::GetFont();
     float badge = S(15.0f), fsz = S(12.0f);
+    const bool  pictures = settings::LogPicturesShown();
+    const float pic = S(35.0f), ldt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
 
     if (duel_log_.empty()) {
         ImFont* cf = fonts::Caption ? fonts::Caption : ImGui::GetFont();
@@ -663,9 +739,13 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
         //    click hit-box is known BEFORE anything draws. ─────────────────────
         const int actorBadge = e.actor == 1 ? 0 : e.actor == 2 ? 1 : 2;
         const bool bn = e.kind >= 1 && e.kind <= 3;
+        // Its card's picture in place of the icons, or a card back for one nobody saw.
+        // A line about no one card (a draw, a phase) keeps its icon.
+        const bool has_pic = pictures && (e.code != 0 || (e.hidden && e.tag != 0));
         float cx = bx + badge + S(3.0f);
         float b2 = badge * 0.86f;
         if (bn) cx += b2 + S(2.0f);
+        if (has_pic) cx = bx + S(1.0f) + pic + S(2.0f);
         float tx = cx + S(4.0f);
         // Wrap a long entry onto as many lines as it needs, and grow the row to
         // fit ALL of them. There used to be a two-line cap here, with the clip
@@ -692,6 +772,10 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
         float row_h = badge;
         float need  = toff + text_h;
         if (need > row_h) row_h = need;
+        if (has_pic) {
+            row_h = std::max(pic, text_h) + S(4.0f);
+            toff  = (row_h - text_h) * 0.5f;
+        }
 
         // ── Click-to-preview: rows that name a public card are clickable — the
         //    card jumps into the previewer, and an effect row (desc != 0) also
@@ -699,13 +783,15 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
         //    as the layout advance (it moves the cursor exactly like the old
         //    Dummy did).
         bool hov_row = false;
-        if (e.code != 0) {
+        if (e.code != 0 || e.tag != 0) {
             ImGui::PushID(7300 + row_idx);
             ImGui::SetCursorScreenPos(rp);
             ImGui::InvisibleButton("##logrow", ImVec2(availw, row_h + S(3.0f)));
             hov_row = ImGui::IsItemHovered();
-            if (hov_row) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+            if (hov_row) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); if (e.tag) log_hover_tag_ = e.tag; }
+            const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+            if (clicked && e.tag) { log_pin_tag_ = e.tag; log_pin_t_ = now; }
+            if (clicked && e.code != 0) {
                 // Show this card in the previewer (kHoverLocUnknown: the log row
                 // isn't tied to a live board instance, so spotlight matching
                 // falls back to passcode — exactly what the pin below relies on).
@@ -735,6 +821,7 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
         }
 
         // ── Draw (hover brightens the text to gold so clickability is visible) ─
+        e.lit += (((log_pin_tag_ != 0 ? e.tag == log_pin_tag_ : hov_row) ? 1.0f : 0.0f) - e.lit) * (1.0f - std::exp(-ldt * 14.0f));
         {
             // Keep hit testing, IDs and scroll extent even for clipped rows.
             if (rp.y + row_h + S(2.0f) < wdl->GetClipRectMin().y ||
@@ -742,9 +829,45 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
                 ++row_idx;
                 continue;
             }
+            if (e.lit > 0.01f) {
+                // The line lights with its card: warm at the bar, gone by the far side.
+                const ImVec2 l0(rp.x, rp.y - S(1.5f)), l1(rp.x + availw, rp.y + row_h + S(1.5f));
+                const ImU32 warm = IM_COL32(172, 96, 30, (int)(120 * e.lit)), none = IM_COL32(172, 96, 30, 0);
+                wdl->AddRectFilledMultiColor(l0, l1, warm, none, none, warm);
+                wdl->AddRectFilled(l0, ImVec2(l0.x + S(2.0f), l1.y), IM_COL32(240, 198, 108, (int)(235 * e.lit)));
+            }
             ImVec2 uv0, uv1;
-            ImTextureID ai = textures::LogBadge(actorBadge, uv0, uv1);
-            if (ai) wdl->AddImage(ai, ImVec2(bx, rp.y), ImVec2(bx+badge, rp.y+badge), uv0, uv1, tint);
+            ImTextureID ai = has_pic ? (ImTextureID)0 : textures::LogBadge(actorBadge, uv0, uv1);
+            if (has_pic) {
+                const ImVec2 p0(std::floor(bx + S(2.0f)), std::floor(rp.y + (row_h - pic) * 0.5f)), p1(p0.x + std::floor(pic), p0.y + std::floor(pic));
+                // The artwork and none of the frame, as a square of an 813 x 1185 card:
+                // its middle, and half its side. Two windows cover every template: the
+                // square one (99..716 x 218..835), and the wide one of the Pendulum,
+                // Ambush and Manifest cards (56..757 x 213..738). Every card is shown about
+                // the middle of its own, as close up as any other, which keeps the frame
+                // well out of it. A card back is taken about the eye of its swirl.
+                const Card* pc = e.code != 0 ? card_db::Find(e.code) : nullptr;
+                const bool wide = pc && (pc->type_raw & (TYPE_PENDULUM | TYPE_AMBUSH | TYPE_MANIFEST)) != 0;
+                float mx_ = 407.5f, my_ = wide ? 475.5f : 526.5f, half = 222.0f;
+                if (e.code == 0) { mx_ = 406.5f; my_ = 0.468f * 1185.0f; half = 0.33f * 813.0f; }
+                const int ch = (int)(p1.y - p0.y) * 1185 / (int)(half * 2.0f);
+                int tw = 0, th = 0;
+                ImTextureID t = e.code != 0 ? textures::GetScaled(e.code, ch, &tw, &th) : textures::GetUIScaled(settings::CardBackTexture(), ch, &tw, &th);
+                ImVec2 a0((mx_ - half) / 813.0f, (my_ - half) / 1185.0f), a1((mx_ + half) / 813.0f, (my_ + half) / 1185.0f);
+                const float ar = th > 0 ? (float)tw / (float)th : 813.0f / 1185.0f;
+                if (std::fabs(ar - 813.0f / 1185.0f) > 0.05f) {      // no framed card: the middle of the picture
+                    const float fx = std::min(1.0f, 1.0f / ar) * 0.5f, fy = std::min(1.0f, ar) * 0.5f;
+                    a0 = ImVec2(0.5f - fx, 0.5f - fy); a1 = ImVec2(0.5f + fx, 0.5f + fy);
+                }
+                wdl->AddRectFilled(p0, p1, IM_COL32(10, 5, 8, (int)(255 * alpha)));
+                if (t) wdl->AddImage(t, p0, p1, a0, a1, tint);
+                // Whose it is: blue for you, red for them, gold when lit.
+                const float g = e.lit;
+                const ImU32 rim = e.actor == 1 ? IM_COL32((int)(70 + 170 * g), (int)(134 + 64 * g), (int)(238 - 130 * g), (int)(235 * alpha))
+                                               : IM_COL32((int)(214 + 26 * g), (int)(52 + 146 * g), (int)(58 + 50 * g), (int)(235 * alpha));
+                wdl->AddRect(p0, p1, rim, 0.0f, 0, std::max(1.0f, std::floor(S(1.4f))));
+            }
+            else if (ai) wdl->AddImage(ai, ImVec2(bx, rp.y), ImVec2(bx+badge, rp.y+badge), uv0, uv1, tint);
             else {
                 uint32_t fc = e.actor==1 ? duelui::T_SPL
                             : e.actor==2 ? duelui::CRIMSON : duelui::GOLD_MID;
@@ -752,7 +875,7 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
                                      theme::U32(fc, alpha));
             }
         }
-        if (bn) {
+        if (bn && !has_pic) {
             float bx2 = bx + badge + S(3.0f);
             float by2 = rp.y + (badge - b2) * 0.5f;
             ImVec2 uv0, uv1;

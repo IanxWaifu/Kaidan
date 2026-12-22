@@ -101,6 +101,7 @@ bool TopDownSurface() { return native && current; }
 bool UsingD3D11() { return native && !nativeVulkan; }
 bool Native() { return native; }
 bool NativeVulkan() { return native && nativeVulkan; }
+bool NativeD3D11() { return native && !nativeVulkan; }
 void Begin(bool retryWithD3D) {
     automatic = Preference() == Auto;
     developer = false;
@@ -189,7 +190,15 @@ SDL_Window* GetCurrentWindow() {
     return native ? (current ? current->window : nullptr) : SDL_GL_GetCurrentWindow();
 }
 SDL_GLContext GetCurrentContext() { return native ? current : SDL_GL_GetCurrentContext(); }
+static int devW = 0, devH = 0;
+void SetDevPicture(int w, int h) { devW = w; devH = h; }
+bool DevPicture(int* w, int* h) {
+    if (devW <= 0) return false;
+    *w = devW; *h = devH;
+    return true;
+}
 void GetDrawableSize(SDL_Window* w, int* x, int* y) {
+    if (DevPicture(x, y)) return;
     if (native) SDL_GetWindowSizeInPixels(w,x,y);
     else SDL_GL_GetDrawableSize(w,x,y);
 }

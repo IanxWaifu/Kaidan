@@ -762,7 +762,7 @@ private:
     // foil_pick_ (a foil number, or 0 = take the foil off) instead of removing.
     bool show_foils_   = false;
     int  foil_pick_    = -1;     // -1 = nothing picked yet
-    void RenderFoilsWindow(float sw, float sh, float top);
+    void RenderFoilsWindow(float x0, float x1, float top);
     char rename_buf_[64]     = "";
     // Deck share codes: the import box.
     bool show_import_dialog_ = false;
@@ -959,9 +959,9 @@ private:
     // or a log click). An effect's auto-focus only holds the previewer while
     // it is newer than this, so looking at something else always wins.
     float hover_changed_t_ = -1.0f;
-    // A left click on a card locks the previewer on it until this time (3 s):
-    // hovering other cards and effect auto-focus leave it alone meanwhile.
-    // Another click on a card re-locks on that one.
+    // A quick double left click on a card locks the previewer on it until this
+    // time (3 s): hovering other cards and effect auto-focus leave it alone
+    // meanwhile. Another double click on a card re-locks on that one.
     double preview_lock_until_ = -1.0;
     double hover_promote_t_    = -1.0;   // when next_hover_ was last promoted
     // Companion (location, sequence, controller) for whichever field/hand card
@@ -1085,6 +1085,7 @@ private:
         // entering the hand from elsewhere (bounce / return-to-hand) sets these so
         // it flies from its true origin instead of the deck.
         float  src_x = -1.0f, src_y = -1.0f;
+        bool   orb = false;         // on its way as an orb: not drawn until it is in
     };
     // A card flying from one place to another (e.g. hand → graveyard).
     struct MoveAnim {
@@ -1109,6 +1110,17 @@ private:
         // reappear under the host. With it, the card sits exactly where it was,
         // at its own zone's size and tilt, until the flight actually starts.
         bool     hold_at_src = false;
+        // Never drawn: something else is showing this card on its way (it burned,
+        // scattered or shattered where it stood). The entry only keeps the pile
+        // from showing the card before what is left of it has arrived there.
+        bool     ghost = false;
+        bool     heard = false;   // the pile it is going to has sounded for it
+        bool     returned = false;   // put back into the Deck or Extra Deck, not destroyed or used
+        // Finished with rather than destroyed (a resolved Spell, a cost, a
+        // material): it dims where it stands, then is carried over whole. How it
+        // was lying when it left, so it can turn upright and open on the way.
+        bool     sent = false, from_side = false, from_back = false;
+        float    wait = 0.0f;     // how long it stands there first
         // The SOURCE zone's geometry, captured at spawn from the zone's identity
         // rather than rediscovered later by position.
         //
@@ -1442,7 +1454,6 @@ private:
     char     declare_search_[64] = {0};
     std::vector<int> sort_assign_;         // sort prompt: rank assigned per card (-1 unset)
     int      toss_last_gen_ = 0;           // last toss generation we saw
-    double   toss_shown_t_  = 0.0;         // ImGui time the current toss appeared
 
     // Last on-screen center of each card id drawn on the field this frame and
     // last frame, so animations (e.g. a destroyed Xyz + its materials going to the
@@ -1620,7 +1631,10 @@ private:
     // that took the hit) toward a screen CORNER: top-RIGHT when the opponent was
     // damaged, top-LEFT when you were — so the direction itself tells you who took
     // it, before you've read the number. tx/ty are that corner target.
-    struct LpFloat { float x, y, tx, ty, t, dur; int amount; ImU32 col; };
+    // `fly`: damage, which starts at the card (or the side of the field) that was
+    // hit and flies to the life bar at (tx,ty). Otherwise it rises where it is.
+    struct LpFloat { float x, y, tx, ty, t, dur; int amount; ImU32 col;
+                     bool fly = false; bool hit = false; int seat = 0; };
     std::vector<LpFloat> lp_floats_;
 
     // ── Hit splat (damage impact sheet) ──────────────────────────────────────
@@ -1654,6 +1668,7 @@ private:
         bool     defense;         // it was lying sideways
         bool     face_up;         // false → the ghost shows the card back
         bool     flip180;         // opponent-owned → art faces away
+        float    tx = 0.0f, ty = 0.0f;   // the pile its pieces are drawn to
     };
     std::vector<CardCrack> card_cracks_;
     // Queued once per duel: both FX sheets are large enough that a synchronous
@@ -1696,10 +1711,26 @@ private:
         uint8_t  set_con  = 0;
         uint8_t  set_loc  = 0;
         uint32_t set_seq  = 0;
+        uint32_t tag      = 0;   // the very copy it is about (CardInst::log_tag), 0 = none
+        bool     hidden   = false;   // that copy went down unseen: its picture is a card back
+        float    lit      = 0.0f;    // eased: the line itself is pointed at or picked
     };
     std::vector<LogEntry> duel_log_;
+    // Pointing at a line lights its card on the board; clicking keeps it lit a while.
+    struct LogLit { uint32_t tag; float k; };
+    std::vector<LogLit> log_lit_;            // fading in and out
+    uint32_t log_hover_tag_ = 0, log_pin_tag_ = 0;
+    float    log_pin_t_     = -9.0f;         // when it was clicked
+    float LogLitFor(uint32_t tag) const { for (const LogLit& l : log_lit_) if (l.tag == tag) return l.k; return 0.0f; }
+    void  UpdateLogLights(float dt);
     size_t log_seen_count_ = 0;   // last-rendered entry count (for auto-scroll)
     int    log_tab_ = 0;          // 0 = Battle Log, 1 = Console (engine/script output)
+    // Right-click on the BATTLE LOG title: a small menu to show pictures or text. A
+    // right-click also passes a chain, confirms a selection and answers No, wherever it
+    // lands, so the clicks this menu uses are kept from all of those.
+    bool   log_menu_open_ = false;               // drawn last frame
+    ImVec4 log_title_     = ImVec4(0, 0, 0, 0);  // the title's box, last frame
+    bool   log_ate_rmb_   = false;               // held until the button comes up
     // ── Sidebar plaque folding ───────────────────────────────────────────────
     // Each of the two lower sidebar plaques wears a disclosure arrow and folds
     // down to just its title row. These are the only state behind that, and they
@@ -1717,7 +1748,7 @@ private:
     // the chain empties, since the next chain numbers from 1 again).
     int    log_top_link_ = 0;
     void PushLog(const std::string& text, int kind, int actor,
-                 uint32_t code = 0, uint64_t desc = 0);
+                 uint32_t code = 0, uint64_t desc = 0, const duel::CardInst* inst = nullptr);
     void UpdateBattleLog();          // diff state → append entries
     void RenderBattleLog(float x, float y, float w, float h);
     // The two EdoPro-style chain-auto toggles (Chain OFF / Always pause), drawn

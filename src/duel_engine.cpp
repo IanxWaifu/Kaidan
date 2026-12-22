@@ -524,12 +524,28 @@ static float PaceSeconds(uint8_t type) {
         case MSG_DAMAGE:        return 27.0f / 60.0f;  // ~0.45s
         case MSG_RECOVER:       return 27.0f / 60.0f;
         case MSG_DRAW:          return 16.0f / 60.0f;  // ~0.27s — the draw step
-        case MSG_TOSS_COIN:     return 85.0f / 60.0f;  // ~1.42s — see the coin result
-        case MSG_TOSS_DICE:     return 85.0f / 60.0f;  // ~1.42s — see the dice result
+        case MSG_TOSS_COIN:     return 153.0f / 60.0f; // 2.55s: it bounces, lands and is shown
+        case MSG_TOSS_DICE:     return 108.0f / 60.0f; // 1.8s: they stop rolling and are read
         default:                return 0.0f;
     }
 }
 #endif // KAIDAN_HAVE_OCGCORE
+// The hold on an activation while the chain's cards are shown at the side: the card lands
+// 0.73s in, and the later links, which land harder, are given longer to settle.
+bool                     g_chain_card_pace = false;
+static float ChainCardHold(int link) { return link <= 1 ? 0.85f : link == 2 ? 1.05f : link == 3 ? 1.12f : 1.20f; }
+// The word RESOLVE: once for a chain, as its last link starts, when it has two or more.
+bool                     g_resolve_pace = false;
+bool                     g_resolve_called = false;       // this chain has started to resolve
+uint32_t                 g_resolve_serial = 0;
+int                      g_resolve_links = 0;
+static void NoteSolving(int link) {
+    if (g_resolve_called) return;
+    g_resolve_called = true;
+    if (link < 2) return;
+    ++g_resolve_serial; g_resolve_links = link;
+    if (g_resolve_pace) g_pace_dur = std::max(g_pace_dur, 1.40f);
+}
 bool                     g_pending_place = false;
 int                      g_place_player = 0;
 // ── Manual zone placement (MSG_SELECT_PLACE) ─────────────────────────────────
@@ -747,6 +763,8 @@ const char* ChainModeName(ChainMode m) {
 // Each entry is a card currently on the chain with its link number, so the UI
 // can overlay the chain image + number on that card until the chain resolves.
 std::vector<ChainLink>      g_chain_links;
+int                         g_chain_solving = 0;       // the link resolving now, 0 = none
+bool                        g_ritual_picked = false;   // it has had a Ritual Monster picked to Summon
 // ── Player restrictions (MSG_PLAYER_HINT) ────────────────────────────────────
 // Indexed by CORE seat. Declared out here beside g_chain_links — i.e. OUTSIDE
 // the KAIDAN_HAVE_OCGCORE block — for the same reason g_duel_epoch is: the UI
@@ -1796,7 +1814,7 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_net_inbox.clear();
     g_net_response_inbox.clear();
     g_remote_prompt = false;   // a duel that ended with this set deadlocked the next
-    g_chain_links.clear();
+    g_chain_links.clear(); g_chain_solving = 0; g_ritual_picked = false; g_resolve_called = false;
     // Player restrictions are refcounted by ADD/REMOVE pairs from the core, and a
     // fresh duel never sends the REMOVEs for the old one — so the counts have to
     // be dropped here or a restriction from last duel would sit in the panel
@@ -3191,6 +3209,7 @@ static bool ChainWindowWorthStopping(unsigned askseat) {
 const std::vector<TargetPair>& CardTargets() { return g_card_targets; }
 const std::vector<TargetPair>& EquipLinks()  { return g_equips; }
 uint32_t DisabledFieldMask() { return g_field_disabled; }
+int ChainSolvingLink() { return g_chain_solving; }
 uint32_t RevealSerial() { return g_reveal_id; }
 const std::vector<uint32_t>& RevealedCodes() { return g_reveal_codes; }
 std::string RevealTitle() { return g_reveal_title; }
@@ -3200,6 +3219,54 @@ uint32_t ConfirmRevealSerial() { return g_confirm_id; }
 const std::vector<ConfirmReveal>& ConfirmReveals() { return g_confirm_reveals; }
 uint32_t DeckTopReveal(int player) { return g_deck_top_code[player & 1]; }
 uint32_t MatchKillCode() { return g_match_kill_code; }
+
+void DevFxMove(const MoveRecord& mr) { g_recent_moves.push_back(mr); }
+void DevFxLp(int player, LpChange why) { NoteLpChange(player, why); }
+void DevFxAttack(int con, int seq, int target_seq) {
+    g_attack_active = true; ++g_attack_id; g_atk_stage = 0;
+    g_atk_a_con = (uint8_t)con; g_atk_a_loc = 0x04; g_atk_a_seq = (uint32_t)seq;
+    g_atk_direct = target_seq < 0;
+    g_atk_t_con = (uint8_t)(1 - con); g_atk_t_loc = 0x04; g_atk_t_seq = target_seq < 0 ? 0u : (uint32_t)target_seq;
+}
+void DevFxAttackStep() { g_atk_stage = 1; g_attack_active = false; }
+void DevFxChain(int con, uint32_t code, int loc, int seq) {
+    ChainLink cl{};
+    cl.code = code; cl.controller = (uint8_t)con; cl.location = (uint8_t)loc; cl.sequence = (uint32_t)seq;
+    cl.link = (int)g_chain_links.size() + 1;
+    if (cl.link == 1) g_resolve_called = false;
+    g_chain_links.push_back(cl);
+}
+void DevFxSolve(int link, int stage) {
+    for (size_t k = 0; k < g_chain_links.size(); ++k) {
+        if (g_chain_links[k].link != link) continue;
+        if (stage == 0) g_chain_links[k].negated = true;
+        if (stage == 1) { g_chain_solving = link; NoteSolving(link); g_pace_dur = 0.0f; }
+        if (stage == 2) { g_chain_solving = 0; g_chain_links.erase(g_chain_links.begin() + (long)k); }
+        return;
+    }
+}
+void DevFxToss(bool dice, int player, const std::vector<int>& v) { g_toss_is_dice = dice; g_toss_player = player; g_toss_values = v; ++g_toss_gen; }
+void DevFxWin(int winner) {
+    g_duel_end = DuelEndInfo{};
+    g_duel_end.over = true; g_duel_end.winner = winner; g_duel_end.reason = DuelEndInfo::LifePoints;
+}
+
+void DevFxPick(uint64_t desc, uint32_t code, uint8_t con, uint8_t loc, uint32_t seq) {
+    CardChoice cc;
+    cc.code = code; cc.controller = con; cc.location = loc; cc.sequence = seq;
+    cc.index = 0; cc.selected = true;
+    g_card_selected.clear();
+    if (desc == 0) { g_card_choices.clear(); g_awaiting_cardsel = g_cardsel_unselect = false; g_select_hint_desc = 0; return; }
+    // 5000 = a Ritual's 500, as if its spell were resolving.
+    g_chain_solving = desc == 5000 ? 1 : 0; g_ritual_picked = desc == 5000;
+    if (desc == 5000) desc = 500;
+    if (!g_awaiting_cardsel || g_select_hint_desc != desc) g_card_choices.clear();   // the same prompt again: one more card
+    cc.index = (int)g_card_choices.size();
+    g_card_choices.push_back(cc);
+    g_select_hint_desc = desc;
+    g_cardsel_unselect = true;
+    g_awaiting_cardsel = true;
+}
 
 bool FindRecentMove(uint32_t code, uint8_t to_location, MoveRecord& out) {
     for (auto it = g_recent_moves.rbegin(); it != g_recent_moves.rend(); ++it)
@@ -3334,13 +3401,30 @@ uint64_t OptionDesc(int i) {
 // Caption for the current card-selection prompt (empty if none was given).
 std::string SelectHintText() { return g_select_hint; }
 uint64_t SelectHintDesc() { return g_select_hint_desc; }
-bool SelectIsSummonMaterial() {
+int SelectSummonKind() {
     // HINTMSG_RELEASE 500, F/S/X MATERIAL 511-513, TRIBUTE 531, LMATERIAL 533.
     switch (g_select_hint_desc) {
-        case 500: case 511: case 512: case 513: case 531: case 533: return true;
-        default: return false;
+        case 500: case 531: {
+            // A Ritual asks for its tributes with the same hint a Tribute Summon
+            // does. It is one when a Ritual card's effect is resolving, or when that
+            // effect has just had a Ritual Monster picked to be Summoned.
+            if (g_chain_solving == 0) return 0;
+            if (g_ritual_picked) return 5;
+            for (const auto& cl : g_chain_links)
+                if (cl.link == g_chain_solving) {
+                    const Card* c = card_db::Find(cl.code);
+                    return c && (c->type_raw & TYPE_RITUAL) ? 5 : 0;
+                }
+            return 0;
+        }
+        case 533: return 1;
+        case 512: return 2;
+        case 513: return 3;
+        case 511: return 4;
+        default:  return -1;
     }
 }
+bool SelectIsSummonMaterial() { return SelectSummonKind() >= 0; }
 
 void ChooseOption(int index) {
 #if defined(KAIDAN_HAVE_OCGCORE)
@@ -4172,6 +4256,12 @@ static void SendCardSelection() {
     // EXACT format the core's parse_response_cards expects (playerop.cpp:237):
     //   int32 type (0 = uint32-index list), uint32 count, uint32 index×count.
     std::sort(g_card_selected.begin(), g_card_selected.end());
+    if (g_select_hint_desc == 509 && g_chain_solving != 0 && g_card_selected.size() == 1)
+        for (const auto& c : g_card_choices)
+            if (c.index == g_card_selected[0]) {
+                const Card* cd = card_db::Find(c.code);
+                g_ritual_picked = cd && (cd->type_raw & TYPE_RITUAL) && (cd->type_raw & TYPE_MONSTER);
+            }
     const bool hold = SelectIsSummonMaterial() && !g_card_selected.empty();
     if (hold) {
         g_mat_hold_choices = g_card_choices;
@@ -4504,6 +4594,7 @@ static void ApplyMZoneBuffer(int p, const uint8_t* b, uint32_t len) {
         uint32_t kact = 0;
         int32_t  level = -1, rank = -1, link = -1;
         int32_t  atk = -1, def = -1, batk = -1, bdef = -1;
+        std::vector<std::pair<uint16_t, uint16_t>> ctrs;
         for (;;) {
             if (off + 4 > len) { off = len; break; }
             uint32_t flag = rd32(off); off += 4;
@@ -4522,6 +4613,9 @@ static void ApplyMZoneBuffer(int p, const uint8_t* b, uint32_t len) {
             else if (flag == QUERY_BASE_ATTACK  && vlen >= 4) batk  = (int32_t)rd32(off);
             else if (flag == QUERY_BASE_DEFENSE && vlen >= 4) bdef  = (int32_t)rd32(off);
             else if (flag == QUERY_LINK         && vlen >= 4) link  = (int32_t)rd32(off);
+            else if (flag == QUERY_COUNTERS && vlen >= 4)
+                for (uint32_t k = 0, n = rd32(off); k < n && 8 + k * 4 <= vlen; ++k)
+                    { const uint32_t e = rd32(off + 4 + k * 4); if (e >> 16) ctrs.emplace_back((uint16_t)e, (uint16_t)(e >> 16)); }
             else if (flag == QUERY_STATUS       && vlen >= 4) status= rd32(off);
             else if (flag == QUERY_KAIDAN_ACT   && vlen >= 4) kact  = rd32(off);
             off += vlen;
@@ -4535,6 +4629,7 @@ static void ApplyMZoneBuffer(int p, const uint8_t* b, uint32_t len) {
         bool neg_m = (status & (STATUS_DISABLED | STATUS_FORBIDDEN)) != 0;
         duel::EngineSetNegated(p, LOCATION_MZONE, slot, neg_m);
         duel::EngineSetActFlags(p, LOCATION_MZONE, slot, kact);
+        duel::EngineSetCounters(p, LOCATION_MZONE, slot, ctrs);
         slot++;
     }
 }
@@ -4555,6 +4650,7 @@ static void ApplySZoneBuffer(int p, const uint8_t* b, uint32_t len) {
         if (size == 0) { duel::EngineClearZone(p, LOCATION_SZONE, slot); slot++; continue; }
         uint32_t code = 0, alias = 0, type = 0, status = 0, kact = 0;
         int32_t  lscale = -1, rscale = -1;
+        std::vector<std::pair<uint16_t, uint16_t>> ctrs;
         for (;;) {
             if (off + 4 > len) { off = len; break; }
             uint32_t flag = rd32(off); off += 4;
@@ -4566,6 +4662,9 @@ static void ApplySZoneBuffer(int p, const uint8_t* b, uint32_t len) {
             else if (flag == QUERY_TYPE   && vlen >= 4) type   = rd32(off);
             else if (flag == QUERY_LSCALE && vlen >= 4) lscale = (int32_t)rd32(off);
             else if (flag == QUERY_RSCALE && vlen >= 4) rscale = (int32_t)rd32(off);
+            else if (flag == QUERY_COUNTERS && vlen >= 4)
+                for (uint32_t k = 0, n = rd32(off); k < n && 8 + k * 4 <= vlen; ++k)
+                    { const uint32_t e = rd32(off + 4 + k * 4); if (e >> 16) ctrs.emplace_back((uint16_t)e, (uint16_t)(e >> 16)); }
             else if (flag == QUERY_STATUS && vlen >= 4) status = rd32(off);
             else if (flag == QUERY_KAIDAN_ACT && vlen >= 4) kact = rd32(off);
             off += vlen;
@@ -4577,6 +4676,7 @@ static void ApplySZoneBuffer(int p, const uint8_t* b, uint32_t len) {
         bool neg_s = (status & (STATUS_DISABLED | STATUS_FORBIDDEN)) != 0;
         duel::EngineSetNegated(p, LOCATION_SZONE, slot, neg_s);
         duel::EngineSetActFlags(p, LOCATION_SZONE, slot, kact);
+        duel::EngineSetCounters(p, LOCATION_SZONE, slot, ctrs);
         slot++;
     }
 }
@@ -4609,7 +4709,7 @@ static void RefreshFieldStats() {
         qi.flags = QUERY_CODE | QUERY_ALIAS | QUERY_TYPE | QUERY_LEVEL | QUERY_RANK |
                    QUERY_ATTRIBUTE | QUERY_RACE | QUERY_ATTACK | QUERY_DEFENSE |
                    QUERY_BASE_ATTACK | QUERY_BASE_DEFENSE | QUERY_LINK | QUERY_STATUS |
-                   QUERY_KAIDAN_ACT;
+                   QUERY_COUNTERS | QUERY_KAIDAN_ACT;
         qi.con = (uint8_t)p;
         qi.loc = LOCATION_MZONE;
         uint32_t len = 0;
@@ -4625,7 +4725,7 @@ static void RefreshFieldStats() {
         OCG_QueryInfo qi;
         std::memset(&qi, 0, sizeof(qi));
         qi.flags = QUERY_CODE | QUERY_ALIAS | QUERY_TYPE | QUERY_LSCALE | QUERY_RSCALE |
-                   QUERY_STATUS | QUERY_KAIDAN_ACT;
+                   QUERY_STATUS | QUERY_COUNTERS | QUERY_KAIDAN_ACT;
         qi.con = (uint8_t)p;
         qi.loc = LOCATION_SZONE;
         uint32_t len = 0;
@@ -4638,6 +4738,14 @@ static void RefreshFieldStats() {
         }
     }
 }
+void DevFxScript(const char* lua) {
+    if (!g_duel || !lua) return;
+    const int ok = OCG_LoadScript(g_duel, lua, (uint32_t)std::strlen(lua), "dev");
+    DebugLog("[dev] core script -> %d\n", ok);
+    RefreshFieldStats();
+}
+#else
+void DevFxScript(const char*) {}
 #endif
 
 // A hand-rolled RefreshFieldStats_OLD() lived here behind a
@@ -4941,8 +5049,9 @@ void Process() {
                     case MSG_EQUIP:         sfx::Play(sfx::Id::Equip);         break;
                     case MSG_ADD_COUNTER:   sfx::Play(sfx::Id::AddCounter);    break;
                     case MSG_REMOVE_COUNTER:sfx::Play(sfx::Id::RemoveCounter); break;
-                    case MSG_TOSS_COIN:     sfx::Play(sfx::Id::CoinFlip);      break;
-                    case MSG_TOSS_DICE:     sfx::Play(sfx::Id::DiceRoll);      break;
+                    case MSG_TOSS_COIN:
+                    case MSG_TOSS_DICE:     /* no SFX here - the throw on the board plays
+                                                its own, in time with its bounces */ break;
                     default: break;
                 }
 
@@ -5378,7 +5487,16 @@ void Process() {
                     // Destruction cue: the core flags a destroyed card in the move
                     // reason. Play once per buffer (guarded above) to avoid a stack
                     // of overlapping plays when several cards are destroyed at once.
-                    if ((reason & REASON_DESTROY) && !sfx_destroyed) {
+                    //
+                    // Not when the card is being PUT on the field. The core never
+                    // refreshes the reason for that move, so it repeats whatever sent
+                    // the card away last time: a Trap destroyed earlier and now Set
+                    // from the Graveyard still says "destroyed". The one real case is
+                    // a destroyed monster that stays on as a Spell/Trap.
+                    const uint8_t dfrom = (uint8_t)(ploc & 0x7F), dto = (uint8_t)(cloc & 0x7F);
+                    const bool put_on_field = !(cloc & 0x80) && (dto == LOCATION_MZONE || dto == LOCATION_SZONE);
+                    const bool stays_as_spell = !(ploc & 0x80) && dfrom == LOCATION_MZONE && dto == LOCATION_SZONE;
+                    if ((reason & REASON_DESTROY) && (!put_on_field || stays_as_spell) && !sfx_destroyed) {
                         sfx::Play(sfx::Id::Destroyed);
                         sfx_destroyed = true;
                     }
@@ -5479,6 +5597,7 @@ void Process() {
                             duel::EngineDetachMaterial(pcon & 1, (int)pseq, code);
                     }
                     int moved_foil = -1;
+                    duel::EngineBeginMove();
                     if (!from_overlay)
                         moved_foil = duel::EngineRemoveAt(pcon & 1, ploc, (int)pseq, code);
                     if (to_overlay) {
@@ -6062,6 +6181,8 @@ void Process() {
                     cl.desc = desc;   // effect text id — drives the previewer highlight
                     cl.act_flags = aflags;
                     g_chain_links.push_back(cl);
+                    if (link <= 1) g_resolve_called = false;
+                    if (g_chain_card_pace) g_pace_dur = std::max(g_pace_dur, ChainCardHold((int)link));
                     // A Set spell/trap being activated flips face-up. The core may
                     // not send a separate MOVE for the flip, so flip it here so its
                     // art shows instead of the card back while it's on the chain.
@@ -6073,7 +6194,12 @@ void Process() {
                         duel::EngineFlipFaceUp(con & 1, loc, (int)seq);
                     ELOG("[engine]     CHAINING: code=%u link=%u loc=%02X seq=%u con=%u aflags=%02X\n",
                          code, link, loc, seq, con, aflags);
+                } else if (type == MSG_CHAIN_SOLVING) {
+                    g_chain_solving = (int)pr.u8();
+                    NoteSolving(g_chain_solving);
+                    g_ritual_picked = false;
                 } else if (type == MSG_CHAIN_SOLVED) {
+                    g_chain_solving = 0; g_ritual_picked = false;
                     // A chain link finished resolving. The link number is a single
                     // byte here (payload is 1 byte).
                     uint8_t link = pr.u8();
@@ -6087,6 +6213,7 @@ void Process() {
                 } else if (type == MSG_CHAIN_END) {
                     // Whole chain finished — clear any stragglers.
                     g_chain_links.clear();
+                    g_chain_solving = 0; g_ritual_picked = false; g_resolve_called = false;
                     // …and the targets that chain named. They used to outlive it:
                     // g_target_cards was only ever overwritten by the NEXT
                     // MSG_BECOME_TARGET, so a set from one chain sat there for
@@ -6111,6 +6238,7 @@ void Process() {
                     uint8_t ct = pr.u8();
                     for (auto& cl : g_chain_links) {
                         if (cl.link != (int)ct) continue;
+                        cl.negated = true;
                         if (cl.location == 0x04 || cl.location == 0x08) {   // M/ST zone
                             g_negate_pulses.push_back(
                                 { cl.controller, cl.location, cl.sequence });
@@ -7170,6 +7298,7 @@ void Process() {
                     // Remove BOTH before placing EITHER — card1's destination is
                     // card2's source and vice-versa, so one-at-a-time would clobber.
                     // Each card keeps its own position (pos1/pos2) into the new zone.
+                    duel::EngineBeginMove();
                     const int foil1 = duel::EngineRemoveAt(con1 & 1, loc1, (int)seq1, code1);
                     const int foil2 = duel::EngineRemoveAt(con2 & 1, loc2, (int)seq2, code2);
                     duel::EnginePlaceCard(con2 & 1, code1, loc2, (int)seq2, (int)pos1, foil1);
@@ -7814,6 +7943,10 @@ void EndDuel() {
 
 // Called once per frame by the UI. While a paced chain pause is active, counts
 // down the timer; when it expires, resumes processing the rest of the chain.
+void SetChainCardPace(bool on) { g_chain_card_pace = on; }
+void SetResolveCallPace(bool on) { g_resolve_pace = on; }
+uint32_t ResolveCallSerial() { return g_resolve_serial; }
+int ResolveCallLinks() { return g_resolve_links; }
 void PaceTick(float dt) {
 #if defined(KAIDAN_HAVE_OCGCORE)
     if (!g_pace_paused) return;

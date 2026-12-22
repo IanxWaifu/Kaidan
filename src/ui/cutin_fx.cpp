@@ -1870,7 +1870,7 @@ void Draw(Canvas& c, double t, bool flat) {
 } // namespace ritual
 
 // ══ SYNCHRO (synchro_final.html) ═════════════════════════════════════════════
-// 400x640 frame, 2.35 s, t in seconds. A golden filament vortex on one tilted
+// 400x640 frame, 2.35 s, t in seconds. A silver filament vortex (the page's was gold) on one tilted
 // disk seen through a perspective camera, which lowers as the run goes on so
 // the disk flattens to the end instead of turning to face the viewer: it
 // winds tight, collapses into a white core, bursts out across the disk and
@@ -1892,8 +1892,8 @@ inline C3 mix(const C3& A, const C3& B, double f) { return { A[0] + (B[0] - A[0]
 inline std::array<float, 4> rgba(const C3& c, double a) { return Pm(RoundP(c[0]), RoundP(c[1]), RoundP(c[2]), A4(a)); }
 inline Stop Sg(double o, const C3& c, double a) { return { o, RoundP(c[0]), RoundP(c[1]), RoundP(c[2]), A4(a) }; }
 
-const C3 PAL[5] = { { 255, 250, 238 }, { 255, 231, 182 }, { 255, 202, 120 }, { 234, 160, 76 }, { 228, 230, 240 } };
-enum { WHITE = 0, PALE, GOLD, AMBER, SILVER };
+const C3 PAL[5] = { { 251, 252, 255 }, { 234, 239, 249 }, { 208, 215, 232 }, { 166, 174, 196 }, { 212, 224, 248 } };
+enum { WHITE = 0, PALE, MID, DEEP, COOL };
 
 // ── camera (set per frame) ──
 double cP, sP, CD, CS, cR, sR, ROLL, ASP;
@@ -1981,7 +1981,7 @@ inline void sprite(Canvas& c, double x, double y, double size, double a) {
 }
 void BakeSprite(std::vector<float>& out) {
     const double st[4] = { 0, 0.18, 0.45, 1 };
-    const double col[4][4] = { { 255, 250, 235, 1 }, { 255, 232, 185, 0.55 }, { 255, 205, 130, 0.16 }, { 255, 190, 110, 0 } };
+    const double col[4][4] = { { 250, 252, 255, 1 }, { 235, 240, 249, 0.55 }, { 212, 219, 235, 0.16 }, { 198, 206, 224, 0 } };
     BakeSprite4(out, st, col);
 }
 
@@ -2136,7 +2136,7 @@ void Build() {
     D.orbPh.Make([](double t) { return 1 + 2.2 * PULL(t) * PULL(t); });
     Mul rnd(90210);
     auto gauss = [&]() { const double a = rnd(); const double b = rnd(); const double c = rnd(); return (a + b + c - 1.5) / 1.5; };
-    auto colPick = [&]() { const double r = rnd(); return r < 0.42 ? (int)GOLD : r < 0.68 ? (int)PALE : r < 0.9 ? (int)AMBER : (int)SILVER; };
+    auto colPick = [&]() { const double r = rnd(); return r < 0.42 ? (int)MID : r < 0.68 ? (int)PALE : r < 0.9 ? (int)DEEP : (int)COOL; };
     for (int i = 0; i < 2200; ++i) {
         Strand p; p.arm = i % 3;
         p.s = std::pow(rnd(), 0.85); p.j = gauss() * 0.38; p.rj = gauss() * 0.17;
@@ -2153,7 +2153,7 @@ void Build() {
     for (int i = 0; i < 60; ++i) {
         Thread p; p.arm = i % 3;
         p.j = gauss() * 0.32; p.rj = gauss() * 0.11; p.s0 = 0.04 + 0.16 * rnd(); p.s1 = 0.7 + 0.3 * rnd();
-        p.b = 0.5 + 0.5 * rnd(); p.col = rnd() < 0.5 ? PALE : GOLD; p.ev = 0.9 + 0.2 * rnd();
+        p.b = 0.5 + 0.5 * rnd(); p.col = rnd() < 0.5 ? PALE : MID; p.ev = 0.9 + 0.2 * rnd();
         D.threads.push_back(p);
     }
     for (int i = 0; i < 110; ++i) {
@@ -2184,7 +2184,7 @@ void Build() {
         Debris d;
         d.a = rnd() * kTau; d.V = 260 + 360 * std::pow(rnd(), 0.7); d.dl = std::pow(rnd(), 1.5) * 0.12;
         d.life = 0.5 + 0.45 * rnd(); d.vy = lift ? 40 + 120 * rnd() : 0; d.sw = 0.25 + 0.5 * rnd(); d.b = 0.4 + 0.6 * rnd();
-        if (rnd() < 0.35) d.col = PALE; else d.col = rnd() < 0.75 ? GOLD : WHITE;
+        if (rnd() < 0.35) d.col = PALE; else d.col = rnd() < 0.75 ? MID : WHITE;
         d.hot = i % 5 == 0; d.ph = rnd() * kTau; d.f = 9 + 12 * rnd();
         D.debris.push_back(d);
     }
@@ -2268,7 +2268,7 @@ void drawVortex(Canvas& c, double t) {
             if (e.n < 2) continue;
             const double fh15 = fh * std::sqrt(fh);
             a *= fh15;
-            e.col = p.col == SILVER ? (pale > 0 ? mix(PAL[SILVER], PAL[PALE], pale) : PAL[SILVER]) : hotCol(PAL[p.col], p.hot2);
+            e.col = p.col == COOL ? (pale > 0 ? mix(PAL[COOL], PAL[PALE], pale) : PAL[COOL]) : hotCol(PAL[p.col], p.hot2);
             e.a = a; e.lw = 0.78 * fh15; e.round = true;
             e.g0 = (int)GSTEPS.size();
             gLineAdd(e.p, e.n, a * e.lw);
@@ -2317,7 +2317,7 @@ void drawVortex(Canvas& c, double t) {
     const double hotG = sm(1.62, 1.8, t);
     if (Ad > 0.002) {
         for (const DustP& p : D.dust) {
-            const double s = p.s, dc = p.col == AMBER ? 0.1 : p.col == GOLD ? 0.05 : 0;
+            const double s = p.s, dc = p.col == DEEP ? 0.1 : p.col == MID ? 0.05 : 0;
             const double ff = 1 - sm(1.5 + 0.45 * s - dc, 1.9 + 0.42 * s - dc, t);
             if (ff < 0.002) continue;
             const RT rt = vrt(p.arm, p.j, p.rj, p.ev, S0, s, p.gs);
@@ -2344,7 +2344,7 @@ void drawVortex(Canvas& c, double t) {
                 const RT rt = vrt(arm, 0, 0, 1, S0, s);
                 const P3 P = pp(rt.r, rt.th);
                 const double R = (11 + 24 * s) * P.f * (0.5 + 0.5 * S0.Rout / 245), A = Aa * (1 - 0.5 * s) * (1 - 0.7 * sm(0.8, 1.0, s));
-                const Stop g[4] = { Sg(0, { 255, 226, 170 }, A * 0.62), Sg(0.3, { 252, 200, 120 }, A * 0.3), Sg(0.65, { 240, 170, 85 }, A * 0.08), Sg(1, { 230, 150, 70 }, 0) };
+                const Stop g[4] = { Sg(0, { 229, 234, 246 }, A * 0.62), Sg(0.3, { 208, 215, 232 }, A * 0.3), Sg(0.65, { 175, 182, 203 }, A * 0.08), Sg(1, { 154, 162, 184 }, 0) };
                 ellGlow(c, P.x, P.y, R, R * ASP, g, 4);
             }
     }
@@ -2364,14 +2364,14 @@ void drawVortex(Canvas& c, double t) {
     const double Au = sm(0.05, 0.5, t) * (1 - sm(0.9, 1.06, t)) * 0.11;
     if (Au > 0.002) {
         const Ell E = circEll(S0.Rout * 0.85);
-        const Stop g[4] = { Sg(0, { 255, 214, 150 }, Au * 0.7), Sg(0.18, { 255, 210, 140 }, Au * 1.25), Sg(0.42, { 240, 170, 80 }, Au * 0.85), Sg(1, { 220, 140, 60 }, 0) };
+        const Stop g[4] = { Sg(0, { 221, 227, 240 }, Au * 0.7), Sg(0.18, { 216, 223, 237 }, Au * 1.25), Sg(0.42, { 170, 178, 199 }, Au * 0.85), Sg(1, { 134, 142, 164 }, 0) };
         ellGlow(c, CX, CY, E.a, E.b, g, 4);
     }
     const double Aub = sm(T_IGN, T_IGN + 0.1, t) * (1 - sm(1.3, 1.75, t)) * 0.06;
     if (Aub > 0.002) {
         const Ell E = circEll((S0.Rin + S0.Rout) * 0.5);
         const double rr = E.a, w = std::max(10.0, (S0.Rout - S0.Rin) * 0.6);
-        const Stop g[4] = { Sg(0, { 240, 170, 80 }, 0), Sg(std::max(0.01, (rr - w) / (rr + w)), { 240, 170, 80 }, 0), Sg(rr / (rr + w), { 250, 190, 110 }, Aub), Sg(1, { 230, 150, 70 }, 0) };
+        const Stop g[4] = { Sg(0, { 170, 178, 199 }, 0), Sg(std::max(0.01, (rr - w) / (rr + w)), { 170, 178, 199 }, 0), Sg(rr / (rr + w), { 198, 206, 224 }, Aub), Sg(1, { 154, 162, 184 }, 0) };
         ellGlow(c, E.x, E.y, rr + w, E.b * (rr + w) / rr, g, 4);
     }
 }
@@ -2440,7 +2440,7 @@ void ringBand(Canvas& c, double R, double w, const C3& col, double a) {
     if (a < 0.001) return;
     const Ell E = circEll(R);
     const double ao = E.a + 2.0 * w, ai = std::max(0.0, E.a - 3.2 * w), o1 = std::max(ai, E.a - 1.6 * w);
-    const Stop g[6] = { Sg(0, col, 0), Sg(ai / ao, col, 0), Sg(o1 / ao, col, 0.22 * a), Sg((E.a - 0.35 * w) / ao, { 255, 236, 200 }, a),
+    const Stop g[6] = { Sg(0, col, 0), Sg(ai / ao, col, 0), Sg(o1 / ao, col, 0.22 * a), Sg((E.a - 0.35 * w) / ao, { 239, 243, 251 }, a),
                         Sg((E.a + 0.55 * w) / ao, col, 0.36 * a), Sg(1, col, 0) };
     ellGlow(c, E.x, E.y, ao, E.b * ao / E.a, g, 6);
 }
@@ -2449,18 +2449,18 @@ void drawBurst(Canvas& c, double t) {
     if (u <= 0) return;
     // main shock wave: a soft band, gone (smoothly) before it grows huge and faint
     const double R1 = 14 + 216 * eoX(u / 1.0, 5.0), e1 = sm(0, 0.03, u) * (1 - sm(0.15, 0.62, u));
-    if (e1 > 0.001) ringBand(c, R1, 5 + 24 * C01(u / 0.8), { 255, 206, 130 }, 0.22 * e1);
+    if (e1 > 0.001) ringBand(c, R1, 5 + 24 * C01(u / 0.8), { 212, 219, 235 }, 0.22 * e1);
     // second, slower wave
     const double R2 = 10 + 150 * eoX((u - 0.03) / 1.1, 4.0), e2 = sm(0.03, 0.08, u) * (1 - sm(0.18, 0.6, u));
-    if (e2 > 0.001) ringBand(c, R2, 4 + 14 * C01(u / 0.8), { 255, 214, 150 }, 0.12 * e2);
+    if (e2 > 0.001) ringBand(c, R2, 4 + 14 * C01(u / 0.8), { 221, 227, 240 }, 0.12 * e2);
     // spikes: soft in-plane streaks; the hot thin core covers the inner part
     const double us = u / 0.62, es = sm(0, 0.07, us) * (1 - sm(0.25, 0.78, us));
     if (es > 0.0015) {
         const double rot = -(D.spin(t) - D.spin(T_IGN)) * 0.12;
         for (const Spike& k : D.spikes) {
             const double L = (40 + 190 * eoX(us, 3.6)) * k.m, r0 = 8 + 30 * eoX(us, 3), ang = k.a + rot;
-            planeStreak(c, r0, r0 + L, ang, 7, k.silver ? C3{ 232, 234, 244 } : C3{ 255, 214, 140 }, 0.2 * es, PROF_SPK, 5);
-            planeStreak(c, r0, r0 + L * 0.6, ang, 2.0, k.silver ? C3{ 245, 246, 252 } : C3{ 255, 236, 196 }, 0.75 * es, PROF_SPK, 5);
+            planeStreak(c, r0, r0 + L, ang, 7, k.silver ? C3{ 232, 234, 244 } : C3{ 216, 223, 237 }, 0.2 * es, PROF_SPK, 5);
+            planeStreak(c, r0, r0 + L * 0.6, ang, 2.0, k.silver ? C3{ 245, 246, 252 } : C3{ 238, 242, 251 }, 0.75 * es, PROF_SPK, 5);
         }
     }
     // debris: sparks thrown across the disk, a few hop off it and fall back
@@ -2498,7 +2498,7 @@ void drawCore(Canvas& c, double t) {
     const double cg = sm(0.08, 0.55, t) * (1 - sm(0.6, 0.85, t)) * 0.2;
     if (cg > 0.002) {
         const Ell E = circEll(30);
-        const Stop g[3] = { Sg(0, { 255, 226, 165 }, cg), Sg(0.35, { 252, 196, 110 }, cg * 0.42), Sg(1, { 240, 160, 70 }, 0) };
+        const Stop g[3] = { Sg(0, { 227, 232, 244 }, cg), Sg(0.35, { 198, 206, 224 }, cg * 0.42), Sg(1, { 154, 162, 184 }, 0) };
         ellGlow(c, CX, CY, E.a, E.b, g, 3);
     }
     // the hot point in the eye: swells into the white core, pops at ignition
@@ -2507,16 +2507,16 @@ void drawCore(Canvas& c, double t) {
         const double rc = 4 + 13 * sm(0.7, 0.99, t) - 4 * sm(0.99, 1.1, t) - 6 * pl + 9 * (u > 0 ? eoX(u / 0.1, 3) : 0);
         const double ci = cw * (1 + 0.3 * pl);
         const Ell E = circEll(rc);
-        const Stop g1[5] = { Sg(0, { 255, 255, 252 }, ci), Sg(0.16, { 255, 250, 236 }, ci * 0.72), Sg(0.42, { 255, 234, 186 }, ci * 0.3),
-                             Sg(0.72, { 255, 214, 150 }, ci * 0.08), Sg(1, { 255, 200, 130 }, 0) };
+        const Stop g1[5] = { Sg(0, { 254, 255, 255 }, ci), Sg(0.16, { 250, 252, 255 }, ci * 0.72), Sg(0.42, { 235, 240, 249 }, ci * 0.3),
+                             Sg(0.72, { 221, 227, 240 }, ci * 0.08), Sg(1, { 212, 219, 235 }, 0) };
         ellGlow(c, CX, CY, E.a * 1.3, E.b * 1.3, g1, 5);
         const Ell H2 = circEll(rc * 3.2 * (1 - 0.25 * pl));
-        const Stop g2[3] = { Sg(0, { 255, 238, 200 }, 0.3 * cw * (1 - 0.4 * pl)), Sg(0.4, { 255, 205, 130 }, 0.11 * cw * (1 - 0.4 * pl)), Sg(1, { 240, 160, 70 }, 0) };
+        const Stop g2[3] = { Sg(0, { 239, 243, 251 }, 0.3 * cw * (1 - 0.4 * pl)), Sg(0.4, { 212, 219, 235 }, 0.11 * cw * (1 - 0.4 * pl)), Sg(1, { 154, 162, 184 }, 0) };
         ellGlow(c, CX, CY, H2.a, H2.b, g2, 3);
         // lens bloom, in the disk's aspect
         const double br = 0.11 * cw * (1 - 0.5 * pl) * sm(0.8, 1.0, t);
         if (br > 0.002) {
-            const Stop g3[2] = { Sg(0, { 255, 246, 225 }, br), Sg(1, { 255, 200, 120 }, 0) };
+            const Stop g3[2] = { Sg(0, { 247, 250, 254 }, br), Sg(1, { 208, 215, 232 }, 0) };
             ellGlow(c, CX, CY, 60, 60 * ASP, g3, 2);
         }
     }
@@ -2524,7 +2524,7 @@ void drawCore(Canvas& c, double t) {
     const double ch = pl * pl * (1 - sm(T_IGN, T_IGN + 0.08, t));
     if (ch > 0.002) {
         const double R = 16 + 40 * ch;
-        const Stop g[4] = { Sg(0, { 255, 252, 242 }, 0.55 * ch), Sg(0.18, { 255, 236, 196 }, 0.3 * ch), Sg(0.5, { 255, 206, 130 }, 0.09 * ch), Sg(1, { 240, 170, 80 }, 0) };
+        const Stop g[4] = { Sg(0, { 252, 253, 255 }, 0.55 * ch), Sg(0.18, { 238, 242, 251 }, 0.3 * ch), Sg(0.5, { 212, 219, 235 }, 0.09 * ch), Sg(1, { 170, 178, 199 }, 0) };
         ellGlow(c, CX, CY, R, R * ASP, g, 4);
     }
     // star flare lying in the disk: 4 soft rays through the core (8 points)
@@ -2535,8 +2535,8 @@ void drawCore(Canvas& c, double t) {
         for (int i = 0; i < 4; ++i) {
             const double L = (i % 2 ? 46 : 104) * grow, ang = rot + i * kPi / 4, k = across(0, ang);
             const P3 p0 = pp(L, ang + kPi), p1 = pp(L, ang);
-            ray(c, pc, p0, p1, (i % 2 ? 7 : 9.5) * k, { 255, 220, 160 }, 0.3 * fe, PROF_STAR, 4);
-            ray(c, pc, p0, p1, (i % 2 ? 1.6 : 2.2) * k, { 255, 250, 235 }, 0.85 * fe, PROF_STAR, 4);
+            ray(c, pc, p0, p1, (i % 2 ? 7 : 9.5) * k, { 225, 230, 243 }, 0.3 * fe, PROF_STAR, 4);
+            ray(c, pc, p0, p1, (i % 2 ? 1.6 : 2.2) * k, { 250, 252, 255 }, 0.85 * fe, PROF_STAR, 4);
         }
     }
     if (u > -0.03) {
@@ -2545,11 +2545,11 @@ void drawCore(Canvas& c, double t) {
         if (fl2 > 0.001) {
             const double cen = 1 - 0.97 * sm(0, 0.09, u);
             const Ell E = circEll(70 + 130 * eoX(u / 0.2, 3));
-            const Stop g1[6] = { Sg(0, { 255, 250, 236 }, 0.28 * fl2 * cen), Sg(0.16, { 255, 236, 190 }, 0.16 * fl2 * cen), Sg(0.42, { 255, 214, 150 }, 0.1 * fl2),
-                                 Sg(0.66, { 245, 180, 95 }, 0.045 * fl2), Sg(0.86, { 235, 160, 80 }, 0.012 * fl2), Sg(1, { 220, 140, 60 }, 0) };
+            const Stop g1[6] = { Sg(0, { 250, 252, 255 }, 0.28 * fl2 * cen), Sg(0.16, { 236, 241, 250 }, 0.16 * fl2 * cen), Sg(0.42, { 221, 227, 240 }, 0.1 * fl2),
+                                 Sg(0.66, { 184, 192, 212 }, 0.045 * fl2), Sg(0.86, { 170, 178, 199 }, 0.012 * fl2), Sg(1, { 134, 142, 164 }, 0) };
             ellGlow(c, CX, CY, E.a, E.b, g1, 6);
             const double R = 110 * (0.8 + 0.2 * eoX(u / 0.15, 3));
-            const Stop g2[3] = { Sg(0, { 255, 252, 240 }, 0.2 * fl2 * cen), Sg(0.3, { 255, 230, 180 }, 0.08 * fl2), Sg(1, { 255, 200, 120 }, 0) };
+            const Stop g2[3] = { Sg(0, { 251, 253, 255 }, 0.2 * fl2 * cen), Sg(0.3, { 233, 238, 248 }, 0.08 * fl2), Sg(1, { 208, 215, 232 }, 0) };
             ellGlow(c, CX, CY, R, R * ASP, g2, 3);
         }
         // glint along the disk's normal, centred on the core
@@ -2557,14 +2557,14 @@ void drawCore(Canvas& c, double t) {
         if (gn > 0.0015) {
             const double hh = 66 * (0.7 + 0.3 * sm(0, 0.1, u));
             const P3 up = pj(0, hh, 0), dn = pj(0, -hh, 0), pc = pj(0, 0, 0);
-            ray(c, pc, dn, up, 6, { 255, 236, 200 }, 0.22 * gn, PROF_STAR, 4);
-            ray(c, pc, dn, up, 1.7, { 255, 250, 238 }, 0.8 * gn, PROF_STAR, 4);
+            ray(c, pc, dn, up, 6, { 239, 243, 251 }, 0.22 * gn, PROF_STAR, 4);
+            ray(c, pc, dn, up, 1.7, { 251, 252, 255 }, 0.8 * gn, PROF_STAR, 4);
         }
-        // soft amber afterglow filling the eye of the burst
+        // soft afterglow filling the eye of the burst
         const double ag = sm(0, 0.05, u) * (1 - sm(0.12, 0.45, u)) * 0.3;
         if (ag > 0.002) {
             const Ell E = circEll(45 + 60 * eoX(u / 0.5, 3));
-            const Stop g[3] = { Sg(0, { 255, 226, 165 }, ag), Sg(0.45, { 250, 190, 105 }, ag * 0.4), Sg(1, { 240, 160, 70 }, 0) };
+            const Stop g[3] = { Sg(0, { 227, 232, 244 }, ag), Sg(0.45, { 194, 201, 220 }, ag * 0.4), Sg(1, { 154, 162, 184 }, 0) };
             ellGlow(c, CX, CY, E.a, E.b, g, 3);
         }
     }

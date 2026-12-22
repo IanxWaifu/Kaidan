@@ -98,7 +98,7 @@ Source: "{#Root}\assets\*"; DestDir: "{app}\assets"; \
 ; (.card_editor.cfg), which is each player's own. Keep this list in step with
 ; make_update.py.
 Source: "{#Root}\expansions\*"; DestDir: "{app}\expansions"; \
-    Excludes: "exports,kaidan-cdb.cdb,c31514905.lua,31514905.*,.card_editor.cfg"; \
+    Excludes: "exports,artwork,kaidan-cdb.cdb,c31514905.lua,31514905.*,.card_editor.cfg"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Base engine strings (game data, so updates may replace it).

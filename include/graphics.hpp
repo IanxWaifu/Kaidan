@@ -16,6 +16,11 @@ int MakeCurrent(SDL_Window*, SDL_GLContext);
 SDL_Window* GetCurrentWindow();
 SDL_GLContext GetCurrentContext();
 void GetDrawableSize(SDL_Window*, int*, int*);
+bool NativeD3D11();
+// Test captures (KAIDAN_DEV_SHOT, DirectX 11): the window is a small one out of the
+// way, and the picture inside it keeps the size the capture asks for.
+void SetDevPicture(int w, int h);
+bool DevPicture(int* w, int* h);
 void SwapWindow(SDL_Window*);
 int SetSwapInterval(int);
 int GetSwapInterval();

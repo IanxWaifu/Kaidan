@@ -186,6 +186,7 @@ add_executable(kaidan-client WIN32
     src/screens/screen_duel.cpp
     src/screens/screen_duel_cutins.cpp
     src/screens/screen_duel_fx.cpp
+    src/screens/screen_duel_props.cpp
     src/screens/screen_duel_zonefx.cpp
     src/screens/screen_duel_browsers.cpp
     src/screens/screen_duel_hud.cpp

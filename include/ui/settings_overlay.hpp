@@ -96,6 +96,9 @@ bool LogDrawsShown();
 void SetLogDrawsShown(bool shown);      // "Drew 5 cards", including the opening hand
 bool LogMovesShown();
 void SetLogMovesShown(bool shown);      // "X to Graveyard" / "X banished"
+// Each line of the battle log shows its card's picture instead of the two icons.
+bool LogPicturesShown();                // default off
+void SetLogPicturesShown(bool shown);
 
 // ── The game's data folder ───────────────────────────────────────────────────
 //
@@ -259,15 +262,33 @@ void    SetUiScale(UiScale s);      // persists immediately
 // The multiplier for the current setting: 0.90 / 1.00 / 1.10 / 1.25.
 float   UiScaleFactor();
 
-// Summon animations (the Ritual/Fusion/Synchro/Link cut-ins). Default ON. The
-// settings toggle is phrased "Disable Summon Animations", so the stored pref is
-// the DISABLE flag; SummonAnimationsEnabled() returns its inverse for callers.
-bool        SummonAnimationsEnabled();
-void        SetSummonAnimationsDisabled(bool disabled);   // persists immediately
+// ── Card animations ─────────────────────────────────────────────────────────
+// Every duel animation that can be switched off on its own. All ON by default.
+// One that is off is simply not played: the card moves the plain way instead.
+// The numbers are bits of the saved "card_anims_off" value: add new ones at the
+// end, never reorder.
+enum class CardAnim : int {
+    Ritual = 0, Fusion, Synchro, Xyz, Link, Pendulum,
+    ToGrave, Banish, BattleBreak, EffectBurn, ReturnHome, Token,
+    Landing, AttributeGlow, Piles, FieldArt,
+    DamageNumber, FinishingBlow, DirectAttack, LowLife,
+    Material, ChainStack, ResolveCall,
+    COUNT
+};
+bool CardAnimOn(CardAnim a);
+void SetCardAnim(CardAnim a, bool on);      // persists immediately
+void SetAllCardAnims(bool on);              // persists immediately
+// Field Spell art: show only your own, never the opponent's. Off by default. Each
+// player's own choice; nothing about it is sent to the other side.
+bool FieldArtMineOnly();
+void SetFieldArtMineOnly(bool on);          // persists immediately
+// How strongly that art shows, 0-100. 100 is the normal look.
+int  FieldArtStrength();
+void SetFieldArtStrength(int pct);          // persists immediately
 
 // Effect-spotlight auto-focus: whether hovering elsewhere gets briefly overridden
-// so the previewer snaps to a card whose effect just activated. Default ON. Same
-// "stored as the disable flag" shape as summon animations above.
+// so the previewer snaps to a card whose effect just activated. Default ON.
+// Stored as the disable flag.
 bool        EffectSpotlightAutoFocusEnabled();
 void        SetEffectSpotlightAutoFocusDisabled(bool disabled);   // persists immediately
 

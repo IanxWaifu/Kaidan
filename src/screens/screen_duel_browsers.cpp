@@ -1312,12 +1312,12 @@ void ScreenDuel::RenderSelectGrouped(App& app) {
             // that used to live here went with it — it had been unreachable since the
             // build loop took over the filtering.
             if (picked) {
-                // Picked: the cyan the board uses for a chosen card, a light
-                // cyan wash over it, same rim weight as the unpicked ones.
+                // Picked: the colour the board uses for a chosen card, a light
+                // wash of it over the card, same rim weight as the unpicked ones.
                 cdl->AddRectFilled(cur, ImVec2(cur.x + cardw, cur.y + cardh),
-                                   (kSelectedCyan & ~IM_COL32_A_MASK) | (60u << IM_COL32_A_SHIFT), S(4.f));
+                                   (PickedRim() & ~IM_COL32_A_MASK) | (60u << IM_COL32_A_SHIFT), S(4.f));
                 cdl->AddRect(cur, ImVec2(cur.x + cardw, cur.y + cardh),
-                             kSelectedCyan, S(4.f), 0, S(3.0f));
+                             PickedRim(), S(4.f), 0, S(3.0f));
             } else {
                 // Green for yours, red for theirs — the same language the board
                 // wears, so a candidate reads the same in the list and in the zone
@@ -1938,7 +1938,7 @@ void ScreenDuel::RenderEffectChoices(App& app) {
     // A right-click anywhere on the screen answers "No" to a yes/no prompt — a quick
     // way to decline without moving the mouse to the button. (Only for yes/no; the
     // option and position pickers need an explicit choice.)
-    if (yn && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    if (yn && !log_ate_rmb_ && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         engine::AnswerEffectYN(false);
         effchoice_open_ = false;
         return;

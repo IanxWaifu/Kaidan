@@ -178,11 +178,37 @@ inline SummonStyle StyleForKind(uint8_t k) {
 namespace dfx {
     // Drop every live particle, ring and the pendulum beam (a replay jump).
     void ClearAll();
+    // ── Solid things (screen_duel_props.cpp) ─────────────────────────────────
+    // The cards on the chain, piled up at the side of the screen (sw x sh), the newest
+    // in front. Returns the code of the card under the mouse, 0 = none.
+    uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover);
+    void ChainStackClear();
+    // The word RESOLVE over the board, as a chain of two or more starts to resolve.
+    // (cx,cy) = the middle of the mat, w = how wide the mat is there.
+    void ResolveCall(ImDrawList* dl, float cx, float cy, float w, float dt);
+    // Throw coins (1 = heads) or dice over the board; DrawToss plays it, centred there.
+    void Toss(bool dice, const std::vector<int>& values, bool mine);
+    void DrawToss(ImDrawList* dl, float cx, float cy, float sh, float dt);
+    void TossClear();
+    // A counter token on the card in that zone, r = its radius. Called for every card
+    // drawn; DrawCounters then draws them all, and the ones that came off.
+    void Counter(int con, int loc, int seq, uint32_t card, uint16_t kind, int n, float x, float y, float r);
+    void DrawCounters(ImDrawList* dl);
+    void CountersClear();
+    // The battle log lights the card its line is about: q is where that card is on
+    // screen, k how bright, hit = seconds since the line was clicked.
+    void LogLight(const ImVec2 q[4], float k, float hit);
+    void DrawLogLights(ImDrawList* dl);
+    void DevPendulum(int con);     // staged captures: light that seat's scales
     // Dust (and, for kind 2, sparks) off the edges of a card that just landed.
     // `kind` is LandFx's: 0 = pile (nothing), 1 = light puff, 2 = monster hit.
-    void LandPuff(float cx, float cy, float w, float h, bool side, int kind);
+    // `power` (0..1) is how heavy the monster is, from its Level: more dust,
+    // thrown further.
+    void LandPuff(float cx, float cy, float w, float h, bool side, int kind, float power = 0.35f);
     // Shards and embers falling away from a card as its crack finishes.
     void CrackShards(float cx, float cy, float w, float h);
+    void BreakCard(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float crack, float part, uint32_t seed);
+    void BreakChips(const ImVec2 q[4], float c0, float c1, uint32_t seed);   // splinters as the fracture jumps
     // Sparks off a hit. (ux,uy) is the unit attack direction; pass 0,0 when it
     // is not known and they fly radially instead. `size` = the splat's half-extent.
     void HitSparks(float cx, float cy, float size, float ux, float uy);
@@ -204,6 +230,59 @@ namespace dfx {
     // draws only over its second half. Called from the zone cell, so in 3D view
     // it is laid on the card's own quad (`side` = the card lies sideways).
     void FlipGlint(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx, float u, bool side);
+
+    // ── Cards leaving the board ──────────────────────────────────────────────
+    // A ghost of the card comes apart where it stood while its real copy, already
+    // in the pile, is held back. Fire = destroyed by an effect: burns in from the
+    // edges. A card that was only sent there is not destroyed and never burns: it
+    // travels whole (MoveAnim::sent) and leaves a Spent mark behind.
+    // Banish = goes cold, frays, and is dragged out of shape into a rift over the pile.
+    enum class Exit : uint8_t { Fire, Banish };
+    // `q` is the card's own TL,TR,BR,BL on screen. (tx,ty) is the pile its ash or
+    // motes travel to; (dx,dy) is how far the ghost drifts while it goes (a card
+    // leaving the hand is tossed toward the board).
+    void CardExit(Exit kind, uint32_t code, bool face_up, bool flip180, const ImVec2 q[4],
+                  float tx, float ty, float dx = 0.0f, float dy = 0.0f);
+    // How long after CardExit the pile should show the card, in seconds.
+    float CardExitHold(Exit kind);
+    // A card used as material, wherever it is headed: it melts into a ball of
+    // soft light that drifts to (tx,ty), veils trailing off it. What it is made of says
+    // what was summoned: gold for a Tribute, blue for a Link, silver for a Synchro,
+    // purple for a Fusion, a piece of night sky for an Xyz, and for a Ritual the spirit
+    // of what was sacrificed. OrbFor reads that off the move's reason. Several at once
+    // leave one after another. Returns when it gets there, in seconds from now.
+    enum class Orb : uint8_t { Tribute, Link, Synchro, Xyz, Fusion, Ritual };
+    Orb OrbFor(uint32_t reason);
+    float MaterialOrb(Orb kind, uint32_t code, bool face_up, bool flip180, const ImVec2 q[4], float tx, float ty);
+    float OrbsTime(int n);   // how long n of them together take
+    ImU32 OrbRim(Orb kind);  // its colour as a line
+    float OrbsLeft();        // until the last of them is in, 0 when there are none
+    // Advance and draw the ghosts and the tears. Once per frame, over the piles.
+    void DrawExits(ImDrawList* dl, float dt);
+    // Where a card stood before it was sent to the Graveyard: its shape stays dark
+    // on the zone for a moment while the last light runs in off its border.
+    void Spent(const ImVec2 q[4]);
+    void DrawSpent(ImDrawList* dl, float dt);      // under the cards in flight
+
+    // The pieces of a card broken in battle, carried to its pile.
+    void ShardsTo(const ImVec2 q[4], float tx, float ty);
+
+    // A token filling in from a smoke outline. t = 0..1.
+    void SmokeForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float t, float dt);
+    // The ribbon of light behind a card on its way back to a hand or Deck. Call it
+    // before drawing the card; `key` tells one card's ribbon from another's.
+    void ReturnTrail(ImDrawList* dl, uint32_t key, float cx, float cy, float w, float dt, bool dusk = false);
+    // The light on the row of whoever may act now. o = the row's back edge, i = the
+    // edge facing the middle (left, right on screen); w = how lit, 0..1.
+    void TurnGlow(ImDrawList* dl, const ImVec2 o[2], const ImVec2 i[2], bool mine, float w, float strength);
+    // A soft pool of light on the mat around a card, `q` in screen order.
+    void PoolGlow(ImDrawList* dl, const ImVec2 q[4], uint32_t attr, float seed);
+
+    // ── Board jolt ───────────────────────────────────────────────────────────
+    // A short knock of the whole board: amp in pixels along (dx,dy). A stronger
+    // one replaces a weaker one still running.
+    void Jolt(float amp, float dx, float dy);
+    ImVec2 JoltOffset(float dt);
 }
 
 // Defined in screen_duel.cpp, which owns the per-frame zone log.
@@ -496,9 +575,9 @@ inline void DrawCardFitRotated(ImDrawList* dl, ImTextureID tex, int tw, int th,
 //   c        the card's centre on screen
 //   rx, ry   the glow's half-extents (about the card's own half-size)
 // ── A picked card's beam of light ────────────────────────────────────────────
-// A card already chosen in a selection (summon materials, costs, targets) gets
-// a cyan rim and a column of light rising from its centre, so what has been
-// picked reads at a glance. On the 3D field the column stands up off the
+// A card already chosen in a selection gets a coloured rim, and a summon material
+// or tribute a column of light rising from its centre, in the colour its Summon's
+// orbs have (dfx::Orb), so what has been picked, and for what, reads at a glance. On the 3D field the column stands up off the
 // tilted board: it leans the way upright things do in that perspective (away
 // from the board's centre line, more towards the sides) and is sized by the
 // zone, so far zones get a shorter beam. In the 2D view and in the hand it
@@ -510,120 +589,19 @@ struct SelectBeam {
     ImVec2 up;        // base -> top of the beam, on screen
     float  w;         // beam width at its foot
     float  prx, pry;  // the pool of light on the card
+    ImVec2 q[4];      // the card itself
+    dfx::Orb kind;    // which Summon it is for: the light is made of what the orb will be
+    uint32_t key;     // which card, so its light can grow in and die away
 };
+// The colour of a picked card's rim: its Summon's for a material, cyan otherwise.
+ImU32 PickedRim();
+// Lights whose card is no longer picked, dying away. Once a frame, after them all.
+void DrawSelectFades(ImDrawList* dl);
 // Field beams are queued and drawn once every field card is down, so a zone
 // drawn later cannot cover the beam of the one in front of it.
 inline std::vector<SelectBeam>& SelectBeams() { static std::vector<SelectBeam> v; return v; }
 
-inline void DrawSelectBeam(ImDrawList* dl, const SelectBeam& b) {
-    const float t = (float)ImGui::GetTime();
-    const float p = 0.5f + 0.5f * std::sin(t * 2.4f);
-    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
-    const float ulen = std::sqrt(b.up.x * b.up.x + b.up.y * b.up.y);
-    if (ulen < 1.0f) return;
-    const ImVec2 n(-b.up.y / ulen, b.up.x / ulen);        // across the beam
-    const ImVec2 top(b.base.x + b.up.x, b.base.y + b.up.y);
-    auto with_a = [](ImU32 c, int a) { return (c & ~IM_COL32_A_MASK) | ((ImU32)std::clamp(a, 0, 255) << IM_COL32_A_SHIFT); };
-
-    // Pool of light on the card face.
-    auto fan = [&](float rx, float ry, ImU32 inner, ImU32 outer) {
-        const int seg = 40;
-        dl->PrimReserve(seg * 3, seg + 1);
-        const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
-        dl->PrimWriteVtx(b.base, uv, inner);
-        for (int i = 0; i < seg; ++i) {
-            const float a = (float)i / (float)seg * 6.2831853f;
-            dl->PrimWriteVtx(ImVec2(b.base.x + std::cos(a) * rx, b.base.y + std::sin(a) * ry), uv, outer);
-        }
-        for (int i = 0; i < seg; ++i) {
-            dl->PrimWriteIdx(base);
-            dl->PrimWriteIdx((ImDrawIdx)(base + 1 + i));
-            dl->PrimWriteIdx((ImDrawIdx)(base + 1 + (i + 1) % seg));
-        }
-    };
-    // The faintest sway: the column's line drifts sideways a few pixels near
-    // its top and not at all at its foot, on two slow incommensurate waves so
-    // it never reads as a loop. `h` is the height along the beam, 0 foot..1 top.
-    auto sway = [&](float h) {
-        return b.w * h * (0.045f * std::sin(t * 1.30f + h * 4.0f) +
-                          0.020f * std::sin(t * 2.30f + h * 9.0f + 1.3f));
-    };
-    // The foot is the near half of an ellipse, as the bottom of a column of
-    // light standing on a tilted board is: squashed as much as the pool is.
-    const float squash = (b.prx > 0.0f) ? std::clamp(b.pry / b.prx, 0.2f, 1.0f) : 1.0f;
-    const ImVec2 dn(-b.up.x / ulen, -b.up.y / ulen);       // towards the viewer
-
-    // One soft column: bright down its middle, clear at both edges, fading out
-    // towards the top. w0 at the foot, w1 at the top. Built as a strip of rows
-    // so it can sway, and with its foot curved round the ellipse and faded in
-    // over a short band instead of cut off along a straight line.
-    auto column = [&](float w0, float w1, float reach, ImU32 c, int a0) {
-        constexpr int kAcross = 5;                          // u = -1, -.5, 0, .5, 1
-        constexpr int kFoot = 4, kBody = 14;
-        constexpr int kRows = kFoot + kBody + 1;
-        static const float u_at[kAcross] = { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f };
-        static const float x_a[kAcross]  = {  0.0f,  0.5f, 1.0f, 0.5f, 0.0f };
-        const float foot_h = 0.06f;                         // fade-in band, of the height
-        dl->PrimReserve((kRows - 1) * (kAcross - 1) * 6, kRows * kAcross);
-        const ImDrawIdx i0 = (ImDrawIdx)dl->_VtxCurrentIdx;
-        for (int r = 0; r < kRows; ++r) {
-            float h, dip, fa;
-            if (r <= kFoot) {
-                const float f = (float)r / (float)kFoot;     // 0 curved edge .. 1 body
-                h   = f * foot_h;
-                dip = 1.0f - f;
-                fa  = f * f * (3.0f - 2.0f * f);
-            } else {
-                const float f = (float)(r - kFoot) / (float)kBody;
-                h   = foot_h + f * (1.0f - foot_h);
-                dip = 0.0f;
-                fa  = 1.0f;
-            }
-            const float hh = h * reach;                      // height along the whole beam
-            const float wr = w0 + (w1 - w0) * h;
-            const float ar = (float)a0 * fa * (1.0f - h);
-            const float sx = sway(hh);
-            const ImVec2 ctr(b.base.x + b.up.x * hh + n.x * sx, b.base.y + b.up.y * hh + n.y * sx);
-            for (int k = 0; k < kAcross; ++k) {
-                const float u = u_at[k];
-                const float e = dip * w0 * squash * std::sqrt(std::max(0.0f, 1.0f - u * u));
-                dl->PrimWriteVtx(ImVec2(ctr.x + n.x * u * wr + dn.x * e,
-                                        ctr.y + n.y * u * wr + dn.y * e),
-                                 uv, with_a(c, (int)(ar * x_a[k])));
-            }
-        }
-        for (int r = 0; r + 1 < kRows; ++r)
-            for (int k = 0; k + 1 < kAcross; ++k) {
-                const ImDrawIdx q = (ImDrawIdx)(i0 + r * kAcross + k);
-                dl->PrimWriteIdx(q); dl->PrimWriteIdx((ImDrawIdx)(q + 1)); dl->PrimWriteIdx((ImDrawIdx)(q + kAcross + 1));
-                dl->PrimWriteIdx(q); dl->PrimWriteIdx((ImDrawIdx)(q + kAcross + 1)); dl->PrimWriteIdx((ImDrawIdx)(q + kAcross));
-            }
-    };
-    // The lit footprint the column stands in: as wide as the haze, so the
-    // column's foot dissolves into light on the card rather than ending on it.
-    fan(b.w * 1.05f, b.w * 1.05f * squash,
-        IM_COL32(70, 200, 255, (int)(55 + 20 * p)), IM_COL32(60, 190, 255, 0));
-    fan(b.prx * (1.0f + 0.06f * p), b.pry * (1.0f + 0.06f * p),
-        IM_COL32(110, 225, 255, (int)(120 + 40 * p)), IM_COL32(64, 200, 255, 0));
-    column(b.w * 1.00f, b.w * 1.30f, 1.00f, IM_COL32(60, 190, 255, 255), (int)(60 + 25 * p));   // haze
-    column(b.w * 0.50f, b.w * 0.60f, 1.00f, IM_COL32(90, 215, 255, 255), (int)(150 + 40 * p));  // halo
-    column(b.w * 0.20f, b.w * 0.12f, 0.95f, IM_COL32(230, 252, 255, 255), (int)(230 + 25 * p)); // core
-    fan(b.prx * 0.38f, b.pry * 0.38f,
-        IM_COL32(245, 254, 255, (int)(200 + 45 * p)), IM_COL32(200, 245, 255, 0));
-    // Motes of light drifting up the beam, swaying with it.
-    for (int i = 0; i < 6; ++i) {
-        float ph = t * 0.42f + (float)i / 6.0f;
-        ph -= std::floor(ph);
-        const float hh = ph * 0.95f;
-        const float side = std::sin((float)i * 2.17f + 0.6f) * 0.28f * b.w + sway(hh);
-        const ImVec2 mp(b.base.x + b.up.x * hh + n.x * side,
-                        b.base.y + b.up.y * hh + n.y * side);
-        const float a = std::sin(ph * 3.14159265f) * (1.0f - ph * 0.5f);
-        dl->AddCircleFilled(mp, std::max(1.0f, b.w * 0.035f),
-                            IM_COL32(230, 252, 255, (int)(190 * a)), 10);
-    }
-    (void)top;
-}
+void DrawSelectBeam(ImDrawList* dl, const SelectBeam& b);
 
 inline ImU32 HueShiftingSelect(bool enemy, float alpha) {
     float t = (float)ImGui::GetTime();

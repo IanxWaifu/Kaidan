@@ -348,6 +348,12 @@ ImTextureID GetExternal(const char* path, int* out_w = nullptr, int* out_h = nul
 // spent.
 void PreloadExternalAsync(const char* path);
 
+// A Field Spell's ARTWORK, never its card frame: the picture in a `field` folder
+// (pics/field/<code>) when there is one, otherwise the card's own picture with
+// uv0..uv1 set to its art box. A picture that is not a framed card is used whole.
+// 0 until it has loaded.
+ImTextureID GetFieldArt(uint32_t card_id, int* out_w, int* out_h, ImVec2* uv0, ImVec2* uv1);
+
 // Is this path resident RIGHT NOW, with a usable texture? Pure cache probe: it
 // never loads, never queues, never evicts, and never charges a budget.
 //

@@ -103,6 +103,30 @@ enum class Id {
     // from the top by each new pick, stopped when the selection ends (the
     // summon begins, or it is cancelled). Played with RestartLoop / StopLoop.
     SelectShineLoop,
+    // ── Coins and dice (MDuel) ───────────────────────────────────────────────
+    // Played by the throw itself (dfx::DrawToss), whose bounces are timed to the
+    // hits in these files. With MDuel SFX off: CoinFlip / DiceRoll, as ever.
+    MduelCoinThrow,
+    MduelCoinHeads,
+    MduelCoinTails,
+    MduelDiceRoll,
+    MduelDiceResult,
+    // ── The chain (MDuel) ────────────────────────────────────────────────────
+    // A rattle on the heels of every Activate, as the link takes its number: one
+    // sound for Chain Link 1, another for every link after it.
+    MduelChainFirst,
+    MduelChainStack,
+    // The link's card landing on the stack at the side: Chain Link 2, 3, and 4 or more.
+    MduelChainCard2,
+    MduelChainCard3,
+    MduelChainCard4,
+    // The word RESOLVE, as a chain of 2, or of 3 or more, links starts to resolve.
+    MduelResolve2,
+    MduelResolve3,
+    // Cards drawn into the Graveyard, or into the banished pile.
+    MduelToGrave,
+    MduelToBanish,
+    MduelReturnDeck,   // back into the Deck or Extra Deck
     COUNT
 };
 
@@ -160,6 +184,30 @@ void PlaySpecialSummon(SummonKind kind);
 // one rather than going silent, because silence at these moments reads as the LP
 // change itself having failed.
 void PlayLpCue(LpCue kind);
+
+// A coin or dice throw, and what it came to. The results only have a sound of their own
+// with MDuel SFX on; the throws fall back to CoinFlip / DiceRoll.
+enum class TossCue { CoinThrow, CoinHeads, CoinTails, DiceThrow, DiceResult };
+void PlayTossCue(TossCue kind);
+
+// A link takes its number on the chain. Silent with MDuel SFX off.
+void PlayChainCue(int link);
+// Its card lands on the stack at the side. The first has no sound of its own.
+void PlayChainCardCue(int link);
+// The word RESOLVE, once for the whole chain. `links` = how long the chain is.
+void PlayResolveCue(int links);
+// A link has resolved and its card at the side goes to light. `last` = Chain Link 1, the
+// one that ends the chain. Shares the sounds of the rattle and of the two-link RESOLVE.
+void PlayLinkDoneCue(bool last);
+// A card, or a group of them, is taken in by the Graveyard or the banished pile. It swells
+// for a while first, so start it that long before they arrive. The banished pile's is made
+// from the Graveyard's by tools/audio/make_banish.py, and draws in for longer.
+constexpr float kGraveCueSwell = 0.26f, kBanishCueSwell = 0.46f;
+void PlayPileCue(bool banished);
+// The same for cards put back into the Deck. It is the Graveyard's, quicker and softer, closing on a
+// card tap (tools/audio/rework_return.py).
+constexpr float kReturnCueSwell = 0.27f;
+void PlayReturnCue();
 
 // Audible length, in seconds, of the cue PlayLpCue(kind) would actually play
 // right now — which depends on the MDuel toggle, so this must be asked rather

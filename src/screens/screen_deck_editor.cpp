@@ -3825,14 +3825,15 @@ void ScreenDeckEditor::RequestLeave(App& app) {
 // it, and while it is open a left click on a deck card paints that one copy
 // with the picked foil (see the grid) instead of removing it.
 // ─────────────────────────────────────────────────────────────────────────────
-void ScreenDeckEditor::RenderFoilsWindow(float sw, float sh, float top) {
-    (void)sh;
+void ScreenDeckEditor::RenderFoilsWindow(float x0, float x1, float top) {
     if (!show_foils_) return;
     const auto& list = foils::List();
-    // Sized to sit over the search column, so the whole deck stays clickable.
-    const float w    = S(292.0f);
+    // Lies exactly over the search panel, x0..x1 from its top edge down, rim on
+    // rim, so the whole deck stays clickable. Placed every frame: the columns are
+    // solved from the window's size, and this has to follow them.
+    const float w    = x1 - x0;
     const float padx = S(16.0f);
-    ImGui::SetNextWindowPos(ImVec2(sw - w - S(14.0f), top + S(6.0f)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(x0, top));
     ImGui::SetNextWindowSize(ImVec2(w, 0));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0, 0, 0, 0));
@@ -3842,12 +3843,14 @@ void ScreenDeckEditor::RenderFoilsWindow(float sw, float sh, float top) {
     const bool vis = ImGui::Begin("##foils_window", nullptr,
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse |
-        ImGuiWindowFlags_NoScrollbar);
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
     if (vis) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         {
             const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-            skin::DpPanel(dl, wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
+            // From x0..x1, not the window's own corners: ImGui rounds those to
+            // whole pixels, which would leave the two rims a hair apart.
+            skin::DpPanel(dl, ImVec2(x0, top), ImVec2(x1, wp.y + ws.y));
         }
         const float bw = w - padx * 2.0f;
 
@@ -4458,7 +4461,7 @@ void ScreenDeckEditor::Render(App& app) {
         }
     }
 
-    RenderFoilsWindow(sw, sh, chrome_h);
+    RenderFoilsWindow(rx0, rx1, col_top);
 
     // ── Hand Test Settings ────────────────────────────────────────────────────
     // Rebuilt in the design-port vocabulary in round 209; its chrome became

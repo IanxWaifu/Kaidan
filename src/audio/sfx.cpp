@@ -99,6 +99,21 @@ const char* FileName(Id id) {
         case Id::RpsScissorsTie:    return "rps_scissors_tie";
         case Id::RpsPaperTie:       return "rps_paper_tie";
         case Id::SelectShineLoop:   return "select_shine_loop";
+        case Id::MduelCoinThrow:    return "mduel_coin_throw";
+        case Id::MduelCoinHeads:    return "mduel_coin_heads";
+        case Id::MduelCoinTails:    return "mduel_coin_tails";
+        case Id::MduelDiceRoll:     return "mduel_dice_roll";
+        case Id::MduelDiceResult:   return "mduel_dice_result";
+        case Id::MduelChainFirst:   return "mduel_chain_sfx_1";
+        case Id::MduelChainStack:   return "mduel_chain_sfx_2";
+        case Id::MduelChainCard2:   return "mduel_chain_card_2";
+        case Id::MduelChainCard3:   return "mduel_chain_card_3";
+        case Id::MduelChainCard4:   return "mduel_chain_card_4";
+        case Id::MduelResolve2:     return "mduel_chain_resolve_2";
+        case Id::MduelResolve3:     return "mduel_chain_resolve_3";
+        case Id::MduelToGrave:      return "mduel_to_grave";
+        case Id::MduelToBanish:     return "mduel_to_banish";
+        case Id::MduelReturnDeck:   return "mduel_return_deck";
         default:                return nullptr;
     }
 }
@@ -470,6 +485,8 @@ void Play(Id id) {
     if (idx < 0 || idx >= kCount) return;
     Mix_Chunk* c = g_chunks[idx];
     if (!c) return;
+    static const bool s_dev_log = std::getenv("KAIDAN_DEV_SFX_LOG") != nullptr;
+    if (s_dev_log) engine::DebugLog("[sfx] play %s\n", FileName(id));
     // Map 0..100 → the curbed SDL_mixer scale, floored at 1 for any non-zero
     // slider position. Rounding was supposed to keep low values audible and
     // doesn't: kMixCeil is 8, so 6 * 8 + 50 = 98, which integer-divides to 0 —
@@ -500,6 +517,27 @@ void PlaySpecialSummon(SummonKind kind) {
 }
 
 void PlayLpCue(LpCue kind)      { Play(LpCueChunk(kind)); }
+void PlayTossCue(TossCue kind) {
+    Id mid = Id::COUNT, plain = Id::COUNT;
+    switch (kind) {
+        case TossCue::CoinThrow:  mid = Id::MduelCoinThrow; plain = Id::CoinFlip; break;
+        case TossCue::CoinHeads:  mid = Id::MduelCoinHeads;  break;
+        case TossCue::CoinTails:  mid = Id::MduelCoinTails;  break;
+        case TossCue::DiceThrow:  mid = Id::MduelDiceRoll;  plain = Id::DiceRoll; break;
+        case TossCue::DiceResult: mid = Id::MduelDiceResult; break;
+    }
+    Play(g_mduel && mid != Id::COUNT && g_chunks[(int)mid] ? mid : plain);   // COUNT plays nothing
+}
+void PlayChainCue(int link) { if (g_mduel) Play(link <= 1 ? Id::MduelChainFirst : Id::MduelChainStack); }
+void PlayChainCardCue(int link) {
+    if (g_mduel && link > 1) Play(link == 2 ? Id::MduelChainCard2 : link == 3 ? Id::MduelChainCard3 : Id::MduelChainCard4);
+}
+void PlayResolveCue(int links) {
+    if (g_mduel && links > 1) Play(links == 2 ? Id::MduelResolve2 : Id::MduelResolve3);
+}
+void PlayLinkDoneCue(bool last) { if (g_mduel) Play(last ? Id::MduelResolve2 : Id::MduelChainStack); }
+void PlayPileCue(bool banished) { if (g_mduel) Play(banished ? Id::MduelToBanish : Id::MduelToGrave); }
+void PlayReturnCue() { if (g_mduel) Play(Id::MduelReturnDeck); }
 float LpCueDuration(LpCue kind) { return Duration(LpCueChunk(kind)); }
 
 void SetEnabled(bool on) {

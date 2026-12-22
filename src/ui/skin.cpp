@@ -2261,7 +2261,11 @@ bool DpSlider(const char* id, int* v, int lo, int hi, float w, bool on) {
     const ImVec2 p = ImGui::GetCursorScreenPos();
 
     ImGui::PushID(id);
-    ImGui::InvisibleButton("##sl", ImVec2(w, h));
+    // Past both ends by the knob's half width: at 0% and 100% half of the knob
+    // hangs off the track, and that half has to be grabbable too.
+    const float over = S(9.0f);
+    ImGui::SetCursorScreenPos(ImVec2(p.x - over, p.y));
+    ImGui::InvisibleButton("##sl", ImVec2(w + over * 2.0f, h));
     const bool hot = ImGui::IsItemHovered();
     const bool act = ImGui::IsItemActive();
     if ((hot || act) && on) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);

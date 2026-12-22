@@ -267,9 +267,17 @@ void EngineSetLife(int player, int life) {
     g_state.players[player].life = life;
 }
 
+// Battle log tags of the cards lifted off the board and not yet put down again.
+static std::vector<std::pair<uint32_t, uint32_t>> g_tags_moving;
+void EngineBeginMove() { g_tags_moving.clear(); }
+
 int EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
     if (player < 0 || player > 1) return -1;
     int removed_foil = -1;
+    auto lift = [&](const CardInst& c) {
+        removed_foil = c.foil;
+        if (c.log_tag) g_tags_moving.push_back({ card_id, c.log_tag });
+    };
     Board& b = g_state.players[player];
     // Remove the EXACT instance at `sequence` when we can. Piles routinely hold
     // duplicates, and erasing the first card matching the code removed the WRONG
@@ -279,13 +287,13 @@ int EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
     // sequence; it then falls back to the old code scan.
     auto rm_first = [&](std::vector<CardInst>& v){
         if (sequence >= 0 && (size_t)sequence < v.size() && v[(size_t)sequence].id == card_id) {
-            removed_foil = v[(size_t)sequence].foil;
+            lift(v[(size_t)sequence]);
             v.erase(v.begin() + sequence);
             return;
         }
         auto it = std::find_if(v.begin(), v.end(),
                                [&](const CardInst& c){ return c.id == card_id; });
-        if (it != v.end()) { removed_foil = it->foil; v.erase(it); return; }
+        if (it != v.end()) { lift(*it); v.erase(it); return; }
         // Not in the pile by code. A pile we were only told the SIZE of (a
         // spectator's Deck / Extra Deck, a tag partner's Deck) is made of id-0
         // placeholders, and the card that just left was one of them: take one
@@ -312,9 +320,9 @@ int EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
     // comparisons and can only ever remove a card the core has already told us
     // has left this location.
     auto rm_zone = [&](CardInst* exact, CardInst** all, int n) {
-        if (exact && exact->id == card_id) { removed_foil = exact->foil; *exact = CardInst{}; return; }
+        if (exact && exact->id == card_id) { lift(*exact); *exact = CardInst{}; return; }
         for (int i = 0; i < n; ++i)
-            if (all[i]->id == card_id) { removed_foil = all[i]->foil; *all[i] = CardInst{}; return; }
+            if (all[i]->id == card_id) { lift(*all[i]); *all[i] = CardInst{}; return; }
     };
     switch (location) {
         case ELOC_MZONE: {
@@ -338,7 +346,7 @@ int EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
             break;
         }
         case ELOC_FZONE:
-            if (b.field.id == card_id) { removed_foil = b.field.foil; b.field = CardInst{}; }
+            if (b.field.id == card_id) { lift(b.field); b.field = CardInst{}; }
             break;
         case ELOC_HAND:   rm_first(b.hand);   break;
         case ELOC_GRAVE:  rm_first(b.grave);  break;
@@ -454,6 +462,7 @@ void EngineSetCardCode(int player, int location, int sequence, uint32_t card_id)
         c.negated    = false;      // STATUS_DISABLED / STATUS_FORBIDDEN
         if (!c.face_up) c.known = false;   // the shuffle is the forgetting
         if (c.id != card_id) { c.hint_descs.clear(); c.foil = -1; }
+        if (!c.face_up || c.id != card_id) c.log_tag = 0;
         c.id = card_id;
     };
     switch (location & 0x7F) {   // the overlay bit rides along on this byte
@@ -479,7 +488,11 @@ void EngineSetPosition(int player, int location, int sequence, int pos) {
     if (player < 0 || player > 1) return;
     Board& b = g_state.players[player];
     bool face_up = (pos & 0x05) != 0;   // FACEUP_ATTACK | FACEUP_DEFENSE
-    bool defense = (pos & 0x0C) != 0;   // FACEUP_DEFENSE | FACEDOWN_DEFENSE
+    // Only a monster zone has a defense position (EnginePlaceCard keeps the same
+    // rule). A card activated in a Spell/Trap Zone is flipped to plain POS_FACEUP,
+    // which carries the defense bit too: a monster Set there as a Trap turned
+    // sideways for a moment before it Summoned itself.
+    bool defense = location == ELOC_MZONE && (pos & 0x0C) != 0;   // FACEUP_DEFENSE | FACEDOWN_DEFENSE
     // face_up flips both ways; `known` only ever latches ON — a monster Set
     // face-down by an effect was public a moment ago and stays known.
     auto apply = [&](CardInst& c){ if (c.id != 0) { c.face_up = face_up; c.defense = defense;
@@ -709,6 +722,13 @@ void EnginePlaceCard(int player, uint32_t card_id, int location,
     // through to the ownership test, which is what it was always meant to do.
     CardInst c; c.id = card_id; c.face_up = true; c.defense = false;
     c.foil = (int16_t)(foil < 0 ? -1 : foil);
+    for (size_t i = 0; i < g_tags_moving.size(); ++i)
+        if (g_tags_moving[i].first == card_id) {
+            const bool hidden = location == ELOC_HAND || location == ELOC_DECK || (location != ELOC_GRAVE && (position & 0xA) != 0);
+            if (!hidden) c.log_tag = g_tags_moving[i].second;
+            g_tags_moving.erase(g_tags_moving.begin() + (std::ptrdiff_t)i);
+            break;
+        }
     ApplyPosition(c, position);
     // "Defense" (sideways) only ever applies in a monster zone. If a monster
     // leaves the field or moves elsewhere — e.g. becomes an equip card in the
@@ -879,6 +899,25 @@ void EngineSetActFlags(int player, int location, int seq, uint32_t flags) {
     }
     if (!c || c->id == 0) return;
     c->kact_flags = flags;
+}
+
+const CardInst* FieldCard(int player, int location, int seq) {
+    if (player < 0 || player > 1 || seq < 0) return nullptr;
+    const Board& b = g_state.players[player];
+    const CardInst* c = nullptr;
+    if (location == 0x04) {
+        if (seq < Board::kMonsterZones) c = &b.monster[seq];
+        else if (seq >= 5 && seq < 7)   c = &b.extra_mon[seq - 5];
+    } else if (location == 0x08) {
+        if (seq < Board::kSpellZones)    c = &b.spell[seq];
+        else if (seq == 5)               c = &b.field;
+        else if (seq == 6 || seq == 7)   c = &b.pzone[seq - 6];
+    }
+    return c && c->id != 0 ? c : nullptr;
+}
+
+void EngineSetCounters(int player, int location, int seq, const std::vector<std::pair<uint16_t, uint16_t>>& list) {
+    if (CardInst* c = const_cast<CardInst*>(FieldCard(player, location, seq))) c->counters = list;
 }
 
 void EngineSetNegated(int player, int location, int seq, bool negated) {

@@ -459,6 +459,49 @@ std::string FindCloseupFile(uint32_t id) {
     return (it == g_cu_index.end()) ? std::string() : it->second;
 }
 
+// ── Field Spell artwork index ────────────────────────────────────────────────
+// Pictures inside a folder called `field` (Expansions/pics/field, a repo's
+// pics/field): the art alone, named by passcode. Expansions first, like the card
+// pictures.
+std::unordered_map<uint32_t, std::string> g_fa_index;   // guarded by g_path_mtx
+bool g_fa_index_built = false;
+
+bool InFieldArtDir(std::string_view path) {
+    const size_t end = path.find_last_of("/\\");
+    if (end == std::string_view::npos || end < 5) return false;
+    const std::string_view dir = path.substr(0, end);
+    if (dir.size() > 5 && dir[dir.size() - 6] != '/' && dir[dir.size() - 6] != '\\') return false;
+    static const char kName[] = "field";
+    for (int i = 0; i < 5; ++i)
+        if (std::tolower((unsigned char)dir[dir.size() - 5 + i]) != kName[i]) return false;
+    return true;
+}
+
+std::string FindFieldArt(uint32_t id) {
+    std::lock_guard<std::mutex> lk(g_path_mtx);
+    if (!g_fa_index_built) {
+        g_fa_index_built = true;
+        const std::shared_ptr<const file_scan::Tree> tree = file_scan::Get();
+        const std::vector<char> dis = file_scan::DisabledFolders(*tree);
+        for (const file_scan::Entry& e : tree->exp)
+            if (e.kind == file_scan::Kind::Image && InFieldArtDir(e.path))
+                if (const uint32_t v = StemId(e.Name())) g_fa_index.emplace(v, e.Path());
+        for (const file_scan::Entry& e : tree->repo)
+            if (e.kind == file_scan::Kind::Image && !file_scan::IsOff(dis, e) && InFieldArtDir(e.path))
+                if (const uint32_t v = StemId(e.Name())) g_fa_index.emplace(v, e.Path());
+        std::error_code ec;
+        if (fs::exists("pics/field", ec))
+            for (auto& entry : fs::directory_iterator("pics/field", ec)) {
+                if (ec) break;
+                if (!IsImageExt(entry.path().extension().string())) continue;
+                if (const uint32_t v = StemId(entry.path().filename().string()))
+                    g_fa_index.emplace(v, entry.path().string());
+            }
+    }
+    auto it = g_fa_index.find(id);
+    return it == g_fa_index.end() ? std::string() : it->second;
+}
+
 // ── Close-up outline bake ────────────────────────────────────────────────────
 // Traces a very thin purple line around the ARTWORK's own alpha silhouette — not
 // the image rectangle — and bakes it into the pixels, so drawing a close-up at
@@ -989,7 +1032,7 @@ GLuint UploadSurface(SDL_Surface* surf, int& w, int& h) {
 //
 // This is safe precisely because they are drawn with FRACTIONAL uvs computed
 // from their grid (col/kCols, row/kRows) and never from the returned pixel size:
-// DrawHitSplat and DrawCardCrack ignore the w/h they are handed. A stored size
+// DrawHitSplat ignores the w/h it is handed. A stored size
 // change is therefore invisible to every call site.
 //
 // Anything not listed loads at full size, which is every card face and every
@@ -998,7 +1041,6 @@ float UiLoadScale(const std::string& key) {
     struct Entry { const char* name; float scale; };
     static const Entry kTable[] = {
         { "fx/hit_splat_spritesheet",     0.5f },
-        { "fx/card_crack_spritesheet",    0.5f },
         // Measured from the duel log's `top ui` line: 9.0MB each. The chain ring
         // is a 6x6 rotation sheet whose cell is drawn at a ring radius of about a
         // hundred screen pixels, and the spiral is an icon inside one card slot —
@@ -4258,6 +4300,8 @@ void Invalidate(uint32_t card_id) {
         g_path_index_built = false;
         g_cu_index.clear();
         g_cu_index_built = false;
+        g_fa_index.clear();
+        g_fa_index_built = false;
         return;
     }
     auto it = g_cache.find(card_id);
@@ -4618,6 +4662,33 @@ ImTextureID GetExternal(const char* path, int* out_w, int* out_h, bool force_rel
     if (out_w) *out_w = t.w;
     if (out_h) *out_h = t.h;
     return TexRef(t.id);
+}
+
+ImTextureID GetFieldArt(uint32_t card_id, int* out_w, int* out_h, ImVec2* uv0, ImVec2* uv1) {
+    *uv0 = ImVec2(0.0f, 0.0f); *uv1 = ImVec2(1.0f, 1.0f);
+    const std::string path = FindFieldArt(card_id);
+    if (!path.empty()) {
+        if (!HasExternal(path.c_str())) PreloadExternalAsync(path.c_str());
+        return GetExternal(path.c_str(), out_w, out_h);
+    }
+    int w = 0, h = 0;
+    const ImTextureID t = Get(card_id, &w, &h);
+    // No picture on disk: Get answers with the blank stand-in card, and a blank
+    // card is not artwork.
+    if (t && t == MissingCardTex(nullptr, nullptr)) return (ImTextureID)0;
+    if (t && w > 0 && h > 0) {
+        // A framed card is 813 x 1185. Its square art box, taken in a little so
+        // none of the frame's bevel comes with it.
+        const float a = (float)w / (float)h, card = 813.0f / 1185.0f;
+        if (std::fabs(a - card) < card * 0.06f) {
+            const float l = 99.0f / 813.0f, r = 716.0f / 813.0f, tp = 218.0f / 1185.0f, b = 835.0f / 1185.0f;
+            const float ix = (r - l) * 0.015f, iy = (b - tp) * 0.015f;
+            *uv0 = ImVec2(l + ix, tp + iy); *uv1 = ImVec2(r - ix, b - iy);
+        }
+    }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return t;
 }
 
 void TrimExternal() { g_ext_trim = true; }

@@ -65,7 +65,7 @@ bool   g_just_opened = false;
 // change a second graphics option and landing back on General is a small
 // irritation that repeats forever.
 enum class Page : int {
-    General = 0, Audio, Graphics, Gameplay, Controls, Advanced,
+    General = 0, Audio, Graphics, Gameplay, CardAnims, Controls, Advanced,
     COUNT
 };
 Page g_page = Page::General;
@@ -79,8 +79,11 @@ struct PageDef { const char* label; };
 // can go missing.
 const PageDef kPages[(int)Page::COUNT] = {
     { "GENERAL"  }, { "AUDIO"    }, { "GRAPHICS" },
-    { "GAMEPLAY" }, { "CONTROLS" }, { "ADVANCED" },
+    { "GAMEPLAY" }, { "CARD ANIMATIONS" }, { "CONTROLS" }, { "ADVANCED" },
 };
+// The number each category is SAVED under. Card Animations came later and sits
+// in the middle, so it takes a new number and the others keep theirs.
+const int kPageKey[(int)Page::COUNT] = { 0, 1, 2, 3, 6, 4, 5 };
 
 // ── Docked vs detached ───────────────────────────────────────────────────────
 // Docked is the right-hand panel this has always been: pinned under the tab,
@@ -406,11 +409,12 @@ const int kResH[(int)Resolution::COUNT] = {  720,  768,  900, 1080, 1440, 2160 }
 // handshake is a flag rather than a window pointer.
 bool g_res_request = false;
 
-// Summon animation cut-ins. Stored as the DISABLE flag (matches the toggle label);
-// default false => animations play. Read via SummonAnimationsEnabled() (inverse).
-bool g_summon_anims_disabled = false;
+// Card animations switched off, one bit per CardAnim. 0 = everything plays.
+int g_card_anims_off = 0;
+bool g_field_art_mine = false;
+int  g_field_art_str  = 100;
 
-// Effect-spotlight auto-focus. Same "stored as the disable flag" shape as the
+// Effect-spotlight auto-focus. Stored as the disable flag;
 // summon-animations toggle above; default false => auto-focus is ON.
 bool g_spotlight_autofocus_disabled = false;
 
@@ -561,11 +565,27 @@ bool ConsumeResolutionRequest(int& w, int& h) {
     return true;
 }
 
-bool SummonAnimationsEnabled() { return !g_summon_anims_disabled; }
+static const int kAllCardAnims = (1 << (int)CardAnim::COUNT) - 1;
+bool CardAnimOn(CardAnim a) { return !(g_card_anims_off & (1 << (int)a)); }
+void SetCardAnim(CardAnim a, bool on) {
+    if (on) g_card_anims_off &= ~(1 << (int)a);
+    else    g_card_anims_off |=  (1 << (int)a);
+    prefs::SetInt("card_anims_off", g_card_anims_off);
+}
+void SetAllCardAnims(bool on) {
+    g_card_anims_off = on ? 0 : kAllCardAnims;
+    prefs::SetInt("card_anims_off", g_card_anims_off);
+}
 
-void SetSummonAnimationsDisabled(bool disabled) {
-    g_summon_anims_disabled = disabled;
-    prefs::SetBool("disable_summon_anims", disabled);   // persists immediately
+int  FieldArtStrength() { return g_field_art_str; }
+void SetFieldArtStrength(int pct) {
+    g_field_art_str = std::clamp(pct, 0, 100);
+    prefs::SetInt("field_art_str", g_field_art_str);
+}
+bool FieldArtMineOnly() { return g_field_art_mine; }
+void SetFieldArtMineOnly(bool on) {
+    g_field_art_mine = on;
+    prefs::SetBool("field_art_mine", on);
 }
 
 bool EffectSpotlightAutoFocusEnabled() { return !g_spotlight_autofocus_disabled; }
@@ -808,6 +828,7 @@ namespace {
 bool g_log_phases = true;
 bool g_log_draws  = true;
 bool g_log_moves  = true;
+bool g_log_pictures = false;
 } // namespace
 
 bool LogPhasesShown() { return g_log_phases; }
@@ -824,6 +845,11 @@ bool LogMovesShown() { return g_log_moves; }
 void SetLogMovesShown(bool shown) {
     g_log_moves = shown;
     prefs::SetBool("log_moves", shown);
+}
+bool LogPicturesShown() { return g_log_pictures; }
+void SetLogPicturesShown(bool shown) {
+    g_log_pictures = shown;
+    prefs::SetBool("log_pictures", shown);
 }
 
 // ── The game's data folder ────────────────────────────────────────────────────
@@ -902,6 +928,7 @@ void InitPrefs() {
     g_log_phases = prefs::GetBool("log_phases", true);
     g_log_draws  = prefs::GetBool("log_draws",  true);
     g_log_moves  = prefs::GetBool("log_moves",  true);
+    g_log_pictures = prefs::GetBool("log_pictures", false);
 
     int pt = prefs::GetInt("preview_text", (int)PreviewText::Medium);
     if (pt < 0 || pt >= (int)PreviewText::COUNT) pt = (int)PreviewText::Medium;
@@ -932,11 +959,17 @@ void InitPrefs() {
     g_menu_fps_cap = ClampFps(prefs::GetInt("menu_fps_cap", 144));
 
     int pg = prefs::GetInt("settings_page", (int)Page::General);
-    if (pg < 0 || pg >= (int)Page::COUNT) pg = (int)Page::General;
-    g_page = (Page)pg;
+    g_page = Page::General;
+    for (int k = 0; k < (int)Page::COUNT; ++k) if (kPageKey[k] == pg) g_page = (Page)k;
     g_detached = prefs::GetBool("settings_detached", false);
 
-    g_summon_anims_disabled = prefs::GetBool("disable_summon_anims", false);
+    // Before there was a switch for each, one setting covered the five summon
+    // cut-ins: someone who had it off keeps those five off.
+    g_card_anims_off = prefs::GetInt("card_anims_off", -1);
+    if (g_card_anims_off < 0) g_card_anims_off = prefs::GetBool("disable_summon_anims", false) ? 0x1F : 0;
+    g_card_anims_off &= kAllCardAnims;
+    g_field_art_mine = prefs::GetBool("field_art_mine", false);
+    g_field_art_str  = std::clamp(prefs::GetInt("field_art_str", 100), 0, 100);
     g_spotlight_autofocus_disabled =
         prefs::GetBool("disable_effect_spotlight_autofocus", false);
 
@@ -1831,7 +1864,7 @@ void Render(App& app, bool in_duel) {
         return ch ? v : -1;
     };
 
-    // A slider with its label and its percentage — the audio rows and Idle Glow
+    // A slider with its label and its percentage — the audio rows and Turn Glow
     // intensity. Its own shape rather than a settingRow, because the track has
     // to take every pixel the caption and the number do not.
     auto sliderRow = [&](const char* name, const char* id, int cur, bool on) -> int {
@@ -2196,11 +2229,11 @@ void Render(App& app, bool in_duel) {
             g_page = (Page)i;
             if (i < 8 && g_sec_shut[i]) {          // jumping to a shut category opens it
                 g_sec_shut[i] = false;
-                char k[24]; std::snprintf(k, sizeof(k), "set_fold_%d", i);
+                char k[24]; std::snprintf(k, sizeof(k), "set_fold_%d", kPageKey[i]);
                 prefs::SetBool(k, false);
             }
             g_scroll_to = i;                       // jump the column, next frame
-            prefs::SetInt("settings_page", i);
+            prefs::SetInt("settings_page", kPageKey[i]);
         }
         return hit;
     };
@@ -2375,7 +2408,7 @@ void Render(App& app, bool in_duel) {
     if (!g_sec_shut_loaded) {
         g_sec_shut_loaded = true;
         for (int i = 0; i < (int)Page::COUNT && i < 8; ++i) {
-            char k[24]; std::snprintf(k, sizeof(k), "set_fold_%d", i);
+            char k[24]; std::snprintf(k, sizeof(k), "set_fold_%d", kPageKey[i]);
             g_sec_shut[i] = prefs::GetBool(k, false);
         }
     }
@@ -2443,7 +2476,7 @@ void Render(App& app, bool in_duel) {
         if (bhot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && idx < 8) {
             g_sec_shut[idx] = !g_sec_shut[idx];
-            char k[24]; std::snprintf(k, sizeof(k), "set_fold_%d", idx);
+            char k[24]; std::snprintf(k, sizeof(k), "set_fold_%d", kPageKey[idx]);
             prefs::SetBool(k, g_sec_shut[idx]);
         }
         const float bt = ui::skin::Anim(ImGui::GetItemID(), bhot);
@@ -2534,7 +2567,7 @@ void Render(App& app, bool in_duel) {
     {
         if (!sfx_on) ImGui::BeginDisabled();
         const int nv = switchRow("Master Duel Sound Effects",
-                                 "Use the alternate summon and attack sound set",
+                                 "Use the alternate summon, attack, chain and card sounds",
                                  sfx::MduelEnabled(),
                                  "Play Master Duel-style summon stingers instead of the single generic special-summon cue.");
         if (nv >= 0) sfx::SetMduelEnabled(nv != 0);
@@ -3184,18 +3217,16 @@ void Render(App& app, bool in_duel) {
         }
     }
 
-    // ── Idle Glow ─────────────────────────────────────────────────────────────
+    // ── Turn Glow ─────────────────────────────────────────────────────────────
     // The light on the mat that shows whose action window is open: it rises off a
     // player's back edge and washes forward over their Spell/Trap row, blue for
     // you and red for the opponent. Drawn under every card, so it never hides
     // anything. Applies live.
     {
         ImGui::Dummy(ImVec2(0, S(2.6f)));
-        // Label only — the pref key stays "turn_glow" so a settings.conf written
-        // before this rename still binds.
         const bool tg = TurnGlowEnabled();
         {
-            const int nv = switchRow("Idle Glow", "Highlight cards you can activate", tg);
+            const int nv = switchRow("Turn Glow", "Lights the row of whoever can act now", tg);
             if (nv >= 0) SetTurnGlowEnabled(nv != 0);
         }
 
@@ -3211,13 +3242,19 @@ void Render(App& app, bool in_duel) {
         // rewrite the file sixty times a second for as long as the mouse is
         // held. The in-memory value is updated directly instead (same file, so
         // the static is in reach), and the one write happens on release.
+        static bool tgs_moved = false;
         int tgs = sliderRow("Intensity", "turn_glow_str", TurnGlowStrength(), tg);
         if (tgs >= 0 && tg) {
             if (tgs > 100) tgs = 100;
             g_turn_glow_str = tgs;             // applies to the mat this frame
+            tgs_moved = true;
         }
-        if (tg && ImGui::IsItemDeactivatedAfterEdit())
+        // The row ends on a plain spacer, so ImGui's own "edit finished" test
+        // never sees the slider: watch the button instead.
+        if (tgs_moved && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            tgs_moved = false;
             SetTurnGlowStrength(g_turn_glow_str);   // one write, on release
+        }
     }
 
     // ── Face-Down Shown ───────────────────────────────────────────────────────
@@ -3234,40 +3271,73 @@ void Render(App& app, bool in_duel) {
         }
     }
 
-    // ── Summon animations ─────────────────────────────────────────────────────
-    // A single checkbox that DISABLES the Ritual/Fusion/Synchro/Link cut-ins.
-    // Phrased as the disable action, so the box is ticked when animations are OFF.
-    // Default unticked => animations play. Persists immediately.
-    {
-        // Rewritten from a single long "Disable Summon Animations" checkbox into
-        // the wrapped-caption + On/Off pair every other row uses. A Checkbox
-        // label is one unbreakable run: at ~30px Cinzel it measured wider than
-        // the whole content region even at 1440p, so the tail of the sentence was
-        // being clipped away and the row read as "Disable Summon Anima". The
-        // caption now wraps and the two boxes are narrow enough to always fit.
-        //
-        // Only the presentation flips (ticked-means-disabled becomes an explicit
-        // On/Off). The stored value is untouched: On calls
-        // SetSummonAnimationsDisabled(false), so existing caches load unchanged.
-        const int nv = switchRow("Summon Animations",
-                                 "Play the summon sequence for each method",
-                                 SummonAnimationsEnabled());
-        if (nv >= 0) SetSummonAnimationsDisabled(nv == 0);
-    }
-
     // ── Effect spotlight auto-focus ──────────────────────────────────────────
-    // Same shape as the summon-animations checkbox above: default unticked =>
-    // the previewer DOES snap to whichever card just activated an effect. The
+    // On by default: the previewer DOES snap to whichever card just activated an effect. The
     // pulsing highlight on the matched effect text still happens regardless —
     // this only controls whether viewing a DIFFERENT card gets interrupted.
     {
-        // Same rewrite as Summon Animations directly above, and for the same
-        // reason — this label was the longest string in the panel by some margin.
         const int nv = switchRow("Effect Spotlight Auto-Focus",
                                  "Pull the camera to a resolving effect",
                                  EffectSpotlightAutoFocusEnabled(),
                                  "Dim the board and pull focus to a card as its effect resolves.");
         if (nv >= 0) SetEffectSpotlightAutoFocusDisabled(nv == 0);
+    }
+
+    ImGui::Dummy(ImVec2(0, S(0.4f)));
+    ui::skin::DpRule(ImGui::GetContentRegionAvail().x);
+
+    sectionBar("CARD ANIMATIONS", "");
+    {
+        // Neither side is lit when only some are off.
+        static const char* kAll[2] = { "All On", "All Off" };
+        const int nv = segRow("All Card Animations",
+                              g_card_anims_off == 0 ? "Everything below is on"
+                                  : (g_card_anims_off == kAllCardAnims ? "Everything below is off" : "Some of them are off"),
+                              kAll, 2, g_card_anims_off == 0 ? 0 : (g_card_anims_off == kAllCardAnims ? 1 : -1));
+        if (nv >= 0) SetAllCardAnims(nv == 0);
+
+        struct AnimRow { CardAnim a; const char* group; const char* name; const char* sub; };
+        static const AnimRow kRows[] = {
+            { CardAnim::Ritual,        "Summons",           "Ritual Summon",           "The Ritual Summon sequence" },
+            { CardAnim::Fusion,        nullptr,             "Fusion Summon",           "The Fusion Summon sequence" },
+            { CardAnim::Synchro,       nullptr,             "Synchro Summon",          "The Synchro Summon sequence" },
+            { CardAnim::Xyz,           nullptr,             "Xyz Summon",              "The Xyz Summon sequence" },
+            { CardAnim::Link,          nullptr,             "Link Summon",             "The Link Summon sequence" },
+            { CardAnim::Pendulum,      nullptr,             "Pendulum Summon",         "Two streams of light meet between the scales" },
+            { CardAnim::ToGrave,       "Leaving the field", "Sent to the Graveyard",   "The card dims and is carried to the pile" },
+            { CardAnim::Banish,        nullptr,             "Banished",                "The card is pulled into a rift" },
+            { CardAnim::BattleBreak,   nullptr,             "Destroyed in Battle",     "The card cracks and breaks apart" },
+            { CardAnim::EffectBurn,    nullptr,             "Destroyed by an Effect",  "The card goes up in flames" },
+            { CardAnim::Material,      nullptr,             "Used as Material",        "The card melts into a light in its Summon's colour" },
+            { CardAnim::ReturnHome,    nullptr,             "Returned to Hand or Deck", "A trail of light follows the card back" },
+            { CardAnim::Token,         "On the board",      "Tokens",                  "Tokens take shape out of smoke" },
+            { CardAnim::Landing,       nullptr,             "Heavy Landings",          "High Level monsters kick up dust and jolt the board" },
+            { CardAnim::AttributeGlow, nullptr,             "Attribute Glow",          "Light in the monster's Attribute colour around it" },
+            { CardAnim::Piles,         nullptr,             "Pile Height",             "Piles sink and grow smoothly as cards come and go" },
+            { CardAnim::ChainStack,    nullptr,             "Chain Stack",             "The cards on the chain pile up at the side" },
+            { CardAnim::ResolveCall,   nullptr,             "Resolve Call",            "The word Resolve appears as a chain starts to resolve" },
+            { CardAnim::FieldArt,      nullptr,             "Field Spell Art",         "The newest Field Spell's artwork covers the mat" },
+            { CardAnim::DamageNumber,  "Battle and LP",     "Damage Number",           "Damage flies from the card to the LP bar" },
+            { CardAnim::FinishingBlow, nullptr,             "Finishing Blow",          "Time slows on the hit that ends the duel" },
+            { CardAnim::DirectAttack,  nullptr,             "Direct Attacks",          "A longer lunge, and the board takes the hit" },
+            { CardAnim::LowLife,       nullptr,             "Low LP Warning",          "The screen darkens when you are nearly out of LP" },
+        };
+        for (const AnimRow& r : kRows) {
+            if (r.group) { ImGui::Dummy(ImVec2(0, S(10.0f))); sectionLabel(r.group); }
+            const int v = switchRow(r.name, r.sub, CardAnimOn(r.a));
+            if (v >= 0) SetCardAnim(r.a, v != 0);
+            // Choices about that art, not animations: All On / All Off leave them.
+            if (r.a == CardAnim::FieldArt && CardAnimOn(r.a)) {
+                // Live while dragging, saved once on release (as Turn Glow's is).
+                const int vis = sliderRow("Visibility", "field_art_str", FieldArtStrength(), true);
+                static bool vis_moved = false;
+                if (vis >= 0) { g_field_art_str = std::clamp(vis, 0, 100); vis_moved = true; }
+                if (vis_moved && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { vis_moved = false; SetFieldArtStrength(g_field_art_str); }
+                const int m = switchRow("Only My Field Spells", "Never show the opponent's artwork on your screen",
+                                        FieldArtMineOnly());
+                if (m >= 0) SetFieldArtMineOnly(m != 0);
+            }
+        }
     }
 
     ImGui::Dummy(ImVec2(0, S(0.4f)));
@@ -3407,6 +3477,12 @@ void Render(App& app, bool in_duel) {
         // These are read where the row is EMITTED, not where it is drawn: the
         // log keeps only its last 48 entries, so a filtered row that was still
         // recorded would push a real one out of the window.
+        {
+            const int nv = switchRow("Battle Log Pictures",
+                                     "Each line shows its card's picture instead of icons",
+                                     LogPicturesShown());
+            if (nv >= 0) SetLogPicturesShown(nv != 0);
+        }
         {
             const int nv = switchRow("Log Phase Markers",
                                      "The \"- MP1 -\" rows between turns",
@@ -4184,7 +4260,10 @@ void Render(App& app, bool in_duel) {
                 SetTurnGlowStrength(100);
                 SetFaceDownShown(true);
                 SetHideIpEnabled(false);
-                SetSummonAnimationsDisabled(false);
+                SetAllCardAnims(true);
+                SetFieldArtMineOnly(false);
+                SetFieldArtStrength(100);
+                SetLogPicturesShown(false);
                 SetEffectSpotlightAutoFocusDisabled(false);
                 SetCardBack(CardBack::Red);
                 SetBackgroundMode(BackgroundMode::Video);

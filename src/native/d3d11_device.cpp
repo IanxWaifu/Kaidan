@@ -2,6 +2,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "gpu_backends.hpp"
+#include "graphics.hpp"
 #include "duel_engine.hpp"
 #include "imgui_impl_dx11.h"
 #include <SDL_syswm.h>
@@ -80,7 +81,7 @@ bool MakeTarget() {
 // ResizeBuffers, so the view goes first.
 bool FitWindow() {
     int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(window, &w, &h);
+    if (!gfx::DevPicture(&w, &h)) SDL_GetWindowSizeInPixels(window, &w, &h);
     if (w <= 0 || h <= 0) return false;            // minimized: nothing to draw into
     if (w == width && h == height && target) return true;
     target.Reset();
@@ -126,7 +127,7 @@ bool Init(SDL_Window* w) {
     dxgi->SetMaximumFrameLatency(1);
     dxgiDevice = dxgi;
 
-    SDL_GetWindowSizeInPixels(w, &width, &height);
+    if (!gfx::DevPicture(&width, &height)) SDL_GetWindowSizeInPixels(w, &width, &height);
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = UINT(width > 0 ? width : 1);
     desc.Height = UINT(height > 0 ? height : 1);

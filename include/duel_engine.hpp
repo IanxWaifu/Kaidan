@@ -683,10 +683,17 @@ struct ChainLink {
                           // effect text even for engine-auto-chained triggers that
                           // never pass through a player click.
     uint8_t  act_flags = 0;  // ACT_FLAG_* above; 0 on an unpatched core
+    bool     negated   = false;  // its activation or effect was negated
 };
 
 // All cards currently on the chain (empty when no chain is building/resolving).
 const std::vector<ChainLink>& ChainLinks();
+int ChainSolvingLink();   // the link resolving now, 0 = none
+// Staged captures only.
+void DevFxChain(int con, uint32_t code, int loc, int seq);
+void DevFxSolve(int link, int stage);   // 0 negate, 1 solving, 2 solved
+void DevFxScript(const char* lua);     // run by the rules core, then the board is read back
+void DevFxToss(bool dice, int player, const std::vector<int>& v);
 
 // ── Player restrictions (MSG_PLAYER_HINT / client-hint effects) ──────────────
 // A restriction or ongoing effect a PLAYER is under, as opposed to one attached
@@ -875,6 +882,16 @@ struct MoveRecord {
 // and fills `out` if found. Searches newest-first.
 bool FindRecentMove(uint32_t code, uint8_t to_location, MoveRecord& out);
 
+// DEV ONLY (KAIDAN_DEV_FXLIVE, see screen_duel.cpp): state the screen's effects
+// read, set by hand so a capture can stage them. Nothing in a duel calls these.
+void DevFxMove(const MoveRecord& mr);
+void DevFxLp(int player, LpChange why);
+void DevFxAttack(int con, int seq, int target_seq);   // target_seq < 0 = direct
+void DevFxAttackStep();
+void DevFxWin(int winner);
+// A pick prompt carrying hint `desc`, with one card already chosen.
+void DevFxPick(uint64_t desc, uint32_t code, uint8_t con, uint8_t loc, uint32_t seq);
+
 // ── Shuffle pulses ───────────────────────────────────────────────────────────
 // Counters bumped every time the core reports that this player's hand / Deck was
 // shuffled (MSG_SHUFFLE_HAND / MSG_SHUFFLE_DECK). The duel screen remembers the
@@ -926,6 +943,15 @@ int  ConsoleErrorCount();                       // error lines currently held
 // Chain-resolution pacing: call PaceTick(dt) once per frame so paused chain
 // steps resume after their hold time. PaceActive() is true while a step is held.
 void PaceTick(float dt);
+// Whether the chain's cards are being shown at the side. While they are, every activation
+// is held long enough for its ring, and then its card, to land before play goes on.
+void SetChainCardPace(bool on);
+// The same for the word RESOLVE: while it is being shown, a chain of two or more waits for
+// it before its last link resolves.
+void SetResolveCallPace(bool on);
+// Goes up by one each time such a chain starts to resolve, and how many links it had.
+uint32_t ResolveCallSerial();
+int      ResolveCallLinks();
 bool PaceActive();
 // Every relayed message buffer fed so far has been parsed (always true off a guest).
 bool RelayInboxEmpty();
@@ -1041,6 +1067,9 @@ std::string SelectHintText();
 // tributes (the core's Fusion / Synchro / Xyz / Link material and tribute
 // hints), as opposed to targets, costs or discards.
 bool SelectIsSummonMaterial();
+// Which Summon that pick is for: 0 Tribute, 1 Link, 2 Synchro, 3 Xyz, 4 Fusion,
+// 5 Ritual (the order of dfx::Orb), -1 when it is not a material pick.
+int  SelectSummonKind();
 // The current prompt's hint as the core sent it (a string id such as 533), or
 // 0 when it carried none. Set even when strings.conf has no caption for it.
 uint64_t SelectHintDesc();
