@@ -434,6 +434,14 @@ bool      CurrentAttack(AttackAnim& out);
 // backwards — whichever arrives first opens the battle step and the other one
 // opens the damage step. Resets to 0 on the next MSG_ATTACK.
 uint8_t   AttackStage();
+// The AttackAnimId() of the last attack that was negated (MSG_ATTACK_DISABLED), 0 = none.
+uint32_t  AttackStoppedId();
+// How long the duel holds for these animations, in seconds (0 = no longer than usual):
+// an attacker thrown back, a change of control, an equip, a change of battle position.
+struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; };      // together: cards one effect destroys go at once
+void      SetAnimHolds(const AnimHolds& h);
+// Is this message buffer nothing but cards on the field being destroyed by an effect?
+bool      IsDestruction(const uint8_t* bytes, uint32_t len);
 
 
 // ── Life-point changes ───────────────────────────────────────────────────────
@@ -733,6 +741,18 @@ struct NegatePulse {
 // Move out the pulses accumulated since the last call (clears the engine list).
 void TakeNegatePulses(std::vector<NegatePulse>& out);
 
+// A card on the field that was about to be destroyed, and that its own protection
+// kept there. kind: 1 battle, 2 card effect. One-shot, like NegatePulse.
+struct CardSave { uint8_t controller, location; uint32_t sequence; int kind; };
+void TakeCardSaves(std::vector<CardSave>& out);
+// What the core says a face-up card cannot be destroyed by, out of kact_flags:
+// 0 no, 1 only sometimes, 2 always.
+int SafeFromBattle(uint32_t kact);
+int SafeFromEffects(uint32_t kact);
+int UnaffectedByEffects(uint32_t kact);      // the same: 0 no, 1 only by some effects, 2 yes
+bool HeldFromAttacking(uint32_t kact);       // an effect keeps this face-up monster from attacking
+bool HeldFromEffects(uint32_t kact);         // ... this face-up card's effects from being activated
+
 // Summon cut-ins: each Id() bumps when a monster is Special Summoned by that
 // METHOD (the duel screen plays the matching sheet on change); Code() is that
 // monster. Keyed on the actual summon method, so a GY-revived Fusion/etc. plays
@@ -786,6 +806,8 @@ const std::vector<TargetPair>& CardTargets();
 // the identical two-info_location payload. Cleared by MSG_UNEQUIP and whenever
 // either card leaves the field.
 const std::vector<TargetPair>& EquipLinks();
+// The equips made since the last call.
+void TakeNewEquips(std::vector<TargetPair>& out);
 // Bitmask of disabled field zones (MSG_FIELD_DISABLED); 0 if none. Same bit layout
 // as a SELECT_PLACE flag. The UI greys any zone whose bit is set.
 uint32_t DisabledFieldMask();
@@ -881,6 +903,9 @@ struct MoveRecord {
 // Most recent move with the given code that landed at to_location; returns true
 // and fills `out` if found. Searches newest-first.
 bool FindRecentMove(uint32_t code, uint8_t to_location, MoveRecord& out);
+// The same for one player's side only. Several copies of a card can arrive together:
+// skip = how many of them have already been told apart, newest first.
+bool FindRecentMove(uint32_t code, uint8_t to_location, uint8_t to_con, int skip, MoveRecord& out);
 
 // DEV ONLY (KAIDAN_DEV_FXLIVE, see screen_duel.cpp): state the screen's effects
 // read, set by hand so a capture can stage them. Nothing in a duel calls these.
@@ -888,6 +913,11 @@ void DevFxMove(const MoveRecord& mr);
 void DevFxLp(int player, LpChange why);
 void DevFxAttack(int con, int seq, int target_seq);   // target_seq < 0 = direct
 void DevFxAttackStep();
+void DevFxAttackStop();
+void DevFxEquip(const TargetPair& p);
+void DevFxTarget(const std::vector<TargetRef>& t);
+void DevFxNegate(int con, int loc, int seq);
+void DevFxSave(int con, int loc, int seq, int kind);
 void DevFxWin(int winner);
 // A pick prompt carrying hint `desc`, with one card already chosen.
 void DevFxPick(uint64_t desc, uint32_t code, uint8_t con, uint8_t loc, uint32_t seq);

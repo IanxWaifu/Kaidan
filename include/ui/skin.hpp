@@ -504,6 +504,17 @@ bool  DpComboItem(int idx, const char* label, bool selected,
 float DpComboItemHeight();
 void  DpComboEnd();
 
+// Up / Down on dropdowns, for the ones drawn while this is on. The last dropdown
+// opened keeps the arrow keys after its list closes (its box shows the focus
+// ring) until another one is opened. DpCombo then steps its value on its
+// own, list open or not, and returns true as if the row had been clicked.
+void  DpComboKeys(bool on);
+// For a DpComboBegin list that handles its own rows: -1 / +1 when Up / Down was
+// pressed for the CLOSED dropdown just ended, else 0. Read it after DpComboEnd.
+int   DpComboStep();
+// Was the dropdown just ended showing its list this frame?
+bool  DpComboWasOpen();
+
 // A text input in the same well. `dim` draws the text muted, for a field that is
 // present but not the point (a locked port).
 //

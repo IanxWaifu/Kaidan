@@ -572,16 +572,30 @@ bool BufferStartsStep(const std::string& hex, size_t first_byte) {
     return false;
 }
 
+// Cards destroyed together are one action, though each has a line of its own.
+bool IsDestruction(const std::string& hex) {
+    std::vector<uint8_t> b;
+    for (size_t i = 4; i + 1 < hex.size(); i += 2) {             // past the prompt serial
+        const int hi = HexNib(hex[i]), lo = HexNib(hex[i + 1]);
+        if (hi < 0 || lo < 0) return false;
+        b.push_back((uint8_t)((hi << 4) | lo));
+    }
+    return engine::IsDestruction(b.data(), (uint32_t)b.size());
+}
+
 // Build the step table. The first action does not open a second step: whatever
 // came before it (there is normally nothing) belongs with it, so step 0 is
 // never an empty-looking preamble.
 void BuildSteps(Player& p) {
     p.steps.clear();
     p.steps.push_back(0);
-    bool seen = false;
+    bool seen = false, in_run = false;
     for (size_t i = 0; i < p.recs.size(); ++i) {
         const Rec& r = p.recs[i];
-        if (r.state || !BufferStartsStep(r.text)) continue;
+        if (r.state) continue;
+        const bool run = IsDestruction(r.text), joins = run && in_run;
+        in_run = run;
+        if (joins || !BufferStartsStep(r.text)) continue;
         if (seen) p.steps.push_back(i);
         seen = true;
     }

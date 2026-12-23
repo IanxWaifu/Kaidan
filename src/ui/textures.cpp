@@ -55,6 +55,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <future>
 
 namespace fs = std::filesystem;
 
@@ -3257,6 +3258,34 @@ ImTextureID Get(uint32_t card_id, int* out_w, int* out_h) {
     return TexRef(t.id);
 }
 
+static std::unordered_map<uint32_t, std::shared_future<int>> g_link_design;      // render thread only
+static int LinkDesignOf(const std::string& path, uint32_t marks) {
+    static const struct { uint32_t bit; float x, y; } at[8] = {              // inside both designs' arrows
+        { 0x40u, 0.108f, 0.176f }, { 0x80u, 0.500f, 0.168f }, { 0x100u, 0.892f, 0.176f }, { 0x8u, 0.099f, 0.443f },
+        { 0x20u, 0.901f, 0.443f }, { 0x1u, 0.108f, 0.709f }, { 0x2u, 0.500f, 0.718f }, { 0x4u, 0.892f, 0.709f } };
+    std::vector<unsigned char> px;
+    int w = 0, h = 0;
+    if (path.empty() || !DecodeFileRGBA(path, px, w, h)) return 0;
+    const int k = std::max(1, w / 200);
+    int64_t warm = 0, n = 0;                                   // green over blue: orange has it, red does not
+    for (const auto& a : at) {
+        if (!(marks & a.bit)) continue;
+        const int cx = (int)(a.x * (float)w), cy = (int)(a.y * (float)h);
+        for (int y = std::max(0, cy - k); y <= std::min(h - 1, cy + k); ++y)
+            for (int x = std::max(0, cx - k); x <= std::min(w - 1, cx + k); ++x) {
+                const unsigned char* p = &px[((size_t)y * w + x) * 4];
+                warm += (int)p[1] - (int)p[2]; ++n;
+            }
+    }
+    return n && warm > 26 * n ? 1 : 0;
+}
+int LinkDesign(uint32_t card_id, uint32_t marks) {
+    auto it = g_link_design.find(card_id);
+    if (it == g_link_design.end())
+        it = g_link_design.emplace(card_id, std::async(std::launch::async, [path = FindFile(card_id), marks] { return LinkDesignOf(path, marks); }).share()).first;
+    return it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready ? it->second.get() : -1;
+}
+
 std::string CardArtPath(uint32_t card_id) {
     if (card_id == 0) return std::string();
     return FindFile(card_id);
@@ -4272,6 +4301,7 @@ ImTextureID GetSkin(const char* name, int* out_w, int* out_h) {
 // glGenTextures later in the same frame recycle it under an existing command.
 // Same reasoning as ReleaseUI — see the note on g_release_deferred.
 void Invalidate(uint32_t card_id) {
+    if (card_id) g_link_design.erase(card_id); else g_link_design.clear();
     if (card_id == 0) {                  // drop every card-art texture
         for (auto& kv : g_cache)
             if (kv.second.id) DeferDeleteTexture(kv.second.id);

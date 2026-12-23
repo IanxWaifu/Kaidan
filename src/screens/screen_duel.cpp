@@ -480,7 +480,8 @@ void StatRollAdvance(StatRoll& r, float dt) {
 // the jump from printed to first-queried is knowledge arriving, not a stat
 // changing, so it must not roll and must not play a sound.
 void StatDisplay(uint32_t key, uint32_t card, bool have_live,
-                 int live_atk, int live_def, int& out_atk, int& out_def) {
+                 int live_atk, int live_def, int& out_atk, int& out_def,
+                 int* turned = nullptr, float* turn_dur = nullptr, bool hold = false) {
     StatCueTick();
 
     ZoneStats& z = g_stat_rolls[key];
@@ -504,6 +505,7 @@ void StatDisplay(uint32_t key, uint32_t card, bool have_live,
     int want_a = (z.atk.t >= 0.0f) ? z.atk.to : z.atk.shown;
     int want_d = (z.def.t >= 0.0f) ? z.def.to : z.def.shown;
     bool up = false, down = false;
+    if (hold) { live_atk = want_a; live_def = want_d; }     // what changes them has not got here yet
     if (live_atk != want_a) {
         bool u = live_atk > want_a;
         z.atk.from = z.atk.shown; z.atk.to = live_atk;
@@ -520,6 +522,8 @@ void StatDisplay(uint32_t key, uint32_t card, bool have_live,
     // up and the other down, the boost wins the cue — a gain is the louder read.
     if (up)        PlayStatCue(true);
     else if (down) PlayStatCue(false);
+    if (turned)    *turned = up ? 1 : (down ? -1 : 0);
+    if (turn_dur && (up || down)) *turn_dur = StatRollDur(up);
 
     if (fresh) {
         float dt = ImGui::GetIO().DeltaTime;
@@ -555,6 +559,7 @@ struct LpRoll {
     int   from = 0, to = 0, shown = 0;
     float t = -1.0f;    // seconds into the roll; < 0 means at rest
     float dur = 0.0f;   // total seconds (= the driving cue's audible length)
+    float wait = 0.0f;  // counts down first: the light is still on its way to the bar
 };
 
 // Used when the driving cue is missing, unmeasurable, or unknown (an LP change
@@ -577,6 +582,7 @@ float LpRollDur(engine::LpChange why) {
 
 void LpRollAdvance(LpRoll& r, float dt) {
     if (r.t < 0.0f) return;
+    if (r.wait > 0.0f) { r.wait -= dt; return; }
     r.t += dt;
     if (r.dur <= 0.0f || r.t >= r.dur) { r.shown = r.to; r.t = -1.0f; return; }
     // StatEase — linear, for the reason spelled out at its definition: an eased
@@ -1579,10 +1585,19 @@ void DuelDevLandRim(float x, float y, float w, float h, int kind) {
 // was showing last frame; when the SAME card goes from face-down to face-up it
 // is turned over in place — the back squashes to its edge, the front opens out
 // from it — with a flash on the turn.
-struct ZoneFace { uint32_t id = 0; bool face_up = true; int frame = -10; bool defense = false; };
-struct FaceFlip { uint32_t key = 0; float t = 0.0f; };
+struct ZoneFace { uint32_t id = 0; bool face_up = true; int frame = -10; bool defense = false, peek = false; };
+// dur .. hit are for a change of battle position: posed = the full animation, turns = its
+// position changed, closing = it went face-down, hit = it has touched down.
+struct FaceFlip { uint32_t key = 0; float t = 0.0f, dur = 0.30f; bool posed = false, turns = true, closing = false, hit = false, peek = false; };
 static std::unordered_map<uint32_t, ZoneFace> g_zone_face;
 static std::vector<FaceFlip> g_face_flips;
+// The full animation (settings::CardAnim::FlipUp) stands clear of the table, so it is
+// drawn over every zone: queued by the cells, drawn once they are all down.
+static const float kFlipUpDur = 0.74f;
+struct FlipDraw { dfx::FlipView v; uint32_t id; int foil; bool flip180, peek; };
+static std::vector<FlipDraw> g_flip_draws;
+// Out of the Graveyard: how long the climb takes, and how far up the card gets.
+static const float kRiseDur = 0.52f, kRiseUp = 0.50f;
 static const float kFaceFlipDur = 0.30f;
 // ── ATK <-> DEF turns ────────────────────────────────────────────────────────
 // A monster changing battle position used to snap a quarter turn in one frame.
@@ -1593,6 +1608,9 @@ static const float kFaceFlipDur = 0.30f;
 // bookkeeping as the flips above — keyed by zone, found through ZoneFace.
 static std::vector<FaceFlip> g_pos_turns;
 static const float kPosTurnDur = 0.30f;
+static const float kDefendDur = 0.46f, kStrikeDur = 0.40f;     // the full animation (settings::CardAnim::Position)
+// A monster changing sides: held in its new owner's light, then drawn across.
+static const float kTakeHold = 0.36f, kTakeGo = 0.62f;
 
 // ── Hand slide ───────────────────────────────────────────────────────────────
 // When a hand's size changes, the cards that stay ease from where they were
@@ -2532,6 +2550,7 @@ void ScreenDuel::SnapToCurrentDuel() {
     atk_swing_done_ = true;
     atk_swing_on_   = false;
     atk_swing_cx_   = -1.0f;
+    atk_swing_bk_   = -1.0f;
     atk_swing_t1_   = -1.0f;
     atk_swing_con_  = 0xFF;
     atk_lift_con_   = 0xFF;
@@ -2937,6 +2956,10 @@ static constexpr float kSwLoad  = 0.266f;   // wind back out of the zone
 static constexpr float kSwLunge = 0.126f;   // strike forward
 static constexpr float kSwHold  = 0.078f;   // buried in the target
 static constexpr float kSwHome  = 0.313f;   // recoil and settle
+// A negated attack: forward into the wall, a beat against it, thrown back past its
+// own zone, and home.
+static constexpr float kBkIn = 0.118f, kBkHold = 0.046f, kBkBack = 0.190f, kBkHome = 0.290f;
+static constexpr float kBkAll = kBkIn + kBkHold + kBkBack + kBkHome;
 // Total of the strike half, used to normalise atk_swing_st_ into 0..1.
 static constexpr float kSwStrike = kSwLunge + kSwHold + kSwHome;
 // Phase boundaries as fractions of the strike half, so the renderer can keep
@@ -3066,6 +3089,12 @@ static void RimEmbersCell(ImDrawList* dl, ImVec2 mn, ImVec2 mx, float now,
     }
 }
 
+// The card standing in an attacker's zone, 0 when there is none.
+static uint32_t AttackerCode(uint8_t con, uint32_t seq) {
+    const auto& pl = duel::Current().players[con & 1];
+    return seq < 5 ? pl.monster[seq].id : seq <= 6 ? pl.extra_mon[seq - 5].id : 0u;
+}
+
 void ScreenDuel::UpdateAttackSwing() {
     // Default to "no swing this frame" and only turn it on below, so every early
     // return leaves both consumers (the zone cell and the overlay) agreeing that
@@ -3102,6 +3131,8 @@ void ScreenDuel::UpdateAttackSwing() {
         atk_swing_t0_   = t;
         atk_swing_t1_   = -1.0f;
         atk_swing_cx_   = -1.0f;
+        atk_swing_bk_   = -1.0f;
+        atk_swing_bkhit_ = false;
         atk_swing_cl_   = 0.0f;
         atk_swing_done_ = false;
         atk_swing_con_  = aa.a_controller;
@@ -3111,6 +3142,7 @@ void ScreenDuel::UpdateAttackSwing() {
         atk_swing_tcon_ = aa.t_controller;
         atk_swing_tloc_ = aa.t_location;
         atk_swing_tseq_ = aa.t_sequence;
+        atk_swing_code_ = AttackerCode(atk_swing_con_, atk_swing_seq_);
         // Seamless hand-off: if THIS is the card you were holding up when you
         // picked the attack, the swing must not re-rise from flat — it starts
         // already lifted (see the rise floor in poseAt).
@@ -3173,12 +3205,25 @@ void ScreenDuel::UpdateAttackSwing() {
     // card stays wound back and breathing the entire time. A previous revision
     // unwound after 25 seconds and that was simply wrong — a hold with no player
     // input still pending is not a leak, it is the pose.
+    // The attacker left the field before it struck: nothing is left to swing, and
+    // whatever stands in its zone now is not the card that declared this attack.
+    if (atk_swing_t1_ < 0.0f && AttackerCode(atk_swing_con_, atk_swing_seq_) != atk_swing_code_) {
+        atk_swing_done_ = true;
+        atk_swing_con_  = 0xFF;
+        atk_swing_cx_   = atk_swing_bk_ = -1.0f;
+        atk_lift_con_   = 0xFF;
+        return;
+    }
+
     if (atk_swing_t1_ < 0.0f) {
         bool stepped = (id == atk_swing_id_) && engine::AttackStage() >= 1;
         if (stepped) {
             atk_swing_t1_ = t;
             atk_swing_cx_ = -1.0f;   // a real hit overrules an unwind in progress
-        } else if (atk_swing_cx_ < 0.0f && !live) {
+        } else if (atk_swing_bk_ < 0.0f && atk_swing_cx_ < 0.0f && engine::AttackStoppedId() == id &&
+                   id == atk_swing_id_ && settings::CardAnimOn(settings::CardAnim::AttackStopped)) {
+            atk_swing_bk_ = t;
+        } else if (atk_swing_bk_ < 0.0f && atk_swing_cx_ < 0.0f && !live) {
             atk_swing_cx_  = t;
             atk_swing_cl_  = atk_swing_ld_;
             // Land flat on the mat rather than at the attack-pick's hover: the
@@ -3189,7 +3234,16 @@ void ScreenDuel::UpdateAttackSwing() {
         }
     }
 
-    if (atk_swing_cx_ >= 0.0f) {
+    if (atk_swing_bk_ >= 0.0f) {
+        if (t - atk_swing_bk_ >= kBkAll) {
+            atk_swing_done_ = true;
+            atk_swing_con_  = 0xFF;
+            atk_swing_bk_   = -1.0f;
+            atk_lift_con_   = 0xFF;
+            return;
+        }
+        atk_swing_st_ = -1.0f;      // atk_swing_ld_ stays where the wind-back had got to
+    } else if (atk_swing_cx_ >= 0.0f) {
         // Unwinding: the load curve played backwards, so the card settles home.
         float u = (t - atk_swing_cx_) / kSwHome;
         if (u >= 1.0f) {
@@ -3276,6 +3330,14 @@ void ScreenDuel::RegisterChainRing(uint32_t key, int linkno, float cx0, float cy
 //   scale p seq l r    live left and right Pendulum Scales
 //   pick p hint loc seq  a pick prompt with that card already chosen
 //   xyz p seq code m1 m2  an Xyz Summon off the monsters in zones m1 and m2
+//   stop               the attack is negated
+//   ctl p seq toseq    the other side takes that monster      trade p seq toseq   they change places
+//   equip p seq p2 seq2   the Spell/Trap in that zone equips to a monster
+//   tgt p loc seq [p2+1 seq2]   an effect targets it (and a monster)
+//   neg p loc seq n    negated: 1 it stays so, 0 no longer, 2 only its activation
+//   stat p seq atk def its live ATK and DEF
+//   det p seq k        the Xyz Monster in that zone detaches its k-th material
+//   set p k loc seq    the k-th card in the hand is Set there
 //   rec                start the capture
 static int g_dev_glow = -1;      // the "glow" op: whose row is lit
 static void DevFxLive(duel::State& st) {
@@ -3295,7 +3357,7 @@ static void DevFxLive(duel::State& st) {
             if (b < 5) bd.monster[b] = mc; else bd.extra_mon[b - 5] = mc;
         }
         else if (o == "f") bd.field = card(b, false);
-        else if (o == "s") bd.spell[b] = card(c, false);
+        else if (o == "s") { bd.spell[b] = card(c, false); bd.spell[b].face_up = d != 8; }
         else if (o == "h") bd.hand.push_back(card(b, false));
         else if (o == "mv") {
             CardInst ci;
@@ -3320,6 +3382,40 @@ static void DevFxLive(duel::State& st) {
             else if (d == 0x40) bd.extra.push_back(ci);
             engine::DevFxMove(mr);
         }
+        else if (o == "back") {                  // back p fromloc seq pos: the pile's top card returns to that Monster Zone
+            std::vector<CardInst>& v = b == 0x20 ? bd.banish : bd.grave;
+            if (!v.empty()) {
+                CardInst ci = v.back(); v.pop_back();
+                ci.face_up = !(d & 0x0A); ci.defense = (d & 0x0C) != 0;
+                engine::MoveRecord mr;
+                mr.code = ci.id; mr.from_con = mr.to_con = (uint8_t)a; mr.from_loc = (uint8_t)b; mr.from_seq = (uint32_t)v.size();
+                mr.to_loc = 0x04; mr.to_seq = (uint32_t)c; mr.reason = 0x800u; mr.from_pos = 1u;
+                (c < 5 ? bd.monster[c] : bd.extra_mon[c - 5]) = ci;
+                engine::DevFxMove(mr);
+            }
+        }
+        else if (o == "det") {
+            CardInst& h = b < 5 ? bd.monster[b] : bd.extra_mon[b - 5];
+            if ((size_t)c < h.overlays.size()) {
+                engine::MoveRecord mr;
+                mr.code = h.overlays[(size_t)c]; mr.from_con = mr.to_con = (uint8_t)a; mr.from_loc = 0x84; mr.from_seq = (uint32_t)b;
+                mr.to_loc = 0x10; mr.to_seq = (uint32_t)bd.grave.size(); mr.reason = 0x80u; mr.from_pos = 1u;
+                h.overlays.erase(h.overlays.begin() + c);
+                bd.grave.push_back(card((int)mr.code, false));
+                engine::DevFxMove(mr);
+            }
+        }
+        else if (o == "set") {
+            if ((size_t)b < bd.hand.size()) {
+                CardInst ci = bd.hand[(size_t)b]; bd.hand.erase(bd.hand.begin() + b);
+                ci.face_up = false; ci.defense = c == 0x04;
+                engine::MoveRecord mr;
+                mr.code = ci.id; mr.from_con = mr.to_con = (uint8_t)a; mr.from_loc = 0x02; mr.from_seq = (uint32_t)b;
+                mr.to_loc = (uint8_t)c; mr.to_seq = (uint32_t)d; mr.from_pos = 1u;
+                (c == 0x04 ? bd.monster[d] : bd.spell[d]) = ci;
+                engine::DevFxMove(mr);
+            }
+        }
         else if (o == "xyz") {
             CardInst host = card(c, false);
             auto note = [&](uint32_t code, uint8_t fl, int fs, uint8_t fp, uint8_t tl, uint32_t why) {
@@ -3334,12 +3430,80 @@ static void DevFxLive(duel::State& st) {
                 host.overlays.push_back(mc.id);
                 mc = CardInst{};
             }
-            bd.monster[b] = host;
+            (b < 5 ? bd.monster[b] : bd.extra_mon[b - 5]) = host;
             note((uint32_t)c, 0x40, 0, 1, 0x04, 0x800u);
         }
         else if (o == "lp")   { st.players[a & 1].life = b; engine::DevFxLp(a, (engine::LpChange)c); }
         else if (o == "atk")  engine::DevFxAttack(a, b, c);
         else if (o == "hit")  engine::DevFxAttackStep();
+        else if (o == "stop") engine::DevFxAttackStop();
+        else if (o == "equip") engine::DevFxEquip({ (uint8_t)a, 0x08, (uint32_t)b, (uint8_t)c, 0x04, (uint32_t)d });
+        else if (o == "ctl" || o == "trade") {   // trade: the two change places
+            auto slot = [&](int pl, int q) -> CardInst& { return q < 5 ? st.players[pl].monster[q] : st.players[pl].extra_mon[q - 5]; };
+            CardInst &x = slot(a, b), &y = slot(1 - a, c);
+            auto note = [&](const CardInst& ci, int fp, int fs, int ts) {
+                engine::MoveRecord mr;
+                mr.code = ci.id; mr.from_con = (uint8_t)fp; mr.to_con = (uint8_t)(1 - fp); mr.from_loc = mr.to_loc = 0x04;
+                mr.from_seq = (uint32_t)fs; mr.to_seq = (uint32_t)ts; mr.from_pos = !ci.face_up ? 8u : (ci.defense ? 4u : 1u);
+                engine::DevFxMove(mr);
+            };
+            note(x, a, b, c);
+            if (o == "trade") note(y, 1 - a, c, b); else y = CardInst{};
+            std::swap(x, y);
+        }
+        else if (o == "st" || o == "stx") {      // st p loc seq toloc toseq: any card on the field changes sides; stx: the two swap
+            auto slot = [&](int pl, int l, int q) -> CardInst& {
+                Board& w = st.players[pl];
+                return l == 0x08 ? (q == 5 ? w.field : w.spell[q]) : (q < 5 ? w.monster[q] : w.extra_mon[q - 5]); };
+            CardInst &x = slot(a, b, c), &y = slot(1 - a, d, e);
+            auto note = [&](CardInst& ci, int fp, int fl, int fs, int tl, int ts) {
+                engine::MoveRecord mr;
+                mr.code = ci.id; mr.from_con = (uint8_t)fp; mr.to_con = (uint8_t)(1 - fp); mr.from_loc = (uint8_t)fl; mr.to_loc = (uint8_t)tl;
+                mr.from_seq = (uint32_t)fs; mr.to_seq = (uint32_t)ts; mr.from_pos = !ci.face_up ? 8u : (ci.defense ? 4u : 1u);
+                if (tl == 0x08) ci.defense = false;
+                engine::DevFxMove(mr);
+            };
+            note(x, a, b, c, d, e);
+            if (o == "stx") note(y, 1 - a, d, e, b, c); else y = CardInst{};
+            std::swap(x, y);
+        }
+        else if (o == "tgt")  { std::vector<engine::TargetRef> v{ { (uint8_t)a, (uint8_t)b, (uint32_t)c } }; if (d) v.push_back({ (uint8_t)(d - 1), 0x04, (uint32_t)e }); engine::DevFxTarget(v); }
+        else if (o == "prot") duel::EngineSetActFlags(a, b, c, 0x8000u | (uint32_t)d);   // 16 battle, 32 effects, 64 / 128 only sometimes
+        else if (o == "save") engine::DevFxSave(a, b, c, d);
+        else if (o == "own")  duel::EngineSetOwner(a, b, c, d);
+        else if (o == "marks") duel::EngineSetLinkMarks(a, b, c, d);
+        else if (o == "sum") {                   // sum p seq code pos fromloc: Summoned from the hand (2), Extra Deck (64) or back row (8)
+            CardInst mc = card(c, (d & 15) == 4); if (const Card* cd = card_db::Find((uint32_t)c)) { mc.cur_type = cd->type_raw; mc.cur_attr = cd->attr_raw; mc.cur_atk = cd->atk; mc.base_atk = cd->atk; }
+            mc.cur_type |= d & 16 ? TYPE_AMBUSH : d & 32 ? TYPE_MANIFEST : d & 64 ? TYPE_ASTRAL : 0u;      // no card has these yet: pos + 16, 32 or 64
+            engine::MoveRecord mr;
+            mr.code = (uint32_t)c; mr.from_con = mr.to_con = (uint8_t)a; mr.from_loc = (uint8_t)e; mr.from_seq = e == 8 ? (uint32_t)b : 0u;
+            mr.to_loc = 0x04; mr.to_seq = (uint32_t)b; mr.reason = 0x800u; mr.from_pos = 1u;
+            if (e == 8) bd.spell[b] = CardInst{};
+            (b < 5 ? bd.monster[b] : bd.extra_mon[b - 5]) = mc;
+            engine::DevFxMove(mr);
+        }
+        else if (o == "astral") {                // astral p seq code: the one there goes under `code`, which comes up from the pile if it is in it
+            CardInst& h = b < 5 ? bd.monster[b] : bd.extra_mon[b - 5];
+            h.astralay.erase(std::remove(h.astralay.begin(), h.astralay.end(), (uint32_t)c), h.astralay.end());
+            h.astralay.push_back(h.id); h.id = (uint32_t)c; h.cur_code = 0; h.cur_atk = -1;
+        }
+        else if (o == "wipe") {                  // wipe p rows: 1 its monsters, 2 its Spells and Traps, 3 both, all destroyed at once
+            auto kill = [&](CardInst& ci, int loc, int seq) {
+                if (!ci.id) return;
+                engine::MoveRecord mr;
+                mr.code = ci.id; mr.from_con = mr.to_con = (uint8_t)a; mr.from_loc = (uint8_t)loc; mr.from_seq = (uint32_t)seq;
+                mr.to_loc = 0x10; mr.to_seq = (uint32_t)bd.grave.size(); mr.reason = 0x41u; mr.from_pos = !ci.face_up ? 8u : (ci.defense ? 4u : 1u);
+                CardInst g = ci; g.face_up = true; g.defense = false; ci = CardInst{};
+                bd.grave.push_back(g); engine::DevFxMove(mr);
+            };
+            for (int i = 0; i < 7; ++i) if (b & 1) kill(i < 5 ? bd.monster[i] : bd.extra_mon[i - 5], 0x04, i);
+            for (int i = 0; i < 5; ++i) if (b & 2) kill(bd.spell[i], 0x08, i);
+        }
+        else if (o == "neg")  { if (d == 2) engine::DevFxNegate(a, b, c); else duel::EngineSetNegated(a, b, c, d != 0); }
+        else if (o == "stat") {                  // stat p seq atk def
+            const CardInst& mc = b < 5 ? bd.monster[b] : bd.extra_mon[b - 5]; const Card* cd = card_db::Find(mc.id);
+            if (cd) duel::EngineSetMonsterLive(a, b, mc.id, cd->type_raw, cd->attr_raw, 0, cd->level, -1, c, d, cd->atk, cd->def);
+        }
         else if (o == "deck") bd.deck.resize(std::min(bd.deck.size(), (size_t)b));
         else if (o == "pick") {                  // pick p hint loc seq
             const uint32_t id = c == 0x02 ? (d < (int)bd.hand.size() ? bd.hand[d].id : 0) : bd.monster[d].id;
@@ -3379,6 +3543,14 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
     // blank the attacker's zone and the overlay pass reads it to paint the
     // moving card, and they must see the same frame.
     DevFxLive(duel::Current());
+    {
+        auto hold = [](settings::CardAnim a, float s) { return settings::CardAnimOn(a) ? s : 0.0f; };
+        const float sp = settings::CardSpeedScale();
+        engine::SetAnimHolds({ hold(settings::CardAnim::AttackStopped, 0.62f), hold(settings::CardAnim::Control, (kTakeHold + kTakeGo) / sp + 0.24f),
+                               hold(settings::CardAnim::Equip, 1.25f), hold(settings::CardAnim::Position, 0.56f / sp), hold(settings::CardAnim::FlipUp, kFlipUpDur / sp + 0.10f),
+                               hold(settings::CardAnim::Revive, (kRiseDur + 0.50f) / sp), hold(settings::CardAnim::Unbanish, 0.80f / sp + 0.10f),
+                               hold(settings::CardAnim::LifeGain, dfx::kLifeFly / sp + 0.30f), settings::CardAnimOn(settings::CardAnim::BoardWipe) });
+    }
     UpdateAttackSwing();
     // Roll the hand-card blocker: this frame starts collecting, and every zone
     // hit test below reads what the hand covered LAST frame. Done at the very top
@@ -3452,12 +3624,39 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             uint32_t zkey = ((uint32_t)np.controller << 16) |
                             (((uint32_t)np.location & 0xFF) << 8) |
                             (np.sequence & 0xFF);
-            neg_pulse_[zkey] = now + 0.70f;    // stamp/gray window
+            const bool drain = settings::CardAnimOn(settings::CardAnim::Negated);
+            neg_pulse_[zkey] = now + (drain ? 1.00f : 0.70f);    // stamp/gray window
             if (NegZapFresh(zkey, now)) {
+                if (drain) dfx::StartMoment(dfx::Moment::Negate, zkey);
                 neg_shake_[zkey] = now + 0.40f;    // shake window
                 sfx::Play(sfx::Id::Negate);
             }
         }
+        // Protection doing its work. In a battle it waits for the blow to land.
+        static struct { uint32_t key; int kind; float t; } s_saves[16];
+        static int s_nsaves = 0;
+        std::vector<engine::CardSave> saves;
+        engine::TakeCardSaves(saves);
+        if (!settings::CardAnimOn(settings::CardAnim::Barrier)) { saves.clear(); s_nsaves = 0; }
+        for (const auto& sv : saves)
+            if (s_nsaves < 16) s_saves[s_nsaves++] = { ((uint32_t)sv.controller << 16) | ((uint32_t)sv.location << 8) | (sv.sequence & 0xFF), sv.kind, now };
+        const bool coming = atk_swing_on_ && !atk_swing_done_ && atk_swing_cx_ < 0.0f && atk_swing_bk_ < 0.0f && atk_swing_st_ < kSwHitU;
+        int keep = 0;
+        for (int i = 0; i < s_nsaves; ++i) {
+            if (s_saves[i].kind == 1 && coming && now - s_saves[i].t < 1.2f && now >= s_saves[i].t) { dfx::WardHold(s_saves[i].key); s_saves[keep++] = s_saves[i]; continue; }
+            dfx::WardSave(s_saves[i].key, s_saves[i].kind, (int)(s_saves[i].key >> 16) == me);
+        }
+        s_nsaves = keep;
+        std::vector<engine::TargetPair> eqs;
+        engine::TakeNewEquips(eqs);
+        if (settings::CardAnimOn(settings::CardAnim::Equip))
+            for (const auto& q : eqs) {
+                const CardInst* ec = duel::FieldCard(q.c1, q.l1 & 0x7F, (int)q.s1);
+                const Card* ed = ec ? card_db::Find(ec->id) : nullptr;
+                const uint32_t ty = ed ? ed->type_raw : 0u;
+                auto key = [](uint8_t con, uint8_t loc, uint32_t seq) { return ((uint32_t)con << 16) | ((uint32_t)(loc & 0x7F) << 8) | (seq & 0xFF); };
+                dfx::StartEquip(key(q.c1, q.l1, q.s1), key(q.c2, q.l2, q.s2), (ty & TYPE_MONSTER) ? 2 : (ty & 0x4u) ? 1 : 0);
+            }
     }
 
     // ── Card-selection from a non-hand location → open the pile browser ───────
@@ -3644,6 +3843,77 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         for (int k = 0; k < 4; ++k) g_pv_q[k] = pv_q[k];
     };
 
+    // How foreshortened the table is where that zone lies (1 = seen from above).
+    auto table_tilt = [&](float x, float y) {
+        ImVec2 zq[4];
+        if (!DuelZoneQuadNear(x, y, zq, nullptr, nullptr)) return 1.0f;
+        const float qw = (std::fabs(zq[1].x - zq[0].x) + std::fabs(zq[2].x - zq[3].x)) * 0.5f, qh = (std::fabs(zq[3].y - zq[0].y) + std::fabs(zq[2].y - zq[1].y)) * 0.5f;
+        return qw > 1.0f ? std::clamp(qh / (qw * 1.457f), 0.40f, 1.0f) : 1.0f; };
+
+    // ── Link arrows ───────────────────────────────────────────────────────────
+    // What a Link card at (con, loc, seq) points to, arrow by arrow (dfx::LinkView's
+    // order), as the core has it: a Link in the Monster Zones, or one that is being used as
+    // a Spell in the Spell & Trap Zones, whose upper arrows point at the monsters. Of the
+    // Spell & Trap Zones themselves only those that hold a Link count as pointed to.
+    static const uint32_t kArrowBit[8] = { 0x40u, 0x80u, 0x100u, 0x8u, 0x20u, 0x1u, 0x2u, 0x4u };
+    auto arrow_bits = [](uint32_t core) { uint8_t m = 0; for (int i = 0; i < 8; ++i) if (core & kArrowBit[i]) m |= (uint8_t)(1u << i); return m; };
+    auto arrows_of = [&](const CardInst* k, uint8_t loc) -> uint8_t {      // the ones it has right now
+        if (!k || !k->face_up) return 0;
+        if (k->cur_marks >= 0) return arrow_bits((uint32_t)k->cur_marks);
+        const Card* d = loc == 0x04 ? card_db::Find(k->id) : nullptr;
+        return d && (d->type_raw & TYPE_LINK) ? arrow_bits(d->link_markers) : (uint8_t)0; };
+    auto arrow_to = [&](int con, uint8_t loc, uint32_t seq, int arrow, int& c2, uint8_t& l2, uint32_t& s2) {
+        static const int col[8] = { -1, 0, 1, -1, 1, -1, 0, 1 }, row[8] = { 1, 1, 1, 0, 0, -1, -1, -1 };
+        c2 = con; l2 = 0x04;
+        if (loc == 0x04 && seq >= 5) {
+            const int x = (seq == 5 ? 1 : 3) + col[arrow];
+            if (row[arrow] == 0) return false;
+            if (row[arrow] > 0) { c2 = 1 - con; s2 = (uint32_t)(4 - x); }      // theirs run the other way
+            else                s2 = (uint32_t)x;
+            return true;
+        }
+        const int x = (int)seq + col[arrow], up = row[arrow] + (loc == 0x08 ? 0 : 1);      // 0 the Spell & Trap row, 1 the monsters, 2 the Extra Monster Zones
+        if (seq > 4 || x < 0 || x > 4 || up < 0) return false;
+        s2 = (uint32_t)x;
+        if (up == 2) { if (x != 1 && x != 3) return false; s2 = x == 1 ? 5u : 6u; }
+        if (up == 0) { l2 = 0x08; return arrows_of(duel::FieldCard(con, 0x08, x), 0x08) != 0; }
+        return true; };
+    auto card_at = [&](int con, uint8_t loc, uint32_t seq) -> const CardInst* {
+        const CardInst* k = duel::FieldCard(con, loc, (int)seq);
+        return k || loc != 0x04 || seq < 5 ? k : duel::FieldCard(1 - con, 0x04, (int)(11u - seq)); };      // the Extra Monster Zones are shared
+    auto link_view = [&](int con, uint8_t loc, uint32_t seq, uint8_t marks, dfx::LinkView& v) {
+        v = {};
+        if (!marks) return false;
+        v.key = ((uint32_t)con << 16) | ((uint32_t)loc << 8) | seq; v.flip = con != me; v.marks = marks;
+        if (const CardInst* k = duel::FieldCard(con, loc, (int)seq))
+            if (const Card* d = card_db::Find(k->id)) v.design = textures::LinkDesign(k->id, d->link_markers) == 1 ? 1 : 0;
+        for (int i = 0; i < 8; ++i) {
+            int c2; uint8_t l2; uint32_t s2; float zx, zy;
+            if (!(marks & (1u << i)) || !arrow_to(con, loc, seq, i, c2, l2, s2) || !zone_src((uint8_t)c2, l2, s2, zx, zy)) continue;
+            v.there |= (uint8_t)(1u << i);
+            const CardInst* k = card_at(c2, l2, s2);
+            if (k) v.full |= (uint8_t)(1u << i);
+            standing_quad(zx, zy, cw, ch, true, k ? k->id : 0u, !k || !k->face_up, k && k->defense, v.z[i]);
+        }
+        return true; };
+    // A card has come to rest in (con, loc, seq).
+    auto links_told = [&](int con, uint8_t loc, uint32_t seq) {
+        dfx::LinkView v;
+        const uint8_t own = arrows_of(duel::FieldCard(con, loc, (int)seq), loc);
+        if (link_view(con, loc, seq, own, v)) dfx::LinkLit(v);
+        if (loc == 0x08 && !own) return;                       // a Spell or Trap: nothing points to it
+        for (int pl = 0; pl < 2; ++pl)
+            for (int q = 0; q < 12; ++q) {
+                const uint8_t  l = q < 7 ? 0x04 : 0x08;
+                const uint32_t z = (uint32_t)(q < 7 ? q : q - 7);
+                const uint8_t  has = pl == con && l == loc && z == seq ? (uint8_t)0 : arrows_of(duel::FieldCard(pl, l, (int)z), l);
+                for (int i = 0; i < 8; ++i) {
+                    int c2; uint8_t l2; uint32_t s2;
+                    if (!(has & (1u << i)) || !arrow_to(pl, l, z, i, c2, l2, s2) || l2 != loc) continue;
+                    if (((c2 == con && s2 == seq) || (loc == 0x04 && s2 >= 5 && c2 != con && 11u - s2 == seq)) && link_view(pl, l, z, has, v)) dfx::LinkLit(v, i);
+                }
+            } };
+
     // ── Field-arrival detection (BEFORE drawing any zone) ─────────────────────
     // Detect cards that newly appeared in a board zone since last frame and spawn
     // a fly-in animation. Running this BEFORE the cells are drawn means the cell's
@@ -3674,6 +3944,10 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                                  (((uint32_t)dst_loc & 0xFF) << 8) |
                                  (dst_seq & 0xFFu);
                 overlay_prev_.erase(ozkey);
+                // An Astral Monster coming up from the pile under this very zone: it has
+                // not been anywhere, so nothing flies.
+                const auto pile = astralay_prev_.find(ozkey);
+                if (pile != astralay_prev_.end() && std::find(pile->second.begin(), pile->second.end(), newid) != pile->second.end()) return;
             }
             MoveAnim m;
             m.id = newid;
@@ -3710,6 +3984,26 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 uint32_t ttype = (occ && occ->cur_type) ? occ->cur_type : 0u;
                 if (!ttype) { const Card* tcd = card_db::Find(newid); if (tcd) ttype = tcd->type_raw; }
                 is_token = (ttype & TYPE_TOKEN) != 0;
+                if (face_up && !is_token)
+                    m.look = (ttype & TYPE_AMBUSH)   && settings::CardAnimOn(settings::CardAnim::Ambush)   ? 1
+                           : (ttype & TYPE_MANIFEST) && settings::CardAnimOn(settings::CardAnim::Manifest) ? 2
+                           : (ttype & TYPE_ASTRAL)   && settings::CardAnimOn(settings::CardAnim::Astral)   ? 3 : 0;
+            }
+            // ── It changed sides ──────────────────────────────────────────
+            // Only a card that was lying in that zone a frame ago: the record alone
+            // can be an old one. Spells, Traps, Field Spells and scales change hands too
+            // (Duel.SwapControlST), and a monster can end up in the other side's back row.
+            if (got_mr && settings::CardAnimOn(settings::CardAnim::Control) && (mr.from_loc == 0x04 || mr.from_loc == 0x08) &&
+                (mr.from_con & 1) != pl && mr.to_seq == dst_seq) {
+                const auto was = g_zone_face.find(ZoneKey(mr.from_con & 1, mr.from_loc, mr.from_seq));
+                m.take = was != g_zone_face.end() && was->second.id == newid && was->second.frame >= ImGui::GetFrameCount() - 2;
+                if (m.take) {
+                    is_token = false;
+                    m.turn0 = was->second.defense ? 1.0f : 0.0f;
+                    m.turn1 = defense ? 3.0f : 2.0f;
+                    auto k = [](int con, uint32_t loc, uint32_t seq) { return ((uint32_t)con << 16) | (loc << 8) | (seq & 0xFFu); };
+                    neg_prev_[k(pl, dst_loc, dst_seq)] = neg_prev_[k(mr.from_con & 1, mr.from_loc, mr.from_seq)];    // already negated: nothing new
+                }
             }
             if (is_token) {
                 sx = ex; sy = ey;       // born here; no travel
@@ -3760,6 +4054,44 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             // Summoned with materials: it waits for the last of their orbs to land.
             if (dst_loc == 0x04 && !m.pop)
                 m.t = std::min(m.t, -std::min(dfx::OrbsLeft(), 0.60f / settings::CardSpeedScale()));
+            // ── Manifest ──────────────────────────────────────────────────
+            // It does not come from anywhere: wherever it was, it rises out of a mist
+            // in the zone itself.
+            if (m.look == 2 && !m.take) {
+                m.formed = true; m.sx = m.ex; m.sy = m.ey;
+                m.dur = 1.30f / settings::CardSpeedScale();
+            }
+            // ── Out of the Graveyard, or back from banishment ─────────────
+            const bool from_pile = got_mr && !is_token && !m.take && !m.formed && !(mr.from_loc & 0x80) && (dst_loc == 0x04 || dst_loc == 0x08);
+            if (from_pile && mr.from_loc == 0x10 && dst_loc == 0x04 && settings::CardAnimOn(settings::CardAnim::Revive)) {
+                const float climb = kRiseDur / settings::CardSpeedScale();
+                float before = 0.0f;                              // the pile lets them out one at a time
+                for (const MoveAnim& o : move_anims_)
+                    if (o.rise && o.t < 0.0f && std::fabs(o.sx - sx) < 2.0f) before = std::max(before, -o.t - climb * 0.45f);
+                m.rise = true; m.wait = climb;
+                m.t = std::min(m.t - climb, -before - climb);
+                ImVec2 zq[4], zc, zs;
+                if (DuelZoneQuadNear(sx, sy, zq, &zc, &zs)) {
+                    m.has_src_geom = true; m.src_size = zs;
+                    for (int k = 0; k < 4; ++k) m.src_off[k] = ImVec2(zq[k].x - zc.x, zq[k].y - zc.y);
+                    m.sx = zc.x; m.sy = zc.y;
+                }
+                standing_quad(sx, sy, cw, ch, true, newid, !face_up, false, zq);
+                dfx::WellOpen(zq, climb, -m.t - climb, newid * 31u + dst_seq);
+                m.sy -= (m.has_src_geom ? m.src_size.y : ch) * kRiseUp;
+            }
+            if (from_pile && mr.from_loc == 0x20 && settings::CardAnimOn(settings::CardAnim::Unbanish)) {
+                ImVec2 q[4];
+                standing_quad(ex, ey, cw, ch, true, newid, !face_up, defense, q);
+                m.ghost = true;
+                m.t = -dfx::RiftOut(newid, face_up, pl != me, q, sx, sy); m.dur = 0.001f;
+            }
+            if (m.take) {
+                m.wait = kTakeHold / settings::CardSpeedScale();
+                m.t = -m.wait; m.dur = kTakeGo / settings::CardSpeedScale();
+                m.hold_at_src = true;
+                m.look = 0;                                    // it is here already: only its holder changes
+            }
             m.face_up = face_up;
             m.defense = defense;
             m.flip180 = (pl != me);  // opponent's cards animate facing away
@@ -3886,10 +4218,13 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         // Generic for every pile (GY / banished / deck / Extra Deck): a card that
         // newly appears in the pile flies in from where it left (its last on-screen
         // spot, else the field zone the engine reports, else the hand).
+        struct Wiped { size_t move; uint32_t exit; float x, y; };
+        std::vector<Wiped> wiped;                                 // cards on the field an effect has just destroyed
         auto spawn_pile_moves = [&](int player, int kind, const std::vector<CardInst>& pile,
                                     int& seen, float px, float py, uint8_t dest_loc,
                                     bool face_up, float from_cx, float from_cy) {
             int n = (int)pile.size();
+            std::unordered_map<uint32_t, int> told;               // copies of each card already matched to their own move
             auto spawn_one = [&](int idx, bool force_under) {
                 if (!zones_primed_ || px == 0) return;       // pile centre not known yet
                 if (idx < 0 || idx >= n) return;
@@ -3904,7 +4239,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 bool got = false;
                 bool from_zone = false;   // the source above is a real board zone
                 engine::MoveRecord mr;
-                if (engine::FindRecentMove(pile[idx].id, dest_loc, mr) && mr.to_con == player) {
+                if (engine::FindRecentMove(pile[idx].id, dest_loc, (uint8_t)player, told[pile[idx].id]++, mr)) {
                     float zx, zy;
                     if (zone_src(mr.from_con, mr.from_loc, mr.from_seq, zx, zy)) {
                         sx = zx; sy = zy; from_zone = true;
@@ -3973,6 +4308,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     ck.face_up = (mr.from_pos & 0x0Au) == 0;
                     ck.flip180 = (player != me);
                     ck.tx = px; ck.ty = py;
+                    ck.key = ((uint32_t)(mr.from_con & 1) << 16) | 0x0400u | (mr.from_seq & 0xFFu);
                     card_cracks_.push_back(ck);
                     // It broke: its pieces travel, not the whole card again.
                     m.ghost = true;
@@ -3992,9 +4328,12 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     const bool on_board = (fl == 0x04 || fl == 0x08);
                     const bool in_hand  = (fl == 0x02);
                     const bool mat  = (mr.reason & 0x9u) == 0x8u;      // MATERIAL, and not destroyed
-                    const bool sent = !mat && dest_loc != 0x20 && !((on_board || in_hand) && (mr.reason & 0x1u));
-                    const dfx::Exit how = (dest_loc == 0x20) ? dfx::Exit::Banish : dfx::Exit::Fire;
+                    // Discarded: it crumbles to ash on its way.
+                    const bool ash  = !mat && in_hand && dest_loc == 0x10 && !(mr.reason & 0x1u) && settings::CardAnimOn(settings::CardAnim::Discard);
+                    const bool sent = !mat && !ash && dest_loc != 0x20 && !((on_board || in_hand) && (mr.reason & 0x1u));
+                    const dfx::Exit how = (dest_loc == 0x20) ? dfx::Exit::Banish : ash ? dfx::Exit::Ash : dfx::Exit::Fire;
                     const bool plays = settings::CardAnimOn(mat                        ? settings::CardAnim::Material
+                                                          : ash                        ? settings::CardAnim::Discard
                                                           : sent                       ? settings::CardAnim::ToGrave
                                                           : how == dfx::Exit::Banish ? settings::CardAnim::Banish
                                                                                      : settings::CardAnim::EffectBurn);
@@ -4023,13 +4362,32 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                                 m.hold_at_src = true;
                                 m.wait = 0.13f / settings::CardSpeedScale();
                                 m.t = -m.wait;
-                            }
+                            } else if (fl == 0x20 && settings::CardAnimOn(settings::CardAnim::Unbanish))
+                                m.t = -dfx::RiftOpen(sx, sy, cw * 0.5f, m.id);
                         } else {
-                            dfx::CardExit(how, pile[idx].id, !fdown, !mine, q, px, py, 0.0f, gdy);
+                            const float after = dfx::CardExit(how, pile[idx].id, !fdown, !mine, q, px, py, 0.0f, gdy);
+                            if (on_board && how == dfx::Exit::Fire) wiped.push_back({ move_anims_.size(), dfx::LastExit(), sx, sy });
                             m.ghost = true;
-                            m.t   = -dfx::CardExitHold(how);
+                            m.t   = -dfx::CardExitHold(how) - after;
                             m.dur = 0.001f;
                         }
+                    }
+                }
+                // An Xyz Material detached from a monster that is still there is drawn out from
+                // under it and burned. When the monster itself has gone, by rule, they just fly.
+                else if ((mr.from_loc & 0x80) && from_zone && !(mr.reason & 0x400u) && (to_grave || dest_loc == 0x20) &&
+                         settings::CardAnimOn(settings::CardAnim::Detach)) {
+                    const CardInst* host = duel::FieldCard(mr.from_con, 0x04, (int)mr.from_seq);
+                    float zx, zy;
+                    bool landing = false;                          // still on its own way in: nothing to be drawn out from under
+                    for (const MoveAnim& o : move_anims_)
+                        landing |= o.t < o.dur && (o.dst_loc & 0xFF) == 0x04 && o.dst_con == (mr.from_con & 1) && o.dst_seq == mr.from_seq;
+                    if (host && host->id && host->face_up && !landing && zone_src(mr.from_con, 0x04, mr.from_seq, zx, zy)) {
+                        ImVec2 q[4];
+                        standing_quad(zx, zy, cw, ch, true, host->id, false, host->defense, q);
+                        m.ghost = true;
+                        m.t   = -dfx::SpendMaterial(pile[idx].id, (mr.from_con & 1) != me, q, px, py);
+                        m.dur = 0.001f;
                     }
                 }
                 m.face_up = face_up;   // GY/banish show art in flight; deck/extra show the back
@@ -4069,7 +4427,6 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             seen = n;
         };
         for (int pl = 0; pl < 2; ++pl) {
-            if (pl == foe && st.no_opponent) break;
             Board&  bd  = st.players[pl];
             float   hcy = (pl == me) ? your_hand_cy : opp_hand_cy;
             // dest-location codes: GY 0x10, banished 0x20, deck 0x01, Extra 0x40.
@@ -4077,6 +4434,30 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             spawn_pile_moves(pl, 1, bd.banish, seen_banish_[pl], banish_pile_x_[pl], banish_pile_y_[pl], 0x20, true,  hand_cx, hcy);
             spawn_pile_moves(pl, 2, bd.deck,   seen_deck_[pl],   deck_pile_x_[pl],   deck_pile_y_[pl],   0x01, false, hand_cx, hcy);
             spawn_pile_moves(pl, 3, bd.extra,  seen_extra_[pl],  extra_pile_x_[pl],  extra_pile_y_[pl],  0x40, true,  hand_cx, hcy);   // face-up so you see what returns
+        }
+        // ── Three or more destroyed at once ───────────────────────────────────
+        // One wave goes out from the card that did it (or from their middle, if that is
+        // not on the field), and each stands until it gets there.
+        if (wiped.size() >= 3 && settings::CardAnimOn(settings::CardAnim::BoardWipe)) {
+            float ox = 0.0f, oy = 0.0f, reach = 1.0f;
+            for (const Wiped& w : wiped) { ox += w.x / (float)wiped.size(); oy += w.y / (float)wiped.size(); }
+            const int solving = engine::ChainSolvingLink();
+            for (const engine::ChainLink& l : engine::ChainLinks()) {
+                float zx, zy;
+                if (l.link == solving && ((l.location & 0x7F) == 0x04 || (l.location & 0x7F) == 0x08) && zone_src(l.controller, (uint8_t)(l.location & 0x7F), l.sequence, zx, zy)) { ox = zx; oy = zy; }
+            }
+            const float tilt = table_tilt(fx + fw * 0.5f, fy + fh * 0.5f);
+            for (const Wiped& w : wiped) reach = std::max(reach, std::sqrt((w.x - ox) * (w.x - ox) + (w.y - oy) * (w.y - oy) / (tilt * tilt)));
+            dfx::WipeStart(ox, oy, reach + cw * 0.45f, tilt);
+            dfx::Jolt(S(3.0f) + S(0.5f) * (float)std::min<size_t>(wiped.size(), 8), 0.0f, 1.0f);
+            for (const Wiped& w : wiped) {
+                const float wait = dfx::WipeReach(w.x, w.y);
+                dfx::DelayExit(w.exit, wait);
+                if (w.move < move_anims_.size()) move_anims_[w.move].t -= wait;
+            }
+        } else if (wiped.size() == 2 && settings::CardAnimOn(settings::CardAnim::BoardWipe)) {      // two go one on the heels of the other
+            dfx::DelayExit(wiped[1].exit, 0.18f);
+            if (wiped[1].move < move_anims_.size()) move_anims_[wiped[1].move].t -= 0.18f;
         }
 
         zones_primed_ = true;
@@ -4114,6 +4495,9 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     else          sfx::PlayPileCue(cue == 1);
                 }
             }
+            // An Astral Monster stacked under another has reached it: it goes in as a violet echo.
+            if (was_flying && m.t >= m.dur && m.look == 4)
+                dfx::StartMoment(dfx::Moment::AstralUnder, ((uint32_t)m.dst_con << 16) | 0x0400u | (m.dst_seq & 0xFFu), 0.0f, m.dst_con == me, m.id);
             // Touched down this frame → leave a landing pulse. Tokens have their
             // own pop, deck-bottom tucks land out of sight, and materials land
             // underneath a host, so those three stay quiet.
@@ -4122,6 +4506,32 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 int kind = 0;
                 if (dl7 == 0x04)      kind = m.face_up ? 2 : 1;
                 else if (dl7 == 0x08) kind = 1;
+                const uint32_t lkey = ((uint32_t)m.dst_con << 16) | ((uint32_t)dl7 << 8) | (m.dst_seq & 0xFFu);
+                // The night has come to its zone: now it becomes the card.
+                if (m.look == 3 && !m.formed && !m.ghost) {
+                    m.formed = true; m.sx = m.ex; m.sy = m.ey; m.has_src_geom = false; m.rise = false;
+                    m.t = 0.0f; m.dur = 0.92f / settings::CardSpeedScale();
+                    continue;
+                }
+                if ((dl7 == 0x04 || (dl7 == 0x08 && m.dst_seq < 5)) && settings::CardAnimOn(settings::CardAnim::LinkArrows)) links_told(m.dst_con, dl7, m.dst_seq);
+                if (m.look == 1) {                                // it is down, but not there yet: what hits is the lunge
+                    dfx::StartMoment(dfx::Moment::Ambush, lkey, 0.0f, m.dst_con == me);
+                    continue;
+                }
+                if (m.look == 2) { dfx::StartMoment(dfx::Moment::Manifest, lkey, 0.0f, m.dst_con == me, m.id); continue; }
+                if (m.look == 3) { dfx::StartMoment(dfx::Moment::Astral, lkey, 0.0f, m.dst_con == me, m.id); continue; }
+                if (m.take) {
+                    dfx::StartMoment(dfx::Moment::Taken, ((uint32_t)m.dst_con << 16) | ((uint32_t)m.dst_loc << 8) | (m.dst_seq & 0xFFu), 0.0f, m.dst_con == me);
+                    dfx::LandPuff(m.ex, m.ey, m.w, m.h, m.defense, 1, 0.0f);
+                    continue;
+                }
+                if (!m.face_up && (dl7 == 0x04 || dl7 == 0x08) && settings::CardAnimOn(settings::CardAnim::SetDown)) {
+                    ImVec2 q[4];
+                    standing_quad(m.ex, m.ey, m.w, m.h, true, m.id, true, m.defense, q);
+                    dfx::StartMoment(dfx::Moment::Set, ((uint32_t)m.dst_con << 16) | ((uint32_t)dl7 << 8) | (m.dst_seq & 0xFFu), 0.0f, m.dst_con == me);
+                    dfx::Press(q);
+                    continue;
+                }
                 g_land_fx.push_back(LandFx{ m.ex, m.ey, m.w, m.h, 0.0f, m.defense, kind });
                 // ── Weight ───────────────────────────────────────────────────
                 // A Level 1 settles, a Level 12 hits. Rank counts as Level, a
@@ -4150,11 +4560,11 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         // Advance / retire the in-zone flips on the same clock.
         for (auto& ff : g_face_flips) ff.t += adt;
         g_face_flips.erase(std::remove_if(g_face_flips.begin(), g_face_flips.end(),
-            [](const FaceFlip& ff){ return ff.t >= kFaceFlipDur; }), g_face_flips.end());
+            [](const FaceFlip& ff){ return ff.t >= ff.dur; }), g_face_flips.end());
         // ...and the position turns.
         for (auto& ptn : g_pos_turns) ptn.t += adt;
         g_pos_turns.erase(std::remove_if(g_pos_turns.begin(), g_pos_turns.end(),
-            [](const FaceFlip& ptn){ return ptn.t >= kPosTurnDur; }), g_pos_turns.end());
+            [](const FaceFlip& ptn){ return ptn.t >= ptn.dur; }), g_pos_turns.end());
         move_anims_.erase(std::remove_if(move_anims_.begin(), move_anims_.end(),
             [](const MoveAnim& m){ return m.t >= m.dur; }), move_anims_.end());
     }
@@ -4662,7 +5072,14 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         if (m.t < 0.0f && !m.hold_at_src) {
             // Its picture loads while it waits, so it never lifts off blank.
             int pw = 0, ph = 0;
-            if (m.face_up) CardArt(m.h, m.id, &pw, &ph);
+            const ImTextureID pic = m.face_up ? CardArt(m.h, m.id, &pw, &ph) : m.rise ? CardBack(m.h, &pw, &ph) : (ImTextureID)0;
+            if (m.rise && m.t > -m.wait) {
+                const float up = (m.has_src_geom ? m.src_size.y : m.h) * kRiseUp;
+                ImVec2 q[4];
+                for (int k = 0; k < 4; ++k) q[k] = ImVec2(m.sx + m.src_off[k].x, m.sy + up + m.src_off[k].y);
+                if (!m.has_src_geom) CardOverlayQuad(ImVec2(m.sx - m.w * 0.5f, m.sy + up - m.h * 0.5f), ImVec2(m.sx + m.w * 0.5f, m.sy + up + m.h * 0.5f), pw, ph, false, q);
+                dfx::RiseUp(dl, pic, q, m.flip180, 1.0f + m.t / m.wait, up, m.id);
+            }
             return;
         }
         // Going home (back into a Deck or the Extra Deck): a higher, softer path
@@ -4673,6 +5090,16 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         float e = CardFlightEase(u);                // shared with the hand flights
         float cx = m.sx + (m.ex - m.sx) * e;
         float cy = m.sy + (m.ey - m.sy) * e;
+        // Changing sides it gives a little to the pull, then goes all at once, bowed to
+        // its own left so that two trading places pass each other.
+        const float held = m.take ? std::min(1.0f, std::max(0.0f, 1.0f + m.t / std::max(0.001f, m.wait))) : 0.0f;
+        auto take_e = [&](float uu) {
+            const float k = std::pow(std::max(0.0f, uu), 1.25f), g = held * held * (3.0f - 2.0f * held) * 0.045f;
+            return g + (1.0f - g) * k * k * (3.0f - 2.0f * k); };
+        auto take_at = [&](float uu) {
+            const float k = take_e(uu), tdx = m.ex - m.sx, tdy = m.ey - m.sy, b = 0.11f * std::sin(k * 3.14159265f);
+            return ImVec2(m.sx + tdx * k + tdy * b, m.sy + tdy * k - tdx * b); };
+        if (m.take) { e = take_e(u); const ImVec2 tp = take_at(u); cx = tp.x; cy = tp.y; }
         // ── A shallow arc ────────────────────────────────────────────────────
         // Every flight rises a little off the table at mid-trip and comes back
         // down onto its destination, instead of sliding along a ruler. The
@@ -4681,7 +5108,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         // every origin and destination. Tokens (which do not travel) and
         // deck-bottom tucks (which slide UNDER the stack) stay flat.
         float arc = 0.0f;
-        if (!m.pop && !m.under && m.t >= 0.0f) {
+        if (!m.pop && !m.under && !m.take && m.t >= 0.0f) {
             const float adx = m.ex - m.sx, ady = m.ey - m.sy;
             const float dist = std::sqrt(adx * adx + ady * ady);
             arc = (going_home ? std::min(S(46.0f), dist * 0.16f) : std::min(S(20.0f), dist * 0.085f))
@@ -4842,7 +5269,9 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         if (going_home && m.t >= 0.0f && u < 0.92f)
             dfx::ReturnTrail(dl, m.id * 31u + (uint32_t)m.sx, cx, cy, w, std::min(ImGui::GetIO().DeltaTime, 0.05f));
         if (m.sent && m.t >= 0.0f && u < 0.92f)
-            dfx::ReturnTrail(dl, m.id * 31u + (uint32_t)m.sx, cx, cy, w, std::min(ImGui::GetIO().DeltaTime, 0.05f), true);
+            dfx::ReturnTrail(dl, m.id * 31u + (uint32_t)m.sx, cx, cy, w, std::min(ImGui::GetIO().DeltaTime, 0.05f), 1);
+        if (m.rise && m.t >= 0.0f && u < 0.92f)
+            dfx::ReturnTrail(dl, m.id * 31u + (uint32_t)m.sx, cx, cy, w, std::min(ImGui::GetIO().DeltaTime, 0.05f), 2);
         // Its light goes out where it stands and comes back as it settles.
         ImU32 tint = IM_COL32_WHITE;
         if (m.sent) {
@@ -4850,6 +5279,28 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                                  : (m.wait > 0.0f ? 1.0f : std::min(1.0f, u * 5.0f)) * (1.0f - u * u);
             d = d < 0.0f ? 0.0f : d;
             tint = IM_COL32((int)(255.0f - 112.0f * d), (int)(255.0f - 126.0f * d), (int)(255.0f - 120.0f * d), 255);
+        }
+        // ── Its own way in ───────────────────────────────────────────────────
+        auto ease01 = [](float a, float b, float x) { const float k = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return k * k * (3.0f - 2.0f * k); };
+        if (m.look >= 1 && m.look <= 3) {
+            int tw = 0, th = 0; const ImTextureID tex = CardArt(mx.y - mn.y, m.id, &tw, &th);
+            ImVec2 oq[4], q[4];
+            CardOverlayQuad(mn, mx, tw, th, side, oq);
+            for (int k = 0; k < 4; ++k) q[k] = oq[side ? (k + 1) & 3 : k];      // in screen order
+            if (m.look == 1) {                                 // it draws the dark in round itself
+                const float k = ease01(0.10f, 0.78f, u);
+                dfx::AmbushDark(dl, q, k, m.id);
+                tint = IM_COL32((int)(255.0f - 246.0f * k), (int)(255.0f - 249.0f * k), (int)(255.0f - 245.0f * k), 255);
+            } else if (m.look == 3) {
+                if (m.formed) dfx::AstralForm(dl, tex, oq, q, m.flip180, u, m.id);
+                else          dfx::AstralGo(dl, tex, oq, m.flip180, u, m.ex - m.sx, m.ey - m.sy, m.id);
+                g_pv_on = prev_pv;
+                return;
+            } else {
+                dfx::MistForm(dl, tex, oq, q, m.flip180, u, m.id);
+                g_pv_on = prev_pv;
+                return;
+            }
         }
         // ── A token takes shape ──────────────────────────────────────────────
         // It covers no ground (sx == ex): a smoke outline of the card stands in
@@ -4878,7 +5329,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         // flight and closes back up as it lands — the cue that it has been picked
         // up off the table rather than slid across it. Two stacked layers fake a
         // penumbra. Same for every origin/destination, so all flights share it.
-        if (!m.pop && !m.under && m.t >= 0.0f && u < 1.0f) {
+        if (!m.pop && !m.under && !m.take && m.t >= 0.0f && u < 1.0f) {
             const float lift = std::sin(u * 3.14159265f);
             if (lift > 0.03f) {
                 // The shadow stays on the table: it trails the card by exactly
@@ -4910,11 +5361,42 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         // The board already holds the moved copy at its destination, so its
         // foil can fly with it instead of appearing only once it lands.
         const int mfoil = FoilAt(m.dst_con, (uint8_t)(m.dst_loc & 0x7F), m.dst_seq, m.id);
-        if (m.sent && (m.from_side || m.from_back) && u < 0.86f) {
+        // ── Changing sides ───────────────────────────────────────────────────
+        // It is turned to face its new owner as it goes, so it leaves the way it was
+        // lying and lands the way they hold it.
+        const bool flip = m.take ? !m.flip180 : m.flip180;
+        dfx::TakeView tv{};
+        if (m.take) {
+            const float hs = held * held * (3.0f - 2.0f * held), up = std::sin(u * 3.14159265f), back = u * u * (3.0f - 2.0f * u);
+            const float sc = 1.0f + 0.055f * hs * (1.0f - back) + 0.060f * up, lift = h * (0.045f * hs * (1.0f - back) + 0.060f * up);
+            const float mcx = (mn.x + mx.x) * 0.5f, mcy = (mn.y + mx.y) * 0.5f - lift, mhw = (mx.x - mn.x) * 0.5f * sc, mhh = (mx.y - mn.y) * 0.5f * sc;
+            mn = ImVec2(mcx - mhw, mcy - mhh); mx = ImVec2(mcx + mhw, mcy + mhh);
+            const float tk = std::min(1.0f, std::max(0.0f, (u - 0.08f) / 0.82f)), turn = m.turn0 + (m.turn1 - m.turn0) * tk * tk * (3.0f - 2.0f * tk);
+            int tw = 0, th = 0;
+            if (m.face_up) CardArt(mx.y - mn.y, m.id, &tw, &th); else CardBack(mx.y - mn.y, &tw, &th);
+            ImVec2 P[4];
+            CardTurnQuad(tw, th, mn, mx, turn, 1.0f, P);
+            for (int k = 0; k < 4; ++k) tv.q[k] = P[(k + (m.turn0 > 0.5f ? 1 : 0)) & 3];
+            tv.to = ImVec2(m.ex, m.ey);
+            for (int k = 0; k < 12; ++k) { tv.wake[k] = take_at(u - 0.34f * (float)(11 - k) / 11.0f); tv.wake[k].y -= lift * 0.5f; }
+            tv.hold = held; tv.go = u; tv.t = m.t + m.wait; tv.w = w; tv.h = h; tv.lift = lift * 1.5f; tv.mine = m.dst_con == me; tv.seed = m.id * 40503u + 7u;
+            dfx::TakeUnder(dl, tv);
+            g_card_turn = turn;
+            // An Xyz Monster takes its materials along.
+            if (const CardInst* host = duel::FieldCard(m.dst_con, m.dst_loc & 0x7F, (int)m.dst_seq)) {
+                const int n = (int)host->overlays.size();
+                for (int k = n - 1; k >= 0; --k) {
+                    const float off = (mx.y - mn.y) * 0.065f * (float)(k + 1) / (float)n;
+                    int ow = 0, oh = 0; ImTextureID ot = textures::Get(host->overlays[(size_t)k], &ow, &oh);
+                    if (ot) DrawCardFit(dl, ot, ow, oh, ImVec2(mn.x, mn.y + off), ImVec2(mx.x, mx.y + off), IM_COL32_WHITE, flip);
+                }
+            }
+        }
+        if (((m.sent && (m.from_side || m.from_back)) || (m.rise && side)) && u < 0.86f) {
             // Sent from Defense Position it turns upright on the way; sent
-            // face-down it opens.
-            const float g = u / 0.86f, tr = m.from_side ? 1.0f - g * g * (3.0f - 2.0f * g) : 0.0f;
-            const float op = m.from_back ? std::cos(std::min(1.0f, g) * 3.14159265f) : -1.0f;   // 1 = its back, -1 = its face
+            // face-down it opens. Out of the Graveyard, it turns to lie down.
+            const float g = u / 0.86f, gs = g * g * (3.0f - 2.0f * g), tr = m.rise ? gs : m.from_side ? 1.0f - gs : 0.0f;
+            const float op = m.rise ? (m.face_up ? -1.0f : 1.0f) : m.from_back ? std::cos(std::min(1.0f, g) * 3.14159265f) : -1.0f;   // 1 = its back, -1 = its face
             int tw = 0, th = 0;
             ImTextureID tex = op > 0.0f ? CardBack(mx.y - mn.y, &tw, &th) : CardArt(mx.y - mn.y, m.id, &tw, &th);
             ImVec2 qa[4], qb[4], q[4];
@@ -4943,8 +5425,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             int tw=0, th=0; ImTextureID tex = CardArt(mx.y - mn.y, m.id, &tw, &th);
             if (tex) {
                 g_card_foil = mfoil;
-                if (side) DrawCardFitRotated(dl, tex, tw, th, mn, mx, tint, m.flip180);
-                else      DrawCardFit(dl, tex, tw, th, mn, mx, tint, m.flip180);
+                if (side) DrawCardFitRotated(dl, tex, tw, th, mn, mx, tint, flip);
+                else      DrawCardFit(dl, tex, tw, th, mn, mx, tint, flip);
                 g_card_foil = 0;
             }
             else { dl->AddRectFilled(mn, mx, theme::U32(0x241830), S(3.0f));
@@ -4976,8 +5458,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 int tw=0, th=0; ImTextureID tex = CardArt(mx.y - mn.y, m.id, &tw, &th);
                 if (tex) {
                     g_card_foil = mfoil;
-                    if (side) DrawCardFitRotated(dl, tex, tw, th, mn, mx, IM_COL32_WHITE, m.flip180);
-                    else      DrawCardFit(dl, tex, tw, th, mn, mx, IM_COL32_WHITE, m.flip180);
+                    if (side) DrawCardFitRotated(dl, tex, tw, th, mn, mx, IM_COL32_WHITE, flip);
+                    else      DrawCardFit(dl, tex, tw, th, mn, mx, IM_COL32_WHITE, flip);
                     g_card_foil = 0;
                     peek_a = FaceDownPeekBackAlpha((float)ImGui::GetTime());
                 }
@@ -4992,10 +5474,35 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             else { dl->AddRectFilled(mn, mx, theme::U32(0x1A1226, peek_a), S(3.0f));
                    dl->AddRect(mn, mx, theme::U32(theme::HEX_CRIMSON), S(3.0f), 0, S(2.0f)); }
         }
+        g_card_turn = kNoTurn;
+        if (m.take) dfx::TakeOver(dl, tv);
         g_pv_on = prev_pv;
     };
     // UNDER pass: deck-bottom slides render beneath the deck stack (drawn next).
     for (auto& m : move_anims_) if (m.under) draw_one_move(m);
+
+    // ── The strongest monster on the field ────────────────────────────────────
+    // The highest ATK of 2500 or more, face-up and settled; whoever has it keeps it on a tie.
+    {
+        static uint32_t s_boss = 0;
+        uint32_t key = 0, code = 0, attr = 0; int best = 2499;
+        if (settings::CardAnimOn(settings::CardAnim::BossAura))
+            for (int pl = 0; pl < 2; ++pl)
+                for (uint32_t q = 0; q < 7; ++q) {
+                    const CardInst* k = duel::FieldCard(pl, 0x04, (int)q);
+                    if (!k || !k->face_up || k->cur_atk < 2500) continue;
+                    const uint32_t kk = ((uint32_t)pl << 16) | 0x0400u | q;
+                    if (k->cur_atk < best || (k->cur_atk == best && kk != s_boss)) continue;
+                    bool coming = false;
+                    for (const MoveAnim& o : move_anims_) coming |= o.t < o.dur && o.dst_loc == 0x04 && o.dst_con == pl && o.dst_seq == q;
+                    if (coming) continue;
+                    const Card* kd = card_db::Find(k->id);
+                    best = k->cur_atk; key = kk; code = k->id; attr = k->cur_attr ? k->cur_attr : kd ? kd->attr_raw : 0u;
+                }
+        s_boss = key;
+        dfx::BossSee(key, code, attr, std::min(ImGui::GetIO().DeltaTime, 0.05f));
+    }
+    dfx::DrawMat(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
 
     int sid = 0;
 
@@ -5104,7 +5611,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         (void)connected_left; (void)divider;
         // Whatever this cell sets for a mid-turn card must not leak into the
         // next cell, the hand or a flight: cleared on every way out.
-        struct CardTurnReset { ~CardTurnReset() { g_card_turn = -1.0f; } } card_turn_reset_;
+        struct CardTurnReset { ~CardTurnReset() { g_card_turn = kNoTurn; g_card_open = 1.0f; } } card_turn_reset_;
+        float shut_k = 1.0f;         // being turned face-down: how far its back has come round, for what is only said of a Set card
         if (c.id == 88000001u) return;   // hidden admin token — never drawn
         // The Level/Rank/Link badge's own metrics, so the material-count badge can
         // tuck directly under it AND match its size.
@@ -5370,6 +5878,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             // (neg_pulse_, transient). Either one greys + stamps the card (drawn
             // below); a fresh transition also sparks + shakes it. Keyed per zone.
             bool neg_show = c.negated;
+            float neg_k = 1.0f;          // a passing negation lets go of the card gently
+            const uint32_t mkey = ((uint32_t)controller << 16) | (((uint32_t)eff_loc & 0xFF) << 8) | ((uint32_t)eff_seq & 0xFF);
             if (eff_loc != 0) {
                 uint32_t zkey = ((uint32_t)controller << 16) |
                                 (((uint32_t)eff_loc & 0xFF) << 8) |
@@ -5380,13 +5890,17 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     NegZapFresh(zkey, (float)ImGui::GetTime())) {
                     sfx::Play(sfx::Id::Negate);
                     neg_shake_[zkey] = (float)ImGui::GetTime() + 0.40f;
+                    if (c.face_up && settings::CardAnimOn(settings::CardAnim::Negated)) dfx::StartMoment(dfx::Moment::Negate, zkey);
                 }
                 neg_prev_[zkey] = c.negated ? 1 : 0;
                 float now = (float)ImGui::GetTime();
                 // Transient activation-negate stamp still showing?
                 auto pit = neg_pulse_.find(zkey);
                 if (pit != neg_pulse_.end()) {
-                    if (now < pit->second) neg_show = true;
+                    if (now < pit->second) {
+                        neg_show = true;
+                        if (!c.negated && settings::CardAnimOn(settings::CardAnim::Negated)) neg_k = std::min(1.0f, (pit->second - now) / 0.22f);
+                    }
                     else                   neg_pulse_.erase(pit);
                 }
                 auto sit = neg_shake_.find(zkey);
@@ -5401,6 +5915,15 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                         neg_shake_.erase(sit);
                     }
                 }
+                // Pressed down, swelling or taken hold of (see dfx::Moment).
+                if (dfx::PosesOn()) {
+                    float ms = 1.0f, md = 0.0f;
+                    dfx::MomentPose(mkey, ms, md);
+                    const float mcx = (a.x + z.x) * 0.5f, mhw = (z.x - a.x) * 0.5f * ms, mh = z.y - a.y;
+                    const float mcy = (a.y + z.y) * 0.5f + md * mh, mhh = mh * 0.5f * ms;
+                    const ImVec2 kn = dfx::KnockAt(mkey);
+                    a = ImVec2(mcx - mhw + kn.x, mcy - mhh + kn.y); z = ImVec2(mcx + mhw + kn.x, mcy + mhh + kn.y);
+                }
             }
             // Remember this card's on-screen center so animations can source from
             // its true position even after it leaves its zone.
@@ -5414,12 +5937,14 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             bool  in_flight   = false;
             float host_remain = 0.0f;     // time until the inbound card lands
             float host_wait   = 0.0f;     // time until a DELAYED inbound card even launches
+            bool  taking      = false;    // it is changing sides, and carries its own materials
             for (auto& mv : move_anims_) {
                 if (mv.dst_loc == (uint8_t)eff_loc && mv.dst_seq == eff_seq &&
                     mv.dst_con == controller && mv.t < mv.dur) {
                     in_flight   = true;
                     host_remain = mv.dur - mv.t;
                     host_wait   = (mv.t < 0.0f) ? -mv.t : 0.0f;
+                    taking      = mv.take;
                     break;
                 }
             }
@@ -5476,6 +6001,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     // to_loc=0x84-style (overlay bit | host base loc); materials
                     // gathered while the host itself is still landing record
                     // to_loc=0xC0 (overlay bit | EXTRA, a group key) — try both.
+                    if (taking) continue;
                     bool is_new = zones_primed_ &&
                         std::find(prevOv.begin(), prevOv.end(), mid) == prevOv.end();
                     if (is_new) {
@@ -5670,7 +6196,16 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     // for a scooped monster, the old top's zone for a rotation).
                     bool is_new = zones_primed_ &&
                         std::find(prevAs.begin(), prevAs.end(), mid) == prevAs.end();
-                    if (is_new) {
+                    // It was the one on top here a moment ago: it only goes under.
+                    const auto uf = g_zone_face.find(ZoneKey(controller, eff_loc, eff_seq));
+                    const bool sinks = is_new && uf != g_zone_face.end() && uf->second.id == mid && uf->second.frame >= ImGui::GetFrameCount() - 2;
+                    if (sinks && settings::CardAnimOn(settings::CardAnim::Astral)) {
+                        float after = 0.0f;                        // once the new one is down
+                        for (const MoveAnim& o : move_anims_)
+                            if (o.dst_loc == 0x04 && o.dst_con == controller && o.dst_seq == eff_seq) after = std::max(after, o.dur - o.t);
+                        dfx::StartMoment(dfx::Moment::AstralUnder, ozkey, after, controller == me, mid);
+                    }
+                    if (is_new && !sinks) {
                         engine::MoveRecord mr;
                         float sx = fx + fw * 0.5f;
                         float sy = (controller == me) ? (fy + fh * 0.92f) : (fy + fh * 0.06f);
@@ -5686,6 +6221,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                         ma.face_up = true; ma.defense = false;
                         ma.flip180 = (controller != me);
                         ma.dst_loc = mat_dst_loc; ma.dst_seq = eff_seq; ma.dst_con = controller;
+                        if (settings::CardAnimOn(settings::CardAnim::Astral)) ma.look = 4;
                         move_anims_.push_back(ma);
                     }
                     bool flying = false;
@@ -5802,15 +6338,54 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     }
                 }
 
+                // What lies under a card turning between Attack and Defense has to go round with
+                // it. The turn itself is only noticed further down, so its first frame is caught here.
+                float under_turn = kNoTurn, under_lit = 1.0f;
+                if (in_mzone) {
+                    const uint32_t uk = ZoneKey(controller, eff_loc, eff_seq);
+                    const ZoneFace& uf = g_zone_face[uk];
+                    const bool posed = settings::CardAnimOn(settings::CardAnim::Position);
+                    float u = uf.frame == ImGui::GetFrameCount() - 1 && uf.id == c.id && uf.face_up && uf.defense != sideways && (posed || c.face_up) ? 0.0f : -1.0f;
+                    if (u < 0.0f)
+                        for (const FaceFlip& f : g_pos_turns) if (f.key == uk && f.turns && f.t < f.dur) {
+                            u = std::max(0.0f, f.t / f.dur);
+                            if (f.closing) { const float g = std::min(1.0f, u / 0.50f); under_lit = std::max(0.0f, 1.5f * std::cos(g * g * (3.0f - 2.0f * g) * 3.14159265f) - 0.5f); }      // gone before it stands on edge
+                            break;
+                        }
+                    if (u >= 0.0f) under_turn = posed ? dfx::TurnAt(sideways, u).turn : (sideways ? u * u * (3.0f - 2.0f * u) : 1.0f - u * u * (3.0f - 2.0f * u));
+                }
+
+                // ── Hovering, unaffected by effects: what lies under it ──────
+                if (dfx::StandOn(mkey)) {
+                    int utw = 0, uth = 0;
+                    CardArt(z.y - a.y, c.id, &utw, &uth);
+                    ImVec2 rq[4], uq[4];
+                    CardOverlayQuad(mn, mx, utw, uth, sideways, rq);
+                    CardOverlayQuad(a, z, utw, uth, sideways, uq);
+                    if (under_turn != kNoTurn) {
+                        CardTurnQuad(utw, uth, mn, mx, under_turn, 1.0f, rq);
+                        CardTurnQuad(utw, uth, a, z, under_turn, 1.0f, uq);
+                    }
+                    dfx::StandUnder(dl, mkey, rq, uq, under_lit);
+                }
+
                 // ── A pool of its Attribute's light on the mat ───────────────
-                // Under the card, so only the light around it shows.
-                if (in_mzone && c.face_up && settings::CardAnimOn(settings::CardAnim::AttributeGlow)) {
+                // Under the card, so only the light around it shows. And, for the
+                // strongest monster on the field, its aura.
+                if (in_mzone && c.face_up) {
                     const uint32_t at = c.cur_attr ? c.cur_attr : (cd ? cd->attr_raw : 0u);
                     ImVec2 gq[4] = { draw_mn, ImVec2(draw_mx.x, draw_mn.y), draw_mx, ImVec2(draw_mn.x, draw_mx.y) };
                     for (int i = 0; i < 4; ++i)
                         if (card_q_ok)    gq[i] = card_q[i];
                         else if (g_pv_on) gq[i] = PvMap(gq[i]);
-                    dfx::PoolGlow(dl, gq, at, (float)eff_seq * 1.7f + (float)controller * 0.9f);
+                    if (under_turn != kNoTurn) {               // it goes round with the card
+                        int gtw = 0, gth = 0;
+                        CardArt(draw_mx.y - draw_mn.y, c.id, &gtw, &gth);
+                        CardTurnQuad(gtw, gth, draw_mn, draw_mx, under_turn, 1.0f, gq);
+                    }
+                    dfx::UnderCard(dl, mkey, gq, under_lit, controller != me);
+                    if (settings::CardAnimOn(settings::CardAnim::AttributeGlow))
+                    dfx::PoolGlow(dl, gq, at, (float)eff_seq * 1.7f + (float)controller * 0.9f, 1.0f - std::min(0.92f, 15.0f * dfx::HoverRise(mkey)));   // hovering has a light of its own
                 }
 
                 // ── Become-target blink: an effect just targeted this card → fade
@@ -5823,7 +6398,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                         if (t.controller == controller && t.location == loc8 &&
                             t.sequence == eff_seq) { targeted = true; break; }
                 }
-                if (targeted) {
+                const bool ringed = targeted && settings::CardAnimOn(settings::CardAnim::Targeted);   // a ring of light instead (dfx)
+                if (targeted && !ringed) {
                     const float PER = 0.66f / 3.0f;             // three blinks
                     float ph  = fmodf(target_t_, PER) / PER;    // 0..1 within a blink
                     float dim = ph < 0.5f ? ph * 2.0f : 2.0f - ph * 2.0f;  // 0→1→0
@@ -5841,36 +6417,91 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 // has just arrived has no record from last frame, so arrivals
                 // (which have their own flight) never trigger this.
                 float up_sx = 1.0f; bool up_front = true; float up_u = 1.0f; bool flipping_up = false;
+                bool  flip_over = false;    // turning over in full: drawn with the others, over the zones
+                bool  closing_face = false; // going face-down, and still showing its front
                 float pos_turn_u = -1.0f;   // 0..1 while this card is settling from an ATK<->DEF turn
                 if (eff_loc != 0) {
                     const uint32_t zk = ZoneKey(controller, eff_loc, eff_seq);
                     const int fc = ImGui::GetFrameCount();
                     ZoneFace& zf = g_zone_face[zk];
                     if (zf.frame == fc - 1 && zf.id == c.id && !zf.face_up && c.face_up) {
-                        bool have = false;
-                        for (auto& ff : g_face_flips) if (ff.key == zk) { ff.t = 0.0f; have = true; }
-                        if (!have) g_face_flips.push_back(FaceFlip{ zk, 0.0f });
+                        FaceFlip nf{ zk };
+                        nf.posed = settings::CardAnimOn(settings::CardAnim::FlipUp) && (in_mzone || (eff_loc & 0x7F) == 0x08);
+                        nf.dur   = nf.posed ? kFlipUpDur / settings::CardSpeedScale() : kFaceFlipDur;
+                        nf.peek  = zf.peek;
+                        nf.turns = zf.defense != sideways;             // a Flip Summon stands up as it turns over
+                        g_face_flips.erase(std::remove_if(g_face_flips.begin(), g_face_flips.end(), [&](const FaceFlip& f) { return f.key == zk; }), g_face_flips.end());
+                        g_face_flips.push_back(nf);
                     }
                     // Same card, same face, different battle position → it turned.
                     // (A flip that also changes position is left to the flip above;
                     // two animations on one card would only muddy both.)
-                    if (zf.frame == fc - 1 && zf.id == c.id && zf.face_up == c.face_up &&
-                        zf.defense != sideways) {
-                        bool ptn_have = false;
-                        for (auto& ptn : g_pos_turns) if (ptn.key == zk) { ptn.t = 0.0f; ptn_have = true; }
-                        if (!ptn_have) g_pos_turns.push_back(FaceFlip{ zk, 0.0f });
+                    // Turned face-down (Book of Moon), it closes as it goes over.
+                    const bool posed = in_mzone && settings::CardAnimOn(settings::CardAnim::Position), closing = posed && zf.face_up && !c.face_up;
+                    if (zf.frame == fc - 1 && zf.id == c.id && (closing || (zf.face_up == c.face_up && zf.defense != sideways))) {
+                        FaceFlip nt{ zk };
+                        nt.dur = !posed ? kPosTurnDur : (sideways ? kDefendDur : kStrikeDur) / settings::CardSpeedScale();
+                        nt.posed = posed; nt.closing = closing; nt.turns = zf.defense != sideways;
+                        g_pos_turns.erase(std::remove_if(g_pos_turns.begin(), g_pos_turns.end(), [&](const FaceFlip& f) { return f.key == zk; }), g_pos_turns.end());
+                        g_pos_turns.push_back(nt);
                     }
                     zf.id = c.id; zf.face_up = c.face_up; zf.frame = fc; zf.defense = sideways;
+                    zf.peek = !c.face_up && FaceDownPeek(c, controller, (uint8_t)(eff_loc & 0xFF));
                     // Squash-and-settle: the card arrives in its new position at
                     // ~88% and eases out to full size with a slight overshoot.
                     // Scaled about the centre of a/z, which both card draws (and
                     // their 3D paths) already honour — the confirm flip and the
                     // negate shake move the same rect.
-                    for (const auto& ptn : g_pos_turns) {
+                    for (auto& ptn : g_pos_turns) {
                         if (ptn.key != zk) continue;
-                        float ptn_u = ptn.t / kPosTurnDur;
+                        float ptn_u = ptn.t / ptn.dur;
                         if (ptn_u < 0.0f) ptn_u = 0.0f;
-                        if (ptn_u < 1.0f) {
+                        if (ptn.posed && ptn_u < 1.0f) {
+                            const bool def = sideways || !ptn.turns;
+                            const ImVec2 a0 = a, z0 = z;
+                            const float hh0 = z0.y - a0.y;
+                            int ptw = 0, pth = 0;
+                            // Where it is, u of the way through; its shape there goes to P.
+                            auto pose = [&](float at, ImVec2 P[4], ImVec2& pa, ImVec2& pz, float& turn, float& open, float& lift) {
+                                const dfx::TurnPose tp = dfx::TurnAt(def, at);
+                                const float px = (a0.x + z0.x) * 0.5f, py = (a0.y + z0.y) * 0.5f + tp.drop * hh0;
+                                const float hw = (z0.x - a0.x) * 0.5f * tp.scale, hh = hh0 * 0.5f * tp.scale;
+                                pa = ImVec2(px - hw, py - hh); pz = ImVec2(px + hw, py + hh);
+                                turn = ptn.turns ? tp.turn : (sideways ? 1.0f : 0.0f);
+                                const float g = std::min(1.0f, at / 0.50f);
+                                open = ptn.closing ? std::cos(g * g * (3.0f - 2.0f * g) * 3.14159265f) : 1.0f;    // below 0 its back shows
+                                lift = std::max(0.0f, hh0 * (1.6f * -tp.drop + 0.40f * (tp.scale - 1.0f)));
+                                CardTurnQuad(ptw, pth, pa, pz, turn, std::max(0.02f, std::fabs(open)), P);
+                            };
+                            ImVec2 P[4], pa, pz;
+                            float turn = 0.0f, open = 1.0f, lift = 0.0f;
+                            pose(ptn_u, P, pa, pz, turn, open, lift);
+                            closing_face = ptn.closing && open > 0.0f;
+                            const bool front = c.face_up || closing_face;
+                            const ImTextureID ptex = front ? CardArt(pz.y - pa.y, c.id, &ptw, &pth) : CardBack(pz.y - pa.y, &ptw, &pth);
+                            pose(ptn_u, P, pa, pz, turn, open, lift);     // now that its proportions are known
+                            dfx::LiftShadow(dl, P, lift);
+                            // The blur of a fast turn: where it was a moment ago, fading.
+                            if (ptex && ptn.turns && !ptn.closing && ptn_u < (def ? 0.60f : 0.56f))
+                                for (int k = 16; k >= 1; --k) {
+                                    const float at = ptn_u - 0.0095f * (float)k;
+                                    if (at < 0.0f) continue;
+                                    ImVec2 G[4], ga, gz; float gt, go, gl;
+                                    pose(at, G, ga, gz, gt, go, gl);
+                                    if (std::fabs(gt - turn) < 0.008f) continue;
+                                    const bool fl = front && controller != me;
+                                    dl->AddImageQuad(ptex, G[0], G[1], G[2], G[3], fl ? ImVec2(1, 1) : ImVec2(0, 0), fl ? ImVec2(0, 1) : ImVec2(1, 0),
+                                                     fl ? ImVec2(0, 0) : ImVec2(1, 1), fl ? ImVec2(1, 0) : ImVec2(0, 1), IM_COL32(255, 255, 255, 26 - k * 3 / 2 + 1));
+                                }
+                            a = pa; z = pz; g_card_turn = turn; g_card_open = std::max(0.02f, std::fabs(open));
+                            if (ptn.closing) { const float s = std::min(1.0f, std::max(0.0f, (ptn_u - 0.28f) / 0.40f)); shut_k = s * s * (3.0f - 2.0f * s); }
+                            if (!ptn.hit && ptn_u >= (def ? dfx::kPlantAt : dfx::kRiseAt)) {
+                                ptn.hit = true;
+                                dfx::StartMoment(def ? dfx::Moment::Defend : dfx::Moment::Strike, mkey, 0.0f, controller == me);
+                                if (def) dfx::LandPuff((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, mx.x - mn.x, mx.y - mn.y, sideways, 1, 0.0f);
+                            }
+                        }
+                        else if (ptn_u < 1.0f) {
                             pos_turn_u = ptn_u;
                             // A REAL quarter turn now, on the mat's plane (see
                             // DrawCardFitTurn): eased, and heading whichever way
@@ -5890,11 +6521,46 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                         }
                         break;
                     }
+                    if (g_card_turn != kNoTurn) {              // every rim and wash laid on the card turns with it
+                        int rtw = 0, rth = 0;
+                        if (c.face_up) CardArt(z.y - a.y, c.id, &rtw, &rth); else CardBack(z.y - a.y, &rtw, &rth);
+                        ImVec2 rq[4];
+                        CardTurnQuad(rtw, rth, a, z, g_card_turn, g_card_open, rq);
+                        for (int i = 0; i < 4; ++i) card_q[i] = rq[g_card_turn > 0.5f ? (i + 1) & 3 : i];
+                        card_q_ok = true;
+                        card_bb_mn = card_bb_mx = card_q[0];
+                        for (const ImVec2& p : card_q) {
+                            card_bb_mn = ImVec2(std::min(card_bb_mn.x, p.x), std::min(card_bb_mn.y, p.y));
+                            card_bb_mx = ImVec2(std::max(card_bb_mx.x, p.x), std::max(card_bb_mx.y, p.y));
+                        }
+                    }
                     if (c.face_up) {
-                        for (const auto& ff : g_face_flips) {
+                        for (auto& ff : g_face_flips) {
                             if (ff.key != zk) continue;
-                            up_u = ff.t / kFaceFlipDur;
+                            up_u = ff.t / ff.dur;
                             if (up_u < 0.0f) up_u = 0.0f;
+                            if (ff.posed && up_u < 1.0f) {
+                                flip_over = true;
+                                FlipDraw fd;
+                                int ftw = 0, fth = 0;
+                                CardArt(z.y - a.y, c.id, &ftw, &fth);
+                                const float g = std::min(1.0f, std::max(0.0f, (up_u - 0.10f) / 0.52f)), k = g * g * (3.0f - 2.0f * g);
+                                CardTurnQuad(ftw, fth, a, z, ff.turns ? (sideways ? k : 1.0f - k) : (sideways ? 1.0f : 0.0f), 1.0f, fd.v.q);
+                                fd.v.u = up_u; fd.v.tilt = 1.0f; fd.v.seed = zk * 40503u + 11u;
+                                if (g_pv_on) {
+                                    float pqw = 0.0f, pqh = 0.0f;
+                                    PvQuadSize(pqw, pqh);
+                                    if (pqw > 1.0f) fd.v.tilt = std::clamp(pqh / (pqw * 1.457f), 0.45f, 1.0f);
+                                }
+                                fd.id = c.id; fd.foil = duel::FoilFor(controller, c); fd.flip180 = controller != me; fd.peek = ff.peek;
+                                g_flip_draws.push_back(fd);
+                                if (!ff.hit && up_u >= dfx::kFlipLand) {
+                                    ff.hit = true;
+                                    dfx::LandPuff((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, mx.x - mn.x, mx.y - mn.y, sideways, 1, 0.0f);
+                                    dfx::Jolt(S(1.8f), 0.0f, 1.0f);
+                                }
+                                break;
+                            }
                             if (up_u < 1.0f) {
                                 flipping_up = true;
                                 // Ease the turn: quick through the edge-on point.
@@ -5910,7 +6576,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 bool flipping = !c.face_up &&
                                 ConfirmFlipAt(controller, (uint8_t)(eff_loc & 0xFF),
                                               eff_seq, flip_code, flip_sx, flip_front);
-                if (flipping_up) {
+                if (flip_over) {}
+                else if (flipping_up) {
                     // The card lifts a touch as it turns, and the turn throws
                     // light: a bright edge at the midpoint, a fading glow after.
                     const float lift = std::sin(up_u * 3.14159265f);
@@ -5981,6 +6648,13 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                                     else          DrawCardFit(dl, back, bw, bh, a2, z2, ftint); }
                         else dl->AddRectFilled(a2, z2, theme::U32(0x1A1226, fpeek_a), S(2.0f));
                     }
+                } else if (closing_face) {
+                    int tw = 0, th = 0; ImTextureID tex = CardArt(z.y - a.y, c.id, &tw, &th);
+                    if (tex) {
+                        g_card_foil = duel::FoilFor(controller, c);
+                        DrawCardFitRotated(dl, tex, tw, th, a, z, card_tint, controller != me);
+                        g_card_foil = 0;
+                    }
                 } else if (!c.face_up) {
                     // Face-down: draw the card-back sprite (rotated if a monster in
                     // defense). Fall back to a darkened panel if the sprite missing.
@@ -6021,8 +6695,18 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 } else {
                     int tw=0, th=0; ImTextureID tex = CardArt(z.y - a.y, c.id, &tw, &th);
                     g_card_foil = duel::FoilFor(controller, c);
-                    if (sideways) DrawCardFitRotated(dl, tex, tw, th, a, z, card_tint, controller != me);
-                    else          DrawCardFit(dl, tex, tw, th, a, z, card_tint, controller != me);
+                    bool held_in = false;                          // chained: its sides are drawn in under the links
+                    if ((g_card_turn == kNoTurn || g_card_open > 0.99f) && dfx::StandOn(mkey)) {
+                        ImVec2 oq[4], hq[4];
+                        const bool lying = g_card_turn != kNoTurn ? g_card_turn > 0.5f : sideways;
+                        if (g_card_turn != kNoTurn) CardTurnQuad(tw, th, a, z, g_card_turn, 1.0f, oq);
+                        else                        CardOverlayQuad(a, z, tw, th, sideways, oq);
+                        for (int i = 0; i < 4; ++i) hq[i] = oq[lying ? (i + 1) & 3 : i];
+                        held_in = dfx::DrawPinched(dl, mkey, tex, hq, lying, controller != me, card_tint);
+                    }
+                    if (held_in)       {}
+                    else if (sideways) DrawCardFitRotated(dl, tex, tw, th, a, z, card_tint, controller != me);
+                    else               DrawCardFit(dl, tex, tw, th, a, z, card_tint, controller != me);
                     g_card_foil = 0;
 
                     // ── Close-up art (queued here, drawn in the overlay pass) ──
@@ -6064,7 +6748,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     const float ptn_f = (1.0f - pos_turn_u) * (1.0f - pos_turn_u);
                     cardRim(IM_COL32(255, 232, 190, (int)(170.0f * ptn_f)), S(1.0f) + S(2.0f) * ptn_f);
                 }
-                if (targeted)   // cyan target ring over the blinking card
+                if (targeted && !ringed)   // cyan target ring over the blinking card
                     // cardRim, like every other rim below the card draw: this is
                     // the ring the pendulum procedure paints on each scale, and as
                     // a raw AddRect on the ZONE rect it stayed a flat upright
@@ -6179,14 +6863,24 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                             }
                         }
                     }
+                    if (g_card_turn != kNoTurn) {              // turning: the card's own corners, wherever they have got to
+                        int ttw = 0, tth = 0;
+                        CardArt(z.y - a.y, c.id, &ttw, &tth);
+                        ImVec2 tq[4];
+                        CardTurnQuad(ttw, tth, a, z, g_card_turn, g_card_open, tq);
+                        for (int i = 0; i < 4; ++i) wqd[i] = tq[g_card_turn > 0.5f ? (i + 1) & 3 : i];
+                        wq_ok = true;
+                    }
                     // The dim wash stays inline (the ATK/DEF badges below are meant
                     // to sit ON TOP of it) — only the stamp is deferred past the
                     // close-up pass, which is what actually reads as "negated".
-                    if (wq_ok)
-                        dl->AddQuadFilled(wqd[0], wqd[1], wqd[2], wqd[3],
-                                          IM_COL32(36, 38, 46, 150));
+                    const ImVec2 dq[4] = { wq_ok ? wqd[0] : wa, wq_ok ? wqd[1] : ImVec2(wz.x, wa.y), wq_ok ? wqd[2] : wz, wq_ok ? wqd[3] : ImVec2(wa.x, wz.y) };
+                    const ImU32 wash = IM_COL32(36, 38, 46, (int)(150.0f * neg_k));
+                    if (dfx::DrainWash(dl, dq, dfx::MomentAge(dfx::Moment::Negate, mkey), neg_k, mkey)) {}   // still creeping in
+                    else if (wq_ok)
+                        dl->AddQuadFilled(wqd[0], wqd[1], wqd[2], wqd[3], wash);
                     else
-                        dl->AddRectFilled(wa, wz, IM_COL32(36, 38, 46, 150), S(2.0f));
+                        dl->AddRectFilled(wa, wz, wash, S(2.0f));
                     int nw = 0, nh = 0;
                     ImTextureID sym = textures::GetUI("status_negated", &nw, &nh);
                     if (sym) {
@@ -6222,7 +6916,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                         float side = shortest * 0.62f;       // symbol ~62% of the card
                         QueueAboveCloseup(sym,
                                           ImVec2(scc.x - side * 0.5f, scc.y - side * 0.5f),
-                                          ImVec2(scc.x + side * 0.5f, scc.y + side * 0.5f));
+                                          ImVec2(scc.x + side * 0.5f, scc.y + side * 0.5f),
+                                          IM_COL32(255, 255, 255, (int)(255.0f * neg_k)));
                     }
                 }
 
@@ -6248,11 +6943,14 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     // Roll the printed numbers toward the live ones (and fire the
                     // buff/debuff cue) instead of snapping. curA/curD are DISPLAY
                     // values only — every rules decision still uses c.cur_*.
-                    int  curA = liveA, curD = liveD;
+                    int  curA = liveA, curD = liveD, turned = 0;
+                    float turn_dur = 0.0f;
                     StatDisplay(((uint32_t)controller   << 24)
                                 | ((uint32_t)(eff_loc & 0xFFu) << 16)
                                 | (eff_seq & 0xFFFFu),
-                                c.id, c.cur_atk >= 0, liveA, liveD, curA, curD);
+                                c.id, c.cur_atk >= 0, liveA, liveD, curA, curD, &turned, &turn_dur, dfx::MomentsOn() && dfx::EquipPending(mkey));
+                    if (turned && settings::CardAnimOn(settings::CardAnim::StatChange))
+                        dfx::StartMoment(turned > 0 ? dfx::Moment::Stronger : dfx::Moment::Weaker, mkey, turn_dur);
                     auto statCol = [](int cur, int base) -> ImU32 {
                         if (cur == base) return theme::U32(theme::HEX_WHITE);
                         return cur > base ? theme::U32(theme::HEX_GOLD)   // boosted → gold/yellow
@@ -6307,13 +7005,16 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     // side of the mat and read as a mistake rather than a mirror.
                     const bool meta_flip = ((int)(controller & 1) != me);
                     float bx = (mn.x + mx.x) * 0.5f - total * 0.5f;
-                    float by = meta_flip ? (mn.y + S(3.f))
-                                         : (mx.y - aSz.y - S(3.f));
+                    const float rise = dfx::HoverRise(mkey) * (mx.y - mn.y);     // hovering, they go up with it
+                    float by = (meta_flip ? (mn.y + S(3.f))
+                                          : (mx.y - aSz.y - S(3.f))) - rise;
+                    const float dark = dfx::MomentsOn() ? dfx::MomentAge(dfx::Moment::Ambush, mkey) : -1.0f;
+                    const bool told = (!flip_over || up_u >= dfx::kFlipLand) && (dark < 0.0f || dark > 0.40f);      // turning over, it is not public yet; in ambush, not until it lands
                     // Queued past the close-up pass (plate first, then the numbers, so
                     // their order among themselves is unchanged): a tall close-up can
                     // reach the bottom of the card, and the live ATK/DEF must never be
                     // the thing it covers.
-                    QueueAboveCloseupRectFilled(ImVec2(bx - S(5.f), by - S(1.5f)),
+                    if (told) QueueAboveCloseupRectFilled(ImVec2(bx - S(5.f), by - S(1.5f)),
                                                 ImVec2(bx + total + S(5.f), by + aSz.y + S(1.5f)),
                                                 theme::U32(theme::HEX_BLACK, 0.62f), S(3.f));
                     float cxp = bx;
@@ -6321,12 +7022,12 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     // states the OUTCOME the moment the roll starts (gold on the
                     // way up, red on the way down) instead of flipping partway
                     // through as the count crosses the printed stat.
-                    QueueAboveCloseupText(sf, fs, ImVec2(cxp, by), statCol(liveA, baseA), atkbuf);
+                    if (told) QueueAboveCloseupText(sf, fs, ImVec2(cxp, by), statCol(liveA, baseA), atkbuf);
                     cxp += aSz.x;
                     if (!is_link) {
-                        QueueAboveCloseupText(sf, fs, ImVec2(cxp, by), theme::U32(theme::HEX_WHITE), sep);
+                        if (told) QueueAboveCloseupText(sf, fs, ImVec2(cxp, by), theme::U32(theme::HEX_WHITE), sep);
                         cxp += sSz.x;
-                        QueueAboveCloseupText(sf, fs, ImVec2(cxp, by), statCol(liveD, baseD), defbuf);
+                        if (told) QueueAboveCloseupText(sf, fs, ImVec2(cxp, by), statCol(liveD, baseD), defbuf);
                     }
 
                     // Level / Rank / Link badge, top-left corner (LIVE data).
@@ -6345,14 +7046,14 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     // to make room at the corner — is what made the two fields
                     // read in opposite orders.
                     ImVec2 q0(mn.x + S(3.f),
-                              meta_flip ? (mx.y - S(3.f) - lvh)
-                                        : (mn.y + S(3.f)));
+                              (meta_flip ? (mx.y - S(3.f) - lvh)
+                                         : (mn.y + S(3.f))) - rise);
                     ImVec2 q1(q0.x + lvs.x + S(8.f), q0.y + lvh);
                     // Same treatment as the ATK/DEF plate — this badge sits in a
                     // corner, which is squarely inside where a close-up hovers.
-                    QueueAboveCloseupRectFilled(q0, q1, theme::U32(0x140E1C, 0.86f), S(3.f));
-                    QueueAboveCloseupRect(q0, q1, theme::U32(theme::HEX_GOLD, 0.8f), S(3.f), S(1.2f));
-                    QueueAboveCloseupText(sf, fs, ImVec2(q0.x + S(4.f), q0.y + S(2.f)),
+                    if (told) QueueAboveCloseupRectFilled(q0, q1, theme::U32(0x140E1C, 0.86f), S(3.f));
+                    if (told) QueueAboveCloseupRect(q0, q1, theme::U32(theme::HEX_GOLD, 0.8f), S(3.f), S(1.2f));
+                    if (told) QueueAboveCloseupText(sf, fs, ImVec2(q0.x + S(4.f), q0.y + S(2.f)),
                                           theme::U32(theme::HEX_GOLD), lvbuf);
                     // Hand the material-count badge this badge's own metrics so it
                     // can sit below it and match its size at every UI scale.
@@ -6366,6 +7067,42 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     // later — two independent derivations of the same mirroring
                     // is exactly how the pair would come apart again.
                     rank_badge.flip   = meta_flip;
+                }
+
+                const bool shown = c.face_up && (!flip_over || up_u >= dfx::kFlipLand);      // turning face-up, nothing takes hold of it until it lands
+                const bool warded = shown && settings::CardAnimOn(settings::CardAnim::Barrier);
+                const int safe_b = warded ? engine::SafeFromBattle(c.kact_flags) : 0, safe_e = warded ? engine::SafeFromEffects(c.kact_flags) : 0;
+                const int  unaff  = shown && settings::CardAnimOn(settings::CardAnim::Unaffected) ? engine::UnaffectedByEffects(c.kact_flags) : 0;
+                const bool locks  = shown && settings::CardAnimOn(settings::CardAnim::Locked);
+                const bool no_atk = locks && is_monster && engine::HeldFromAttacking(c.kact_flags), no_eff = locks && engine::HeldFromEffects(c.kact_flags);
+                const bool stands = unaff || no_atk || no_eff || dfx::StandOn(mkey);
+                const uint8_t fl7 = (uint8_t)(eff_loc & 0xFF);
+                const bool held = c.owner >= 0 && c.owner != (int8_t)(controller & 1) && (fl7 == 0x04 || fl7 == 0x08) && settings::CardAnimOn(settings::CardAnim::Stolen);
+                // The Link Arrows it has right now, where they are not the ones printed on it.
+                const uint8_t arrows_print = shown && cd && (cd->type_raw & TYPE_LINK) && (fl7 == 0x04 || fl7 == 0x08) && !sideways && c.cur_marks >= 0 ? arrow_bits(cd->link_markers) : (uint8_t)0;
+                if (dfx::MomentsOn() || safe_b || safe_e || stands || held || arrows_print || dfx::LinksOn() || dfx::WardOn(mkey)) {   // where it stands, for the light round it
+                    int mtw = 0, mth = 0;
+                    if (c.face_up) CardArt(z.y - a.y, c.id, &mtw, &mth); else CardBack(z.y - a.y, &mtw, &mth);
+                    ImVec2 oq[4], mq[4];
+                    const bool lying = g_card_turn != kNoTurn ? g_card_turn > 0.5f : sideways;
+                    if (g_card_turn != kNoTurn) CardTurnQuad(mtw, mth, a, z, g_card_turn, 1.0f, oq);
+                    else                        CardOverlayQuad(a, z, mtw, mth, sideways, oq);
+                    for (int i = 0; i < 4; ++i) mq[i] = oq[lying ? (i + 1) & 3 : i];
+                    dfx::MomentQuad(mkey, mq);
+                    if (arrows_print) {
+                        const uint8_t live = arrow_bits((uint32_t)c.cur_marks), lost = (uint8_t)(arrows_print & ~live);
+                        const uint8_t gained = dfx::MarksSee(dl, { mkey, c.id, arrows_print, live, textures::LinkDesign(c.id, cd->link_markers), controller != me, ImGui::GetFrameCount() <= g_neg_quiet_until }, mq);
+                        dfx::LinkView lv;
+                        if (gained && settings::CardAnimOn(settings::CardAnim::LinkArrows) && link_view((int)(controller & 1), fl7, eff_seq, gained, lv)) dfx::LinkLit(lv, -1, lost ? 0.45f : 0.0f);
+                    }
+                    dfx::LinkSee(mkey, mq);
+                    if (held) dfx::TetherSee(mkey, c.id, c.owner == (int8_t)me, c.owner != (int8_t)me, ImGui::GetFrameCount() <= g_neg_quiet_until, mq);
+                    dfx::WardSee({ mkey, c.id, safe_b, safe_e, lying, g_card_turn == kNoTurn, ImGui::GetFrameCount() <= g_neg_quiet_until }, mq);
+                    if (stands) {
+                        const bool turning = g_card_turn != kNoTurn;
+                        if (turning) CardTurnQuad(mtw, mth, a, z, 0.0f, 1.0f, mq);
+                        dfx::StandSee({ mkey, c.id, unaff, no_atk, no_eff, lying, g_card_turn == kNoTurn, ImGui::GetFrameCount() <= g_neg_quiet_until, turning ? g_card_turn : -9.0f }, mq);
+                    }
                 }
 
                 // The battle log is pointing at this card.
@@ -6681,8 +7418,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                  engine::ActivationBlockedAt((uint8_t)(eff_loc & 0xFF),
                                              (uint32_t)eff_seq,
                                              (uint8_t)controller)) {
-            cardRimFilled(theme::U32(theme::HEX_BLACK, 0.34f));
-            cardRimFilled(theme::U32(0x2A3550, 0.16f));   // cold cast, not just dark
+            cardRimFilled(theme::U32(theme::HEX_BLACK, 0.34f * shut_k));
+            cardRimFilled(theme::U32(0x2A3550, 0.16f * shut_k));   // cold cast, not just dark
             // A slow smog rolling over the face, so "dead" reads as something
             // settled on the card rather than as the card simply being drawn
             // darker. Two very faint bands crossing at different rates and in
@@ -6696,8 +7433,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                                      (float)(eff_seq * 1.7f));
                 const float f2 = 0.5f + 0.5f * std::sin(ft * 0.37f + 2.1f -
                                      (float)(eff_seq * 0.9f));
-                cardRimFilled(theme::U32(0x1A2033, 0.05f + 0.07f * f1));
-                cardRimFilled(theme::U32(0x0E1220, 0.04f + 0.06f * f2));
+                cardRimFilled(theme::U32(0x1A2033, (0.05f + 0.07f * f1) * shut_k));
+                cardRimFilled(theme::U32(0x0E1220, (0.04f + 0.06f * f2) * shut_k));
             }
         }
 
@@ -8182,7 +8919,10 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
     }
 
     // ── Opponent (top) — a 180° mirror of your side, placed on the mat ────────
-    if (!st.no_opponent) {
+    // Drawn in a hand test with "No opponent" too: that only means they hold no cards.
+    // Yours can still go to their side of the field, and picking the zone takes a zone
+    // to click; without one the prompt could never be answered.
+    {
         ImVec2 mn,mx;
         // spell/trap row (columns mirrored: opp seq i sits opposite your seq i)
         for (int i=0;i<5;++i) {
@@ -8484,6 +9224,22 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
     for (int cui = 0; cui < g_cudn; ++cui)
         DrawCloseupOnQuad(dl, g_cud[cui].q, g_cud[cui].code, g_cud[cui].bob, 1.0f);
 
+    for (const FlipDraw& fd : g_flip_draws) {
+        ImVec2 q[4];
+        const bool front = dfx::FlipUnder(dl, fd.v, q);
+        const float ph = std::max(std::fabs(fd.v.q[3].y - fd.v.q[0].y), std::fabs(fd.v.q[2].x - fd.v.q[0].x));
+        int tw = 0, th = 0;
+        const ImTextureID art = CardArt(ph, fd.id, &tw, &th);           // asked for from the start, so it is there when it shows
+        dfx::FlipCard(dl, front ? art : CardBack(ph, &tw, &th), fd.v, q, front, fd.flip180, fd.peek ? art : (ImTextureID)0, FaceDownPeekBackAlpha((float)ImGui::GetTime()));
+        if (front && fd.foil > 0) {
+            const bool r = fd.flip180;
+            foils::DrawQuad(dl, fd.foil, q[0], q[1], q[2], q[3], r ? ImVec2(1,1) : ImVec2(0,0), r ? ImVec2(0,1) : ImVec2(1,0), r ? ImVec2(0,0) : ImVec2(1,1), r ? ImVec2(1,0) : ImVec2(0,1));
+        }
+    }
+    g_flip_draws.clear();
+    dfx::DrawMoments(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
+    dfx::DrawLinks(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
+
     // …and immediately re-lay everything `cell` deferred — the attack sword, the
     // negated stamp, the ATK/DEF plate and the Level/Rank/Link badge — so a card's
     // own readouts always win over the artwork hovering in front of them.
@@ -8544,6 +9300,10 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                         float zx, zy;
                         if (zone_src(mr.from_con, mr.from_loc, mr.from_seq, zx, zy)) {
                             a.src_x = zx; a.src_y = zy;
+                            if ((mr.from_loc & 0x7F) == 0x20 && settings::CardAnimOn(settings::CardAnim::Unbanish)) {
+                                a.rift = true;
+                                a.t -= dfx::RiftOpen(zx, zy, cw * 0.5f, a.id);
+                            }
                             if ((mr.reason & 0x9u) == 0x8u && !(mr.from_loc & 0x80) &&
                                 settings::CardAnimOn(settings::CardAnim::Material)) {
                                 const bool on_board = (mr.from_loc & 0x0C) != 0;
@@ -8566,7 +9326,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         }
     };
     spawn_new_draws(me, you.hand);
-    if (!st.no_opponent) spawn_new_draws(foe, opp.hand);
+    spawn_new_draws(foe, opp.hand);
 
     // (Graveyard-arrival detection now runs at the TOP of RenderField, in the
     // same early block as field arrivals, so the pile suppresses the static card
@@ -9444,8 +10204,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
     // isn't drawn at all this frame — correctly latches back to -1.
     hand_hover_slot_new_[0] = -1;
     hand_hover_slot_new_[1] = -1;
-    if (!st.no_opponent)
-        draw_hand(foe, opp.hand, fy - S(4.0f), hand_h, false, false, 2000, /*mirrored=*/true);
+    draw_hand(foe, opp.hand, fy - S(4.0f), hand_h, false, false, 2000, /*mirrored=*/true);
     draw_hand(me, you.hand, fy + fh - hand_h - S(3.0f), hand_h,
               !engine::IsSpectator(), !engine::IsSpectator(), 3000);
     hand_hover_slot_[0] = hand_hover_slot_new_[0];
@@ -9522,7 +10281,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
 
         for (int i = 0; i < n; ++i) {
             DrawAnim* a = anim_for(player, i);
-            if (!a || a->orb) continue;
+            if (!a || a->orb || (a->rift && a->t < 0.0f)) continue;
             // Must mirror EXACTLY like draw_hand, or the card flies to one slot and
             // then pops to another when the animation ends.
             int slot = mirrored ? (n - 1 - i) : i;
@@ -9705,8 +10464,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             }
         }
     };
-    if (!st.no_opponent)
-        render_flight(foe, opp.hand, fy - S(4.0f), hand_h, false, /*mirrored=*/true);
+    render_flight(foe, opp.hand, fy - S(4.0f), hand_h, false, /*mirrored=*/true);
     render_flight(me, you.hand, fy + fh - hand_h - S(3.0f), hand_h, true);
 
     // ── Cards flying to a pile (e.g. hand → graveyard) ───────────────────────
@@ -9803,6 +10561,9 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
     // own materials — the summon reads as the host arriving with its materials
     // tucking underneath, not materials pasted over the host's art.
     dfx::DrawSpent(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
+    dfx::DrawPresses(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
+    dfx::DrawSpends(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
+    dfx::DrawWells(dl, g_entry_hold ? 0.0f : std::min(ImGui::GetIO().DeltaTime, 0.1f));     // the same clock as the flights
     for (auto& m : move_anims_) if (!m.under &&  (m.dst_loc & 0x80)) draw_one_move(m);
     for (auto& m : move_anims_) if (!m.under && !(m.dst_loc & 0x80)) draw_one_move(m);
 
@@ -9971,6 +10732,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             : CardBack(gmx2.y - gmn2.y, &ckw, &ckh);
         ImVec2 ckq[4];
         CardOverlayQuad(gmn2, gmx2, ckw, ckh, ck.defense, ckq);
+        if (const ImVec2 kn = dfx::KnockAt(ck.key); kn.x != 0.0f || kn.y != 0.0f)      // still rocking from the blow
+            for (ImVec2& c : ckq) { c.x += kn.x; c.y += kn.y; }
         if (ck_break && ck.tx != 0.0f) dfx::ShardsTo(ckq, ck.tx, ck.ty);
         const float cku = ck.t / kCardCrackDur;
         const uint32_t ckseed = ck.code * 31u + (uint32_t)ck.cx;
@@ -10182,6 +10945,12 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
     // competing attacks). Settings switches between them live.
     {
         engine::AttackAnim aa{};
+        // A negated attack: the arrow is gone, so the wall shows where it was stopped.
+        static struct { uint32_t id = 0; ImVec2 at, dir; float r = 0.0f; } s_arrow;
+        if (s_arrow.r > 0.0f && engine::AttackStoppedId() == s_arrow.id) {
+            if (settings::CardAnimOn(settings::CardAnim::AttackStopped)) dfx::WallHit(s_arrow.at.x, s_arrow.at.y, s_arrow.dir.x, s_arrow.dir.y, s_arrow.r);
+            s_arrow.r = 0.0f;
+        }
         if (engine::CurrentAttack(aa) && !settings::AttackSwingEnabled()) {
             auto zoneCenter = [&](uint8_t con, uint8_t loc, uint32_t seq,
                                   float& ox, float& oy) -> bool {
@@ -10253,6 +11022,11 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 const int NSEG = 32;
                 ImVec2 pts[NSEG + 1];
                 for (int i = 0; i <= NSEG; ++i) pts[i] = bez((float)i / NSEG);
+                {
+                    const ImVec2 &m0 = pts[NSEG / 2 - 1], &m1 = pts[NSEG / 2 + 1];
+                    const float ml = std::max(1.0f, std::sqrt((m1.x - m0.x) * (m1.x - m0.x) + (m1.y - m0.y) * (m1.y - m0.y)));
+                    s_arrow.id = engine::AttackAnimId(); s_arrow.at = pts[NSEG / 2]; s_arrow.dir = ImVec2((m1.x - m0.x) / ml, (m1.y - m0.y) / ml); s_arrow.r = ch * 0.85f;
+                }
 
                 // Progressive growth: the bolt extends from the attacker to the
                 // target over ~0.32s each time a new attack is announced (the
@@ -10415,9 +11189,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
 
                 // The attacker's art, read from the zone it is (still) logically in.
                 const auto& apl = st.players[aa.a_controller & 1];
-                uint32_t acode = 0;
-                if      (aa.a_sequence < 5)  acode = apl.monster[aa.a_sequence].id;
-                else if (aa.a_sequence <= 6) acode = apl.extra_mon[aa.a_sequence - 5].id;
+                const uint32_t acode = AttackerCode(aa.a_controller, aa.a_sequence);
 
                 // Card size + shape. In 3D the zone is a perspective-warped quad,
                 // so grab the attacker's OWN logged corners (nearest logged zone to
@@ -10561,6 +11333,28 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     roll *= swing_side;
                     sway *= swing_side;
                 };
+                // The same for an attack that is stopped, by seconds since it was. It
+                // starts from wherever the wind-back had got to.
+                const float wall_at = have_t ? std::max(ah * 0.10f, std::min(dist * 0.42f, dist - ah * 1.05f)) : dist * 0.46f;
+                auto stoppedAt = [&](float s, float& off, float& roll, float& sway, float& rise) {
+                    float o0, r0, s0, z0;
+                    poseAt(atk_swing_ld_, -1.0f, o0, r0, s0, z0);
+                    const float lean = 0.16f * (swing_side != 0.0f ? swing_side : 0.55f);
+                    if (s < kBkIn) {
+                        const float u = std::max(0.0f, s / kBkIn), e = u * u * (0.4f + 0.6f * u);
+                        off = o0 + (wall_at - o0) * e; roll = r0 + (lean - r0) * e; sway = s0 * (1.0f - e); rise = z0 + (1.0f - z0) * e;
+                    } else if (s < kBkIn + kBkHold) {
+                        const float u = (s - kBkIn) / kBkHold;
+                        off = wall_at - ah * 0.03f * u; roll = lean; sway = 0.0f; rise = 1.0f;
+                    } else if (s < kBkIn + kBkHold + kBkBack) {
+                        const float u = (s - kBkIn - kBkHold) / kBkBack, e = 1.0f - (1.0f - u) * (1.0f - u);
+                        off = (wall_at - ah * 0.03f) + (-0.34f * ah - wall_at + ah * 0.03f) * e; roll = lean * (1.0f - 2.6f * e); sway = 0.0f; rise = 1.0f - 0.25f * e;
+                    } else {
+                        const float u = std::min(1.0f, (s - kBkIn - kBkHold - kBkBack) / kBkHome), e = u * u * (3.0f - 2.0f * u);
+                        off = -0.34f * ah * (1.0f - e); roll = -1.6f * lean * (1.0f - e); sway = 0.0f; rise = 0.75f * (1.0f - e);
+                    }
+                };
+                const float stopped = atk_swing_bk_ >= 0.0f ? (float)ImGui::GetTime() - g_fin_lag - atk_swing_bk_ : -1.0f;
 
                 // Build the card's four screen corners for a given pose.
                 auto quadOf = [&](float off, float roll, float sway, float rise,
@@ -10590,7 +11384,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 ImTextureID atex = acode ? textures::Get(acode, &tw, &th) : (ImTextureID)0;
                 bool flip = (aa.a_controller != (uint8_t)me);   // opponent's cards face away
                 auto emitCard = [&](const ImVec2* p, float alpha) {
-                    if (alpha <= 0.004f) return;
+                    if (alpha <= 0.004f || !acode) return;          // gone from its zone
                     int A8 = (int)(alpha * 255.0f);
                     if (A8 > 255) A8 = 255;
                     if (!atex) {
@@ -10601,6 +11395,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     ImVec2 u0(0,0), u1(1,0), u2(1,1), u3(0,1);
                     if (flip) { u0 = ImVec2(1,1); u1 = ImVec2(0,1);
                                 u2 = ImVec2(0,0); u3 = ImVec2(1,0); }
+                    if (dfx::DrawPinched(dl, ((uint32_t)aa.a_controller << 16) | ((uint32_t)(aa.a_location & 0x7F) << 8) | (aa.a_sequence & 0xFF),
+                                         atex, p, false, flip, IM_COL32(255, 255, 255, A8))) return;
                     dl->AddImageQuad(atex, p[0], p[1], p[2], p[3], u0, u1, u2, u3,
                                      IM_COL32(255, 255, 255, A8));
                 };
@@ -10609,13 +11405,46 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 // reference and shadowing it is an MSVC C4456 warning.
                 float swld = atk_swing_ld_, swst = atk_swing_st_;
                 float off, roll, sway, rise;
-                poseAt(swld, swst, off, roll, sway, rise);
+                if (stopped >= 0.0f) stoppedAt(stopped, off, roll, sway, rise);
+                else                 poseAt(swld, swst, off, roll, sway, rise);
 
                 // The attacker's four screen corners for this frame. Computed here,
                 // above the link-up block, so everything below it draws in the
                 // right order: reticle first, then the motion smear, then the card
                 // itself on top.
                 ImVec2 p[4]; quadOf(off, roll, sway, rise, p);
+
+                // How the two compare, read until the blow lands: by the next frame the
+                // loser may be gone.
+                static struct { float power; int won; float hold; } s_clash = { 0.0f, 1, 0.0f };
+                static uint32_t s_blow = 0;                    // its Attribute, 0 = the plain hit
+                static float    s_blow_k = 0.0f;
+                if (swst < kSwHitU) {
+                    const CardInst* ac = duel::FieldCard(aa.a_controller, 0x04, (int)aa.a_sequence);
+                    const Card*     ad = ac ? card_db::Find(ac->id) : nullptr;
+                    s_blow   = !ac || !settings::CardAnimOn(settings::CardAnim::AttrAttack) ? 0u : ac->cur_attr ? ac->cur_attr : ad ? ad->attr_raw : 0u;
+                    s_blow_k = ac && ac->cur_atk > 0 ? std::min(1.0f, (float)ac->cur_atk / 4000.0f) : 0.3f;
+                }
+                const bool clash_on = have_t && settings::CardAnimOn(settings::CardAnim::Clash);
+                if (clash_on && swst < kSwHitU) {
+                    const CardInst* ac = duel::FieldCard(aa.a_controller, 0x04, (int)aa.a_sequence);
+                    const CardInst* tc = duel::FieldCard(aa.t_controller, 0x04, (int)aa.t_sequence);
+                    if (ac && tc && ac->id && tc->id) {
+                        const Card *ad = card_db::Find(ac->id), *td = card_db::Find(tc->id);
+                        const int av = ac->cur_atk >= 0 ? ac->cur_atk : ad ? std::max(0, (int)ad->atk) : 0;
+                        const int tv = tc->defense ? (tc->cur_def >= 0 ? tc->cur_def : td ? std::max(0, (int)td->def) : 0)
+                                                   : (tc->cur_atk >= 0 ? tc->cur_atk : td ? std::max(0, (int)td->atk) : 0);
+                        s_clash.won   = av > tv ? 1 : av < tv ? -1 : 0;
+                        s_clash.power = av == tv ? (tc->defense ? 0.12f : 0.40f) : std::pow(std::min(1.0f, (float)std::abs(av - tv) / 3000.0f), 0.70f);
+                        s_clash.hold  = 0.015f + 0.060f * s_clash.power;
+                    }
+                }
+                // Not the stronger one: it is thrown back off the other.
+                if (clash_on && swst >= kSwHitU && s_clash.won <= 0) {
+                    const float ct = (swst - kSwHitU) * kSwStrike, k = std::min(1.0f, ct / 0.05f) * std::exp(-std::max(0.0f, ct - 0.05f) * 9.0f);
+                    const float by_ = ah * (s_clash.won < 0 ? 0.16f + 0.34f * s_clash.power : 0.14f) * k;
+                    for (ImVec2& c : p) { c.x -= ux * by_; c.y -= uy * by_; }
+                }
 
                 // ── Link-up indicator ────────────────────────────────────────
                 // Which monster is being attacked: the defender wears a breathing
@@ -10639,6 +11468,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     // done its job and would only clutter the impact.
                     float lnk = (swst < 0.0f) ? swld
                                               : 1.0f - (swst / kSwHitU);
+                    if (stopped >= 0.0f) lnk = swld * (1.0f - stopped / kBkIn);
                     if (lnk > 1.0f) lnk = 1.0f;
                     if (lnk > 0.01f) {
                         float now = (float)ImGui::GetTime();
@@ -10725,21 +11555,41 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     }
                 }
 
+                if (stopped > 0.0f && stopped < kBkIn + kBkHold + kBkBack) {
+                    for (int sI = 1; sI <= 2; ++sI) {
+                        const float ls = stopped - 0.020f * (float)sI;
+                        if (ls <= 0.0f || (stopped >= kBkIn && stopped < kBkIn + kBkHold)) continue;
+                        float lo, lr, lw, lz;
+                        stoppedAt(ls, lo, lr, lw, lz);
+                        ImVec2 sp[4]; quadOf(lo, lr, lw, lz, sp);
+                        emitCard(sp, 0.28f / (float)sI);
+                    }
+                }
+
                 // Drop shadow, then the card itself (`p` was built above, before the
                 // link-up indicator, so the indicator could anchor to it). The
                 // shadow offset grows with the rise so the card reads as genuinely
                 // lifted off the mat.
-                {
+                if (acode) {
                     float sx = S(4.0f) * (0.4f + rise), sy = S(6.0f) * (0.4f + rise);
                     ImVec2 sh[4];
                     for (int k = 0; k < 4; ++k) sh[k] = ImVec2(p[k].x + sx, p[k].y + sy);
                     dl->AddQuadFilled(sh[0], sh[1], sh[2], sh[3],
                                       theme::U32(theme::HEX_BLACK, 0.34f));
+                    // The strongest one's aura goes with it, and swells as it strikes.
+                    const uint32_t ak = ((uint32_t)(aa.a_controller & 1) << 16) | ((uint32_t)(aa.a_location & 0x7F) << 8) | (aa.a_sequence & 0xFF);
+                    dfx::BossSwell(ak, stopped >= 0.0f ? 0.0f : swst < 0.0f ? 0.50f * swld : swst < kSwHoldU ? 1.0f : 0.0f);
+                    dfx::UnderCard(dl, ak, p, 1.0f, flip);
+                    const CardInst* ac = duel::FieldCard(aa.a_controller, 0x04, (int)aa.a_sequence);
+                    if (ac && ac->owner >= 0 && ac->owner != (int8_t)(aa.a_controller & 1) && settings::CardAnimOn(settings::CardAnim::Stolen))
+                        dfx::TetherSee(ak, ac->id, ac->owner == (int8_t)me, ac->owner != (int8_t)me, false, p);
                 }
                 emitCard(p, 1.0f);
+                if (acode) dfx::MarksRide(dl, ((uint32_t)(aa.a_controller & 1) << 16) | ((uint32_t)(aa.a_location & 0x7F) << 8) | (aa.a_sequence & 0xFF), p);
                 // Thin gold rim so the card stays legible against a busy mat.
-                dl->AddQuad(p[0], p[1], p[2], p[3],
-                            theme::U32(theme::HEX_GOLD, 0.30f + 0.45f * rise), S(1.8f));
+                if (acode)
+                    dl->AddQuad(p[0], p[1], p[2], p[3],
+                                theme::U32(theme::HEX_GOLD, 0.30f + 0.45f * rise), S(1.8f));
 
                 // Close-up art rides the swing. `p` is the exact quad the card was
                 // just drawn on, so anchoring to it makes the art follow the whole
@@ -10747,8 +11597,10 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 // roll, the lunge and the recoil. No idle bob: the swing IS the
                 // motion. The smear copies are deliberately skipped, so the trail
                 // stays a card trail and not a doubled artwork.
-                if (settings::CloseupArtsEnabled())
+                if (acode && settings::CloseupArtsEnabled())
                     DrawCloseupOnQuad(dl, p, acode, 0.0f, 1.0f);
+                dfx::StandRide(dl, ((uint32_t)aa.a_controller << 16) | ((uint32_t)(aa.a_location & 0x7F) << 8) | (aa.a_sequence & 0xFF), p);
+                dfx::WardRide(dl, ((uint32_t)aa.a_controller << 16) | ((uint32_t)(aa.a_location & 0x7F) << 8) | (aa.a_sequence & 0xFF), p);
 
                 // While it's wound back waiting on the battle to step, keep the
                 // crimson embers from the attack pick burning on the rim — the lift
@@ -10756,7 +11608,13 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 // same, and the card visibly stays "live" through a long chain
                 // window instead of just hanging there. They cut out the instant
                 // the strike begins; the motion smear takes over from there.
-                if (swst < 0.0f)
+                if (stopped >= kBkIn && !atk_swing_bkhit_) {
+                    atk_swing_bkhit_ = true;
+                    const float edge = wall_at + ah * 0.52f;       // its leading edge
+                    dfx::WallHit(ax + ux * edge, ay + uy * edge, ux, uy, ah * 0.92f);
+                    dfx::Jolt(S(3.2f), -ux, -uy);
+                }
+                if (swst < 0.0f && stopped < 0.0f)
                     RimEmbersQuad(dl, p, (float)ImGui::GetTime(),
                                   ((uint32_t)aa.a_controller << 20) ^
                                   ((uint32_t)(aa.a_location & 0x7F) << 12) ^ aa.a_sequence,
@@ -10787,7 +11645,16 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                         static float fx_hit_last_t = 1e9f;
                         const float fx_hit_t = (swst - kSwHitU) * kSwStrike;
                         if (fx_hit_t < fx_hit_last_t && fx_hit_t < kHitSplatDur) {
-                            dfx::HitSparks(bx, by, ah * 0.70f, ux, uy);
+                            if (s_blow) dfx::AttrBlow(s_blow, bx, by, ux, uy, ah, clash_on ? s_clash.power : s_blow_k, table_tilt(ax, ay), have_t);
+                            else        dfx::HitSparks(bx, by, ah * (clash_on ? 0.50f + 0.45f * s_clash.power : 0.70f), ux, uy);
+                            if (clash_on) {
+                                const CardInst* tc = duel::FieldCard(aa.t_controller, 0x04, (int)aa.t_sequence);
+                                ImVec2 tq[4];
+                                standing_quad(bx, by, cw, ch, true, tc ? tc->id : 0u, tc && !tc->face_up, tc && tc->defense, tq);
+                                dfx::Clash(bx, by, ux, uy, ah, s_clash.power, s_clash.won,
+                                           ((uint32_t)(aa.t_controller & 1) << 16) | 0x0400u | (aa.t_sequence & 0xFFu), tq, s_blow);
+                                dfx::Jolt(S(1.2f) + S(8.0f) * s_clash.power, s_clash.won < 0 ? -ux : ux, s_clash.won < 0 ? -uy : uy);
+                            }
                             g_strike = LastStrike{ bx, by, ax, ay, (int)(aa.a_controller & 1), ImGui::GetTime() };
                             // Straight into the player: the board takes it, harder
                             // for a stronger attacker (4000 and up is the most).
@@ -10799,8 +11666,13 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                             }
                         }
                         fx_hit_last_t = fx_hit_t;
+                        if (clash_on && s_clash.hold > 0.0f) {      // both stop dead for an instant, longer for a harder blow
+                            const float stop = std::min(s_clash.hold, std::min(ImGui::GetIO().DeltaTime, 0.05f));
+                            atk_swing_t1_ += stop; s_clash.hold -= stop;
+                        }
                     }
-                    DrawHitSplat(dl, bx, by, ah * 0.70f,
+                    if (!s_blow)
+                    DrawHitSplat(dl, bx, by, ah * (clash_on ? 0.52f + 0.40f * s_clash.power : 0.70f),
                                  (swst - kSwHitU) * kSwStrike,
                                  ((uint32_t)aa.a_controller << 20) ^
                                  ((uint32_t)(aa.a_location & 0x7F) << 12) ^ aa.a_sequence);
@@ -10808,6 +11680,10 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             }
         }
     }
+
+    dfx::DrawBlows(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
+    dfx::DrawClashes(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
+    dfx::DrawWalls(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
 
     // (Disabled field zones — MSG_FIELD_DISABLED — are drawn sealed with the
     // rest of the zone FX in RenderField, lying in the zone's own plane.)
@@ -10900,6 +11776,13 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 float ax, ay, bx, by;
                 if (!zc(ep.c1, ep.l1, ep.s1, ax, ay)) continue;   // equip card
                 if (!zc(ep.c2, ep.l2, ep.s2, bx, by)) continue;   // the monster
+                // Neither badge while one of the two is still being drawn over to the other side.
+                bool moving = false;
+                for (const auto& mv : move_anims_)
+                    if (mv.take && mv.t < mv.dur && ((mv.dst_con == ep.c1 && mv.dst_loc == (ep.l1 & 0x7F) && mv.dst_seq == ep.s1) ||
+                                                     (mv.dst_con == ep.c2 && mv.dst_loc == (ep.l2 & 0x7F) && mv.dst_seq == ep.s2))) { moving = true; break; }
+                if (moving) continue;
+                if (dfx::EquipPending(((uint32_t)ep.c2 << 16) | ((uint32_t)(ep.l2 & 0x7F) << 8) | (ep.s2 & 0xFF))) continue;
                 // NO connecting line. A badge on each card says "these two are
                 // linked" quietly; a beam across the board shouts it, and with
                 // several equips out the field turns into a cat's cradle. The
@@ -13910,7 +14793,7 @@ void PumpLanWhileHidden(float dt) {
     // them. Left to pile up they all land in a single frame on restore and stamp
     // whatever cards now occupy those zones — a wrong animation, not a late one,
     // plus a stack of Negate cues at once. Discard them: nobody was watching.
-    { std::vector<engine::NegatePulse> discard; engine::TakeNegatePulses(discard); }
+    { std::vector<engine::NegatePulse> discard; engine::TakeNegatePulses(discard); std::vector<engine::CardSave> saves; engine::TakeCardSaves(saves); std::vector<engine::TargetPair> eqs; engine::TakeNewEquips(eqs); }
 }
 
 void ScreenDuel::Render(App& app) {
@@ -14188,7 +15071,7 @@ void ScreenDuel::Render(App& app) {
             s_gap = 0.0f;
             s_was_held = held;
             // By the hint's number, not its caption: the Link material hint
-            // (533) has no line in strings.conf, so its caption is empty.
+            // (533) went without a line in strings.conf for a long time.
             g_material_pick = MaterialKind();
             const int picked = held ? engine::MaterialHoldPicked() : engine::CardPickedCount();
             if (g_material_pick >= 0 && picked > s_picked) { sfx::RestartLoop(sfx::Id::SelectShineLoop); s_on = true; }
@@ -14422,7 +15305,7 @@ void ScreenDuel::Render(App& app) {
             // tosses again from zero, so the box would pop up with an old result.
             toss_last_gen_ = engine::TossGeneration();
             dfx::ChainStackClear();
-            { std::vector<engine::NegatePulse> discard; engine::TakeNegatePulses(discard); }
+            { std::vector<engine::NegatePulse> discard; engine::TakeNegatePulses(discard); std::vector<engine::CardSave> saves; engine::TakeCardSaves(saves); std::vector<engine::TargetPair> eqs; engine::TakeNewEquips(eqs); }
             for (int sp = 0; sp < 2; ++sp) {
                 g_deck_bump[sp] = -1.0f;
                 for (int k = 0; k < 4; ++k) g_pile_n[sp][k] = -1.0f;
@@ -14742,6 +15625,12 @@ void ScreenDuel::Render(App& app) {
             g_lp_roll[p].to   = cur;
             g_lp_roll[p].t    = 0.0f;
             g_lp_roll[p].dur  = LpRollDur(engine::LastLpChange(p));
+            // A gain counts once its light has reached the bar, and still ends with its sound.
+            g_lp_roll[p].wait = 0.0f;
+            if (cur > g_lp_roll[p].from && st.phase != 0 && settings::CardAnimOn(settings::CardAnim::LifeGain)) {
+                g_lp_roll[p].wait = dfx::kLifeFly / settings::CardSpeedScale();
+                g_lp_roll[p].dur  = std::max(0.50f, g_lp_roll[p].dur - g_lp_roll[p].wait);
+            }
         }
         float lp_step = lp_dt;
         if (lp_step > 0.25f) lp_step = 0.25f;   // a hitch shouldn't teleport it
@@ -15179,12 +16068,39 @@ void ScreenDuel::Render(App& app) {
                                  : (lp_left + lp_w + lp_gap + lp_w * 0.5f);
             LpFloat f; f.x = bx; f.y = bar_y + bar_h + S(26.0f);
             f.tx = f.x; f.ty = bar_y + bar_h + S(4.0f);
-            f.t = 0.0f; f.dur = 1.2f;
+            f.t = 0.0f; f.dur = 1.2f; f.seat = p;
             f.amount = -(cur - prev_real_lp_[p]); f.col = theme::U32(0xC8E678);
+            float vig_s = 0.40f + 0.60f * std::sqrt((float)(cur - prev_real_lp_[p]) / 4000.0f);
+            if (settings::CardAnimOn(settings::CardAnim::LifeGain)) {
+                // Soft light runs into the bar from the card that gives it (the one
+                // resolving now), or else from that player's side of the field. The
+                // number, the count and the light at the screen's edge wait for it.
+                float lx = matart_x_ + matart_w_ * 0.5f, ly = matart_y_ + matart_h_ * (p == me ? 0.74f : 0.24f);
+                const int solving = engine::ChainSolvingLink();
+                for (const engine::ChainLink& cl : engine::ChainLinks()) {
+                    if (cl.link != solving) continue;
+                    const int c = cl.controller & 1, l = cl.location & 0x7F;
+                    const uint32_t q = cl.sequence;
+                    float zx = 0.0f, zy = 0.0f;
+                    if (l == 0x04 && q < 5)                { zx = mon_cx_[c][q]; zy = mon_cy_[c][q]; }
+                    else if (l == 0x04 && q < 7)           { const int phys = c == me ? (int)q - 5 : 6 - (int)q; zx = emz_cx_[0][phys]; zy = emz_cy_[0][phys]; }
+                    else if (l == 0x08 && q < 5)           { zx = spell_cx_[c][q]; zy = spell_cy_[c][q]; }
+                    else if (l == 0x08 && q == 5)          { zx = field_cx_[c]; zy = field_cy_[c]; }
+                    else if (l == 0x08 && q < 8)           { zx = spell_cx_[c][q == 6 ? 0 : 4]; zy = spell_cy_[c][q == 6 ? 0 : 4]; }
+                    else if (l == 0x10)                    { zx = gy_pile_x_[c]; zy = gy_pile_y_[c]; }
+                    else if (l == 0x20)                    { zx = banish_pile_x_[c]; zy = banish_pile_y_[c]; }
+                    if (zx != 0.0f) { lx = zx; ly = zy; }
+                }
+                dfx::LifeFlow(lx, ly, ImVec2(bx - lp_w * 0.5f, bar_y), ImVec2(bx + lp_w * 0.5f, bar_y + bar_h), (float)(cur - prev_real_lp_[p]));
+                f.t = -dfx::kLifeFly / settings::CardSpeedScale();
+                f.glow = std::min(1.0f, vig_s);
+                lp_floats_.push_back(f);
+                prev_real_lp_[p] = cur;
+                continue;
+            }
             lp_floats_.push_back(f);
             dfx::LpShed(bx, bar_y + bar_h, lp_w, true);   // green-gold motes rising with the "+N"
 
-            float vig_s = 0.40f + 0.60f * std::sqrt((float)(cur - prev_real_lp_[p]) / 4000.0f);
             g_lp_vig[p].t = 0.0f;
             g_lp_vig[p].strength = vig_s > 1.0f ? 1.0f : vig_s;
             g_lp_vig[p].heal = true;
@@ -15389,6 +16305,17 @@ void ScreenDuel::Render(App& app) {
             target_seen_id_ = tid;
             target_cards_   = engine::TargetedCards();   // snapshot this set
             target_t_       = 0.0f;
+            if (settings::CardAnimOn(settings::CardAnim::Targeted)) {
+                // Whose effect: the link resolving, else the newest one, else the turn player.
+                int by = duel::Current().active;
+                const auto& links = engine::ChainLinks();
+                if (!links.empty()) by = links.back().controller;
+                for (const auto& cl : links) if (cl.link == engine::ChainSolvingLink()) by = cl.controller;
+                for (const auto& tc : target_cards_)
+                    if (tc.location == 0x04 || tc.location == 0x08)
+                        dfx::StartMoment(dfx::Moment::Target, ((uint32_t)tc.controller << 16) | ((uint32_t)tc.location << 8) | (tc.sequence & 0xFF),
+                                         0.0f, (by & 1) == engine::LocalSeat());
+            }
         }
     }
     if (target_t_ >= 0.0f) { target_t_ += io.DeltaTime; if (target_t_ > 0.66f) target_t_ = -1.0f; }
@@ -15421,8 +16348,11 @@ void ScreenDuel::Render(App& app) {
     // Damage punches in where the blow landed, hangs long enough to be read, then
     // is pulled into the bar. A recovery ("+N", carried as a negative amount)
     // rises a little under its bar and fades.
+    dfx::DrawLife(dl, std::min(lp_dt, 0.1f) * settings::CardSpeedScale());
     for (auto& f : lp_floats_) {
-        f.t += lp_dt;
+        f.t += std::min(lp_dt, 0.1f);
+        if (f.t < 0.0f) continue;                         // its light is still on the way
+        if (f.glow > 0.0f) { g_lp_vig[f.seat].t = 0.0f; g_lp_vig[f.seat].strength = f.glow; g_lp_vig[f.seat].heal = true; f.glow = 0.0f; }
         const float k = std::min(1.0f, f.t / f.dur);
         const bool lp_gain = (f.amount < 0);
         const int  lp_mag  = lp_gain ? -f.amount : f.amount;
@@ -15578,6 +16508,8 @@ void ScreenDuel::Render(App& app) {
     if (heavy_preload_ok && !fx_sheets_preloaded_) {
         fx_sheets_preloaded_ = true;
         textures::PreloadUIAsync("fx/hit_splat_spritesheet");
+        if (settings::CardAnimOn(settings::CardAnim::Astral))   textures::PreloadUIAsync("fx/astral_sky");
+        if (settings::CardAnimOn(settings::CardAnim::Manifest)) textures::PreloadUIAsync("fx/mist");
     }
     // Start a cut-in the frame its summon is reported. Warm() is a no-op once
     // the shaders are compiled, so it only does work if the scan above did not

@@ -233,6 +233,12 @@ const char* UiCacheTopString(int top);
 // draw with their art already resident instead of popping in one by one.
 void PreloadCardAsync(uint32_t card_id);
 
+// Which of the two Link card designs this card's picture is: 0 Kaidan's own (red arrows),
+// 1 the proxy one (orange arrows, a little larger and placed a little differently), -1 not
+// looked at yet. The picture is looked at once, off the render thread. marks: the Link
+// Arrows printed on it, in the core's bits.
+int LinkDesign(uint32_t card_id, uint32_t marks);
+
 // Queue the pre-filtered copy GetScaled(card_id, want_h) will want, ahead of
 // the first draw at that size. A card flying into the hand asks for its
 // resting size here, so the copy is ready when it lands instead of replacing

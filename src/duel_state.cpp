@@ -901,6 +901,16 @@ void EngineSetActFlags(int player, int location, int seq, uint32_t flags) {
     c->kact_flags = flags;
 }
 
+void EngineSetOwner(int player, int location, int seq, int owner) {
+    CardInst* c = const_cast<CardInst*>(FieldCard(player, location, seq));
+    if (c && c->id) c->owner = (int8_t)(owner == 0 || owner == 1 ? owner : -1);
+}
+
+void EngineSetLinkMarks(int player, int location, int seq, int marks) {
+    CardInst* c = const_cast<CardInst*>(FieldCard(player, location, seq));
+    if (c) c->cur_marks = c->face_up ? marks : -1;
+}
+
 const CardInst* FieldCard(int player, int location, int seq) {
     if (player < 0 || player > 1 || seq < 0) return nullptr;
     const Board& b = g_state.players[player];

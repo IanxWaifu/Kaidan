@@ -754,6 +754,11 @@ private:
     // Modal flags
     bool show_delete_dialog_ = false;
     bool show_exit_dialog_   = false;   // "unsaved changes" on the way out
+    // Another deck was asked for while this one has unsaved changes: its name, held
+    // while the prompt is up. By name, because saving first can renumber the list.
+    bool show_switch_dialog_ = false;
+    std::string switch_to_;
+    bool enter_taken_ = false;          // this frame's Enter went to an open list or menu
     bool exit_dialog_leaving_ = false;  // answered Save/Discard: held up under the curtain
     bool show_saveas_dialog_ = false;
     bool show_rename_dialog_ = false;
@@ -828,6 +833,7 @@ private:
     void SaveCurrentAs(const char* new_name);
     void SaveCurrent();
     void LoadDeckByIndex(int idx);
+    void RequestDeck(int idx);          // LoadDeckByIndex, asking first when there are unsaved changes
     void DeleteCurrent();
     void RenameCurrent(const char* new_name);
 
@@ -1086,6 +1092,7 @@ private:
         // it flies from its true origin instead of the deck.
         float  src_x = -1.0f, src_y = -1.0f;
         bool   orb = false;         // on its way as an orb: not drawn until it is in
+        bool   rift = false;        // out of banishment: not drawn until the rift has opened
     };
     // A card flying from one place to another (e.g. hand → graveyard).
     struct MoveAnim {
@@ -1121,6 +1128,17 @@ private:
         // was lying when it left, so it can turn upright and open on the way.
         bool     sent = false, from_side = false, from_back = false;
         float    wait = 0.0f;     // how long it stands there first
+        // Changing sides: held in its new owner's light, then drawn over to them,
+        // turning to face them on the way (quarter turns, from and to).
+        bool     take = false;
+        // Out of the Graveyard: it climbs out of the pile while t < 0 (the last `wait`
+        // seconds of that) and flies on from there.
+        bool     rise = false;
+        // How it is Summoned, if it has a way of its own: 1 Ambush (in shadow), 2 Manifest
+        // (it does not travel: it rises out of mist in its zone), 3 Astral (as a piece of night).
+        uint8_t  look = 0;
+        bool     formed = false;     // it is in its zone, and is becoming the card
+        float    turn0 = 0.0f, turn1 = 0.0f;
         // The SOURCE zone's geometry, captured at spawn from the zone's identity
         // rather than rediscovered later by position.
         //
@@ -1231,6 +1249,10 @@ private:
     // air. It slides back into its zone instead. <0 = not unwinding.
     float    atk_swing_cx_   = -1.0f;       // time the unwind began
     float    atk_swing_cl_   = 0.0f;        // the load value it was at when cancelled
+    uint32_t atk_swing_code_ = 0;           // the card that declared it
+    // The attack was negated: it strikes a wall short of the target and is thrown back.
+    float    atk_swing_bk_   = -1.0f;       // time that began; <0 = not stopped
+    bool     atk_swing_bkhit_ = false;      // the wall has been struck
     // This attack's animation has already played out. Retained ALONGSIDE the id
     // (rather than clearing the id back to the sentinel) so a finished swing can't
     // immediately re-arm itself: the core keeps reporting an attack as live for a
@@ -1634,7 +1656,8 @@ private:
     // `fly`: damage, which starts at the card (or the side of the field) that was
     // hit and flies to the life bar at (tx,ty). Otherwise it rises where it is.
     struct LpFloat { float x, y, tx, ty, t, dur; int amount; ImU32 col;
-                     bool fly = false; bool hit = false; int seat = 0; };
+                     bool fly = false; bool hit = false; int seat = 0;
+                     float glow = 0.0f; };       // a gain: how strongly the edge lights up as it arrives
     std::vector<LpFloat> lp_floats_;
 
     // ── Hit splat (damage impact sheet) ──────────────────────────────────────
@@ -1669,6 +1692,7 @@ private:
         bool     face_up;         // false → the ghost shows the card back
         bool     flip180;         // opponent-owned → art faces away
         float    tx = 0.0f, ty = 0.0f;   // the pile its pieces are drawn to
+        uint32_t key = 0;                // the zone it stood in, (controller << 16) | (location << 8) | sequence
     };
     std::vector<CardCrack> card_cracks_;
     // Queued once per duel: both FX sheets are large enough that a synchronous

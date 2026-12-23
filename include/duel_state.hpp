@@ -58,6 +58,7 @@ struct CardInst {
     uint32_t cur_race  = 0;    // live race
     int32_t  cur_level = -1;   // live level / rank
     int32_t  cur_link  = -1;   // live link rating (Link monsters)
+    int32_t  cur_marks = -1;   // the Link Arrows it has right now, in the core's bits; -1 = not known
     int32_t  cur_lscale = -1;  // live left pendulum scale
     int32_t  cur_rscale = -1;  // live right pendulum scale
     std::vector<std::pair<uint16_t, uint16_t>> counters;   // {kind, how many}, live from the core
@@ -71,6 +72,7 @@ struct CardInst {
     // the idle action list: that only exists while a prompt is open, so anything
     // drawn from it blinks off between phases. See engine::ActivationBlockedAt.
     uint32_t kact_flags = 0;
+    int8_t   owner = -1;          // whose card it is, whoever controls it (-1 = not told)
     // Foil on this copy: a number from ui/foils.hpp (0 = none), or -1 while not
     // decided. Copies of one card are interchangeable to the core, so a copy
     // takes a foil from its owner's pool for that card the first time its face
@@ -112,7 +114,7 @@ struct State {
     int   active = 0;   // whose turn (0 = you)
     int   phase  = 0x4; // current phase (PHASE_* bitflag from the core; MAIN1 default)
 
-    bool  no_opponent = false;  // hand-test mode: hide/disable opponent side
+    bool  no_opponent = false;  // hand test: the opponent holds no cards (their zones are still there to use)
     bool  active_test = false;  // true while a test/duel is running
 };
 
@@ -324,6 +326,8 @@ void EngineSetNegated(int player, int location, int seq, bool negated);
 // seq). Kept separate from EngineSetSpellLive/EngineSetMonsterLive because it
 // must survive for FACE-DOWN cards, which those two deliberately blank out.
 void EngineSetActFlags(int player, int location, int seq, uint32_t flags);
+void EngineSetOwner(int player, int location, int seq, int owner);
+void EngineSetLinkMarks(int player, int location, int seq, int marks);
 void EngineSetCounters(int player, int location, int seq, const std::vector<std::pair<uint16_t, uint16_t>>& list);
 // The card in a field zone (0x04 / 0x08, numbered as the core does), or null.
 const CardInst* FieldCard(int player, int location, int seq);

@@ -3593,6 +3593,12 @@ void DevMouseInject() {
                         // smoothing a real wheel goes through.
                         if (ac == "wheel")   s_steps.push_back({ t + 0.01, x, y, 5 });
                         if (ac == "wheeldn") s_steps.push_back({ t + 0.01, x, y, 6 });
+                        // A key press: kup | kdown | kenter | kesc.
+                        for (int k = 0; k < 4; ++k)
+                            if (ac == std::array<const char*, 4>{ "kup", "kdown", "kenter", "kesc" }[(size_t)k]) {
+                                s_steps.push_back({ t + 0.01, x, y, 10 + k });
+                                s_steps.push_back({ t + 0.06, x, y, 20 + k });
+                            }
                     }
                     a = b + 1;
                 }
@@ -3605,7 +3611,10 @@ void DevMouseInject() {
             s_pos  = ImVec2(st.x * io.DisplaySize.x, st.y * io.DisplaySize.y);
             s_have = true;
             io.AddMousePosEvent(s_pos.x, s_pos.y);
-            if (st.kind == 5 || st.kind == 6)
+            if (st.kind >= 10)
+                io.AddKeyEvent(std::array<ImGuiKey, 4>{ ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_Enter,
+                                                        ImGuiKey_Escape }[(size_t)(st.kind % 10)], st.kind < 20);
+            else if (st.kind == 5 || st.kind == 6)
                 QueueWheel(0.0f, (st.kind == 5) ? 1.0f : -1.0f);
             else if (st.kind != 0)
                 io.AddMouseButtonEvent(st.kind >= 3 ? ImGuiMouseButton_Right : ImGuiMouseButton_Left,

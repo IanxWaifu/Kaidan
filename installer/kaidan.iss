@@ -95,10 +95,12 @@ Source: "{#Root}\assets\*"; DestDir: "{app}\assets"; \
 ; folder — that is the player's own work, never shipped. Nor is the card
 ; editor's test card (passcode 31514905, in kaidan-cdb.cdb): it is a scratch
 ; card, not part of the game. Nor is the card editor's settings file
-; (.card_editor.cfg), which is each player's own. Keep this list in step with
-; make_update.py.
+; (.card_editor.cfg), which is each player's own. Nor are the *-test folders
+; (cards being tried out) or a loose script\c999*.lua (a working copy of a
+; repository card's script, which would override the repository's). Keep this
+; list in step with make_update.py.
 Source: "{#Root}\expansions\*"; DestDir: "{app}\expansions"; \
-    Excludes: "exports,artwork,kaidan-cdb.cdb,c31514905.lua,31514905.*,.card_editor.cfg"; \
+    Excludes: "exports,artwork,kaidan-cdb.cdb,c31514905.lua,31514905.*,.card_editor.cfg,*-test,\script\c999*.lua"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Base engine strings (game data, so updates may replace it).

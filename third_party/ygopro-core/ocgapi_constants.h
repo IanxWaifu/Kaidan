@@ -267,6 +267,25 @@
    means the client knows nothing and must not claim the card is dead. Test this
    bit before trusting any other. */
 #define KACT_PRESENT       0x8000
+/* What this face-up card on the field cannot be destroyed by right now. The plain
+   bits mean always; the _IF bits mean only sometimes — a set number of times per
+   turn, or only against some attackers or some effects. Both can be 0 for a card
+   that is protected in a way the core cannot name without running card scripts,
+   which this query never does (see card::get_standing). */
+#define KACT_SAFE_BATTLE    0x10
+#define KACT_SAFE_EFFECT    0x20
+#define KACT_SAFE_BATTLE_IF 0x40
+#define KACT_SAFE_EFFECT_IF 0x80
+/* This face-up card on the field is unaffected by other cards' effects. The _IF bit
+   means only by some of them (Traps only, monster effects of a lower Level...). */
+#define KACT_IMMUNE         0x100
+#define KACT_IMMUNE_IF      0x200
+/* An effect applying to this face-up monster keeps it from attacking. Its battle
+   position, the phase and a player who may not attack at all are not counted. */
+#define KACT_NO_ATTACK      0x400
+/* This face-up card has effects to activate, and an effect applying to it keeps
+   them from being activated. */
+#define KACT_NO_EFFECTS     0x800
 
 /* Link Markers */
 #define LINK_MARKER_BOTTOM_LEFT  0001
@@ -387,6 +406,10 @@
 #define HINT_NUMBER     9
 #define HINT_CARD       10
 #define HINT_ZONE       11
+/* Kaidan extension, purely for show: the card named here was about to be destroyed
+   and its protection stopped it. player = its controller, data = sequence |
+   location << 8 | (1 battle, 2 card effect) << 16. Nothing may depend on it. */
+#define HINT_KAIDAN_SAVED 75
 
 /* Card Hints */
 #define CHINT_TURN        1

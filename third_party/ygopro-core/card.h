@@ -343,6 +343,8 @@ public:
 	int32_t is_affect_by_effect(effect* peffect);
 	int32_t is_can_be_disabled_by_effect(effect* reason_effect, bool is_monster_effect);
 	int32_t is_destructable();
+	uint32_t get_standing();
+	void announce_saved(uint32_t kind);
 	int32_t is_destructable_by_battle(card* pcard);
 	effect* check_indestructable_by_effect(effect* peffect, uint8_t playerid);
 	int32_t is_destructable_by_effect(effect* peffect, uint8_t playerid);

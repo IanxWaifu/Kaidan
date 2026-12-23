@@ -1375,6 +1375,7 @@ struct DpComboFrame {
     float  t    = 0.0f;
     bool   open = false;
     bool   hot  = false;
+    bool   keys = false;       // this one has the arrow keys (see DpComboKeys)
     char   preview[128] = {0};
     char   right[64]    = {0};
 };
@@ -1382,7 +1383,26 @@ struct DpComboFrame {
 // depth is one. The clamp is here so a mispaired End can never index out.
 DpComboFrame g_dpcombo[4];
 int          g_dpcombo_n = 0;
+
+// Who has the arrow keys (see DpComboKeys).
+bool    g_ck_on    = false;
+ImGuiID g_ck_owner = 0;
+int     g_ck_frame = 0;        // last frame the owner was drawn
+int     g_ck_step  = 0;
+bool    g_ck_open  = false;
+
+int ArrowStep() {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.KeyCtrl || io.KeyAlt || io.KeySuper) return 0;
+    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) return 1;
+    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true))   return -1;
+    return 0;
 }
+}
+
+void DpComboKeys(bool on) { g_ck_on = on; }
+int  DpComboStep()        { return g_ck_step; }
+bool DpComboWasOpen()     { return g_ck_open; }
 
 // The list's rows show at most this many before the list scrolls.
 static constexpr int kDpComboMaxRows = 10;
@@ -1471,7 +1491,17 @@ bool DpComboBegin(const char* id, const char* preview, float w, float h,
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * (0.25f + 0.75f * ca));
     const bool open = ImGui::BeginCombo("##c", preview ? preview : "",
                                         ImGuiComboFlags_NoArrowButton);
+    const bool was_open = g_anim_store.GetBool(ck ^ 1u, false);
     g_anim_store.SetBool(ck ^ 1u, open);
+    // Opening it takes the arrow keys, and it keeps them (clicking a card in the deck
+    // is not a reason to lose them) until another one is opened, or for a frame it is
+    // not drawn at all: a folded section, another screen.
+    if (g_ck_on) {
+        const int fr = ImGui::GetFrameCount();
+        if (g_ck_owner == ck && fr - g_ck_frame > 1) g_ck_owner = 0;
+        if (open && !was_open) g_ck_owner = ck;
+    }
+    if (g_ck_owner == ck) g_ck_frame = ImGui::GetFrameCount();
     if (!open) ImGui::PopStyleVar();        // open: popped in DpComboEnd, after EndCombo
     const bool hot  = ImGui::IsItemHovered();
     const float t   = Anim(ImGui::GetItemID(), hot || open);
@@ -1487,6 +1517,7 @@ bool DpComboBegin(const char* id, const char* preview, float w, float h,
     const int i = (g_dpcombo_n < 4) ? g_dpcombo_n : 3;
     DpComboFrame& f = g_dpcombo[i];
     f.p = p; f.q = q; f.h = h; f.t = t; f.open = open; f.hot = hot;
+    f.keys = g_ck_on && g_ck_owner == ck;
     std::snprintf(f.preview, sizeof(f.preview), "%s", preview ? preview : "");
     std::snprintf(f.right,   sizeof(f.right),   "%s", right_text ? right_text : "");
     ++g_dpcombo_n;
@@ -1537,9 +1568,16 @@ void DpComboEnd() {
     ImGui::PopStyleColor(13);
     ImGui::PopID();
 
+    g_ck_open = f.open;
+    g_ck_step = 0;
+    if (f.keys && !f.open && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
+        !(ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+        g_ck_step = ArrowStep();
+
     // Now the box, over the invisible widget.
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    DpFieldWell(dl, f.p, f.q, f.t, false);
+    DpFieldWell(dl, f.p, f.q, f.t, f.keys);
 
     // Work out where the chevron sits FIRST, because that is what bounds the
     // caption. (It used to be worked out after the caption was already drawn,
@@ -1616,15 +1654,25 @@ bool DpCombo(const char* id, int* v, const char* const* items, int count,
     if (DpComboBegin(id, preview, w, h,
                      right_text ? right_text[*v] : nullptr,
                      DpComboListWidth(items, count, right_text), count)) {
+        bool moved = false;
+        if (g_ck_on) {
+            const int nv = DpClampi(*v + ArrowStep(), 0, count - 1);
+            if (nv != *v) { *v = nv; changed = moved = true; }
+            if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))
+                ImGui::CloseCurrentPopup();
+        }
         for (int i = 0; i < count; ++i) {
             if (DpComboItem(i, items[i], i == *v,
                             right_text ? right_text[i] : nullptr, i + 1 < count)) {
                 *v = i; changed = true;
             }
             if (i == *v) ImGui::SetItemDefaultFocus();
+            if (moved && i == *v) ImGui::SetScrollHereY(0.5f);
         }
     }
     DpComboEnd();
+    const int nv = DpClampi(*v + g_ck_step, 0, count - 1);
+    if (nv != *v) { *v = nv; changed = true; }
     return changed;
 }
 

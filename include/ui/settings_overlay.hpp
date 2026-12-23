@@ -265,14 +265,19 @@ float   UiScaleFactor();
 // ── Card animations ─────────────────────────────────────────────────────────
 // Every duel animation that can be switched off on its own. All ON by default.
 // One that is off is simply not played: the card moves the plain way instead.
-// The numbers are bits of the saved "card_anims_off" value: add new ones at the
-// end, never reorder.
+// The numbers are bits of the saved "card_anims_off" value (31 of them, then
+// "card_anims_off2"): add new ones at the end, never reorder.
 enum class CardAnim : int {
     Ritual = 0, Fusion, Synchro, Xyz, Link, Pendulum,
     ToGrave, Banish, BattleBreak, EffectBurn, ReturnHome, Token,
     Landing, AttributeGlow, Piles, FieldArt,
     DamageNumber, FinishingBlow, DirectAttack, LowLife,
     Material, ChainStack, ResolveCall,
+    Negated, Targeted, StatChange, AttackStopped,
+    Control, Equip, Position, Barrier,
+    FlipUp, Discard, LifeGain, Revive, Unbanish,
+    Detach, SetDown, Clash, Unaffected, Locked,
+    Ambush, Manifest, Astral, LinkArrows, BossAura, AttrAttack, LockBreak, Stolen, BoardWipe,
     COUNT
 };
 bool CardAnimOn(CardAnim a);

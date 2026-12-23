@@ -163,6 +163,9 @@
   #ifndef QUERY_END
     #define QUERY_END          0x80000000
   #endif
+  #ifndef QUERY_OWNER
+    #define QUERY_OWNER        0x40000
+  #endif
   #ifndef QUERY_STATUS
     #define QUERY_STATUS       0x80000
   #endif
@@ -195,6 +198,21 @@
   #endif
   #ifndef KACT_PRESENT
     #define KACT_PRESENT       0x8000
+  #endif
+  #ifndef KACT_SAFE_BATTLE
+    #define KACT_SAFE_BATTLE    0x10
+    #define KACT_SAFE_EFFECT    0x20
+    #define KACT_SAFE_BATTLE_IF 0x40
+    #define KACT_SAFE_EFFECT_IF 0x80
+  #endif
+  #ifndef KACT_IMMUNE
+    #define KACT_IMMUNE         0x100
+    #define KACT_IMMUNE_IF      0x200
+    #define KACT_NO_ATTACK      0x400
+    #define KACT_NO_EFFECTS     0x800
+  #endif
+  #ifndef HINT_KAIDAN_SAVED
+    #define HINT_KAIDAN_SAVED   75
   #endif
   #ifndef LOCATION_MZONE
     #define LOCATION_MZONE     0x04
@@ -442,6 +460,8 @@ int                        g_battle_seat = -1;
 // so the UI can restart its arrow animation.
 bool      g_attack_active = false;
 uint32_t  g_attack_id     = 0;
+uint32_t  g_attack_stop_id = 0;      // the last attack that was negated
+AnimHolds g_holds;
 // How far the current attack has progressed through the battle: 0 = just
 // declared, 1 = battle step, 2 = damage step. See AttackStage() in the header.
 // Advanced by MSG_BATTLE / MSG_DAMAGE_STEP_START, whichever order they arrive
@@ -530,6 +550,43 @@ static float PaceSeconds(uint8_t type) {
     }
 }
 #endif // KAIDAN_HAVE_OCGCORE
+// ── Destroyed together ───────────────────────────────────────────────────────
+// The core tells of the cards one effect destroys one at a time, a buffer each. With a
+// hold after every one they would go one by one; taken as a run they go in the same
+// frame, as one event. What comes after the run is set aside until the run has been seen.
+#if defined(KAIDAN_HAVE_OCGCORE)
+struct NextBuffer { bool full = false; int status = 0; std::vector<uint8_t> bytes; };
+NextBuffer               g_set_aside;
+int                      g_run_count = 0;                // cards in the run so far, 0 = none under way
+std::chrono::steady_clock::time_point g_run_at{};        // when its last one went
+// Nothing worth watching in it but cards on the field being destroyed by an effect.
+static bool DestroyedByEffect(const uint8_t* m, uint32_t len) {
+    bool any = false;
+    auto u32 = [](const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; };
+    for (uint32_t at = 0; at + 5 <= len; ) {
+        const uint32_t n = u32(m + at);
+        if (n == 0 || n > len - at - 4) return false;
+        const uint8_t* b = m + at + 4;                       // type, code 4, from: con loc seq4 pos4, to: con loc seq4 pos4, reason 4
+        at += 4 + n;
+        if (b[0] == MSG_MOVE) {
+            if (n < 29) return false;
+            const uint8_t from = b[6], to = b[16];
+            const uint32_t why = u32(b + 25);
+            if ((from != LOCATION_MZONE && from != LOCATION_SZONE) || to == LOCATION_MZONE || to == LOCATION_SZONE || (to & 0x80)) return false;
+            if (!(why & REASON_DESTROY) || !(why & REASON_EFFECT) || (why & REASON_BATTLE)) return false;
+            any = true;
+        } else if (PaceSeconds(b[0]) > 0.0f || (b[0] >= 10 && b[0] <= 26) || (b[0] >= MSG_ANNOUNCE_RACE && b[0] <= MSG_ANNOUNCE_NUMBER)) return false;
+    }
+    return any;
+}
+static float RunHold(int n) { return n < 2 ? PaceSeconds(MSG_MOVE) : n == 2 ? 0.50f : 0.80f; }
+#endif
+// Hold the duel at least this long after the messages at hand.
+static void HoldFor(float s) {
+    if (s <= 0.0f) return;
+    g_pace_armed = true;
+    g_pace_dur = std::max(g_pace_dur, s);
+}
 // The hold on an activation while the chain's cards are shown at the side: the card lands
 // 0.73s in, and the later links, which land harder, are given longer to settle.
 bool                     g_chain_card_pace = false;
@@ -773,6 +830,7 @@ bool                        g_ritual_picked = false;   // it has had a Ritual Mo
 std::vector<PlayerHint>     g_player_hints[2];
 std::vector<MoveRecord>     g_recent_moves;   // recent MOVEs (for animation sourcing)
 std::vector<NegatePulse>    g_negate_pulses;  // activations negated this step (UI flash)
+std::vector<CardSave>       g_card_saves;     // cards their protection just kept on the field
 
 // ── Card-selection state (MSG_SELECT_CARD) ───────────────────────────────────
 bool                        g_awaiting_cardsel = false;
@@ -936,6 +994,17 @@ std::vector<TargetPair> g_card_targets;
 // these; the client only played a sound for them, so an Equip Spell or a Call of
 // the Haunted sat in its zone with nothing tying it to the monster it was holding.
 std::vector<TargetPair> g_equips;
+std::vector<TargetPair> g_new_equips;    // made since the UI last looked
+// Cards that changed zones and stayed on the field take their links along: at[i] is
+// from (1) -> to (2). All at once, so that two trading places do not catch each other's.
+void MoveLinks(const TargetPair* at, int n) {
+    auto go = [&](uint8_t& c, uint8_t& l, uint32_t& s) {
+        for (int i = 0; i < n; ++i)
+            if (at[i].c1 == c && at[i].l1 == (l & 0x7F) && at[i].s1 == s) { c = at[i].c2; l = at[i].l2; s = at[i].s2; return; }
+    };
+    for (auto* L : { &g_equips, &g_card_targets })
+        for (TargetPair& t : *L) { go(t.c1, t.l1, t.s1); go(t.c2, t.l2, t.s2); }
+}
 // ── Disabled field zones (MSG_FIELD_DISABLED) ────────────────────────────────
 // Bitmask of zones the core has turned off (same bit layout as SELECT_PLACE:
 // bits 0-4 your MZONE, 8-12 your SZONE, 16-20 opp MZONE, 24-28 opp SZONE, plus
@@ -1788,6 +1857,7 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_awaiting_idle = false;
     g_zone_fx.clear();
     g_equips.clear();
+    g_new_equips.clear();
     g_card_targets.clear();
     g_idle_actions.clear();
     g_idle_seat = -1;
@@ -1799,6 +1869,7 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_can_bp_ep = false;
     g_attack_active = false;
     g_attack_id = 0;
+    g_attack_stop_id = 0;
     g_atk_stage = 0;
     g_awaiting_chain = false;
     g_chain_seat = -1;
@@ -1862,6 +1933,9 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_flip_pending = false; g_flip_con = 0; g_flip_loc = 0; g_flip_seq = 0;
     g_pace_paused = false;
     g_pace_armed  = false;
+#if defined(KAIDAN_HAVE_OCGCORE)
+    g_set_aside = {}; g_run_count = 0;
+#endif
     g_pace_timer  = 0.0f;
     g_pace_dur    = 0.0f;
     g_mat_hold    = false;
@@ -2901,6 +2975,15 @@ void ChooseEndPhaseFromBattle() {
 // ── Attack-announcement accessors ────────────────────────────────────────────
 uint32_t AttackAnimId() { return g_attack_id; }
 uint8_t  AttackStage()  { return g_atk_stage; }
+uint32_t AttackStoppedId() { return g_attack_stop_id; }
+void     SetAnimHolds(const AnimHolds& h) { g_holds = h; }
+bool     IsDestruction(const uint8_t* bytes, uint32_t len) {
+#if defined(KAIDAN_HAVE_OCGCORE)
+    return DestroyedByEffect(bytes, len);
+#else
+    (void)bytes; (void)len; return false;
+#endif
+}
 bool CurrentAttack(AttackAnim& out) {
     if (!g_attack_active) return false;
     out.a_controller = g_atk_a_con; out.a_location = g_atk_a_loc; out.a_sequence = g_atk_a_seq;
@@ -3106,6 +3189,10 @@ void TakeNegatePulses(std::vector<NegatePulse>& out) {
     out.swap(g_negate_pulses);
     g_negate_pulses.clear();
 }
+void TakeCardSaves(std::vector<CardSave>& out) {
+    out.swap(g_card_saves);
+    g_card_saves.clear();
+}
 uint32_t RitualCutinId()   { return g_ritual_id; }
 uint32_t RitualCutinCode() { return g_ritual_code; }
 uint32_t FusionCutinId()   { return g_fusion_id; }
@@ -3208,6 +3295,7 @@ static bool ChainWindowWorthStopping(unsigned askseat) {
 #endif  // KAIDAN_HAVE_OCGCORE
 const std::vector<TargetPair>& CardTargets() { return g_card_targets; }
 const std::vector<TargetPair>& EquipLinks()  { return g_equips; }
+void TakeNewEquips(std::vector<TargetPair>& out) { out.clear(); out.swap(g_new_equips); }
 uint32_t DisabledFieldMask() { return g_field_disabled; }
 int ChainSolvingLink() { return g_chain_solving; }
 uint32_t RevealSerial() { return g_reveal_id; }
@@ -3229,6 +3317,11 @@ void DevFxAttack(int con, int seq, int target_seq) {
     g_atk_t_con = (uint8_t)(1 - con); g_atk_t_loc = 0x04; g_atk_t_seq = target_seq < 0 ? 0u : (uint32_t)target_seq;
 }
 void DevFxAttackStep() { g_atk_stage = 1; g_attack_active = false; }
+void DevFxAttackStop() { g_atk_stage = 0; g_attack_active = false; g_attack_stop_id = g_attack_id; }
+void DevFxEquip(const TargetPair& p) { g_equips.push_back(p); g_new_equips.push_back(p); }
+void DevFxTarget(const std::vector<TargetRef>& t) { g_target_cards = t; ++g_target_id; }
+void DevFxSave(int con, int loc, int seq, int kind) { g_card_saves.push_back({ (uint8_t)con, (uint8_t)loc, (uint32_t)seq, kind }); }
+void DevFxNegate(int con, int loc, int seq) { g_negate_pulses.push_back({ (uint8_t)con, (uint8_t)loc, (uint32_t)seq }); }
 void DevFxChain(int con, uint32_t code, int loc, int seq) {
     ChainLink cl{};
     cl.code = code; cl.controller = (uint8_t)con; cl.location = (uint8_t)loc; cl.sequence = (uint32_t)seq;
@@ -3260,6 +3353,7 @@ void DevFxPick(uint64_t desc, uint32_t code, uint8_t con, uint8_t loc, uint32_t 
     // 5000 = a Ritual's 500, as if its spell were resolving.
     g_chain_solving = desc == 5000 ? 1 : 0; g_ritual_picked = desc == 5000;
     if (desc == 5000) desc = 500;
+    g_select_hint = strings::GetDesc(desc);
     if (!g_awaiting_cardsel || g_select_hint_desc != desc) g_card_choices.clear();   // the same prompt again: one more card
     cc.index = (int)g_card_choices.size();
     g_card_choices.push_back(cc);
@@ -3272,6 +3366,16 @@ bool FindRecentMove(uint32_t code, uint8_t to_location, MoveRecord& out) {
     for (auto it = g_recent_moves.rbegin(); it != g_recent_moves.rend(); ++it)
         if (it->code == code && it->to_loc == to_location) { out = *it; return true; }
     return false;
+}
+bool FindRecentMove(uint32_t code, uint8_t to_location, uint8_t to_con, int skip, MoveRecord& out) {
+    bool found = false;
+    for (auto it = g_recent_moves.rbegin(); it != g_recent_moves.rend(); ++it)
+        if (it->code == code && it->to_loc == to_location && it->to_con == to_con) {
+            if (!found || skip >= 0) out = *it;
+            found = true;
+            if (skip-- <= 0) break;
+        }
+    return found;
 }
 
 // ── Manual zone placement ────────────────────────────────────────────────────
@@ -3304,7 +3408,7 @@ bool IsPlaceableZone(uint8_t location, uint32_t seq, uint8_t controller) {
     // Monster Zones (EMZ). The core's place flag uses bits 5,6 for the EMZ, so a
     // cleared bit there means the engine is offering an EMZ — allow the click.
     if (location == 0x04) { if (seq > 6) return false; }
-    else                  { if (seq > 4) return false; }
+    else                  { if (seq > 5) return false; }     // 5 = the Field Zone, closed unless it is being offered
     return (g_place_flag & (1u << (base + seq))) == 0;   // cleared bit = open
 #else
     (void)location; (void)seq; (void)controller; return false;
@@ -3576,11 +3680,19 @@ constexpr uint32_t kActSetTurnLock = 0x1;      // KACT_SET_TURN_LOCK
 constexpr uint32_t kActCannotAct   = 0x2;      // KACT_CANNOT_ACT
 constexpr uint32_t kActFlipOk      = 0x4;      // KACT_FLIP_OK
 constexpr uint32_t kActPresent     = 0x8000;   // KACT_PRESENT
+constexpr uint32_t kActSafeBattle  = 0x10, kActSafeBattleIf = 0x40;   // KACT_SAFE_BATTLE(_IF)
+constexpr uint32_t kActSafeEffect  = 0x20, kActSafeEffectIf = 0x80;   // KACT_SAFE_EFFECT(_IF)
+constexpr uint32_t kActImmune      = 0x100, kActImmuneIf = 0x200;     // KACT_IMMUNE(_IF)
+constexpr uint32_t kActNoAttack    = 0x400, kActNoEffects = 0x800;    // KACT_NO_ATTACK, KACT_NO_EFFECTS
 #if defined(KAIDAN_HAVE_OCGCORE)
 static_assert(kActSetTurnLock == KACT_SET_TURN_LOCK, "KACT_SET_TURN_LOCK drifted from the core");
 static_assert(kActCannotAct   == KACT_CANNOT_ACT,    "KACT_CANNOT_ACT drifted from the core");
 static_assert(kActFlipOk      == KACT_FLIP_OK,       "KACT_FLIP_OK drifted from the core");
 static_assert(kActPresent     == KACT_PRESENT,       "KACT_PRESENT drifted from the core");
+static_assert(kActSafeBattle  == KACT_SAFE_BATTLE && kActSafeBattleIf == KACT_SAFE_BATTLE_IF, "KACT_SAFE_BATTLE drifted from the core");
+static_assert(kActSafeEffect  == KACT_SAFE_EFFECT && kActSafeEffectIf == KACT_SAFE_EFFECT_IF, "KACT_SAFE_EFFECT drifted from the core");
+static_assert(kActImmune      == KACT_IMMUNE && kActImmuneIf == KACT_IMMUNE_IF, "KACT_IMMUNE drifted from the core");
+static_assert(kActNoAttack    == KACT_NO_ATTACK && kActNoEffects == KACT_NO_EFFECTS, "KACT_NO_ATTACK drifted from the core");
 static_assert((int)duel::ELOC_MZONE == LOCATION_MZONE, "ELOC_MZONE drifted from the core");
 static_assert((int)duel::ELOC_SZONE == LOCATION_SZONE, "ELOC_SZONE drifted from the core");
 #endif
@@ -3609,6 +3721,11 @@ static_assert((int)duel::ELOC_SZONE == LOCATION_SZONE, "ELOC_SZONE drifted from 
 // The core knows all of it and now says so directly. No phase or turn-player
 // term appears below, which is what keeps the wash stable: it changes when the
 // game changes, not when the phase does.
+int SafeFromBattle(uint32_t k)  { return (k & kActSafeBattle) ? 2 : (k & kActSafeBattleIf) ? 1 : 0; }
+int SafeFromEffects(uint32_t k) { return (k & kActSafeEffect) ? 2 : (k & kActSafeEffectIf) ? 1 : 0; }
+int UnaffectedByEffects(uint32_t k) { return (k & kActImmune) ? 2 : (k & kActImmuneIf) ? 1 : 0; }
+bool HeldFromAttacking(uint32_t k)  { return (k & kActNoAttack) != 0; }
+bool HeldFromEffects(uint32_t k)    { return (k & kActNoEffects) != 0; }
 bool ActivationBlockedAt(uint8_t location, uint32_t sequence, uint8_t controller) {
     const uint8_t l7 = (uint8_t)(location & 0x7F);
     if (l7 != (uint8_t)duel::ELOC_MZONE && l7 != (uint8_t)duel::ELOC_SZONE) return false;
@@ -4592,7 +4709,8 @@ static void ApplyMZoneBuffer(int p, const uint8_t* b, uint32_t len) {
         if (size == 0) { duel::EngineClearZone(p, LOCATION_MZONE, slot); slot++; continue; }
         uint32_t code = 0, alias = 0, type = 0, attr = 0, race = 0, status = 0;
         uint32_t kact = 0;
-        int32_t  level = -1, rank = -1, link = -1;
+        int      owner = -1;
+        int32_t  level = -1, rank = -1, link = -1, marks = -1;
         int32_t  atk = -1, def = -1, batk = -1, bdef = -1;
         std::vector<std::pair<uint16_t, uint16_t>> ctrs;
         for (;;) {
@@ -4612,12 +4730,13 @@ static void ApplyMZoneBuffer(int p, const uint8_t* b, uint32_t len) {
             else if (flag == QUERY_DEFENSE      && vlen >= 4) def   = (int32_t)rd32(off);
             else if (flag == QUERY_BASE_ATTACK  && vlen >= 4) batk  = (int32_t)rd32(off);
             else if (flag == QUERY_BASE_DEFENSE && vlen >= 4) bdef  = (int32_t)rd32(off);
-            else if (flag == QUERY_LINK         && vlen >= 4) link  = (int32_t)rd32(off);
+            else if (flag == QUERY_LINK         && vlen >= 4) { link = (int32_t)rd32(off); if (vlen >= 8) marks = (int32_t)rd32(off + 4); }
             else if (flag == QUERY_COUNTERS && vlen >= 4)
                 for (uint32_t k = 0, n = rd32(off); k < n && 8 + k * 4 <= vlen; ++k)
                     { const uint32_t e = rd32(off + 4 + k * 4); if (e >> 16) ctrs.emplace_back((uint16_t)e, (uint16_t)(e >> 16)); }
             else if (flag == QUERY_STATUS       && vlen >= 4) status= rd32(off);
             else if (flag == QUERY_KAIDAN_ACT   && vlen >= 4) kact  = rd32(off);
+            else if (flag == QUERY_OWNER        && vlen >= 1) owner = b[off];
             off += vlen;
             if (off + 2 > len) { off = len; break; }
             size = rd16(off); off += 2;
@@ -4629,6 +4748,8 @@ static void ApplyMZoneBuffer(int p, const uint8_t* b, uint32_t len) {
         bool neg_m = (status & (STATUS_DISABLED | STATUS_FORBIDDEN)) != 0;
         duel::EngineSetNegated(p, LOCATION_MZONE, slot, neg_m);
         duel::EngineSetActFlags(p, LOCATION_MZONE, slot, kact);
+        duel::EngineSetOwner(p, LOCATION_MZONE, slot, owner);
+        duel::EngineSetLinkMarks(p, LOCATION_MZONE, slot, marks);
         duel::EngineSetCounters(p, LOCATION_MZONE, slot, ctrs);
         slot++;
     }
@@ -4649,7 +4770,8 @@ static void ApplySZoneBuffer(int p, const uint8_t* b, uint32_t len) {
         // Empty zone → clear it locally. Same reasoning as ApplyMZoneBuffer above.
         if (size == 0) { duel::EngineClearZone(p, LOCATION_SZONE, slot); slot++; continue; }
         uint32_t code = 0, alias = 0, type = 0, status = 0, kact = 0;
-        int32_t  lscale = -1, rscale = -1;
+        int      owner = -1;
+        int32_t  lscale = -1, rscale = -1, marks = -1;
         std::vector<std::pair<uint16_t, uint16_t>> ctrs;
         for (;;) {
             if (off + 4 > len) { off = len; break; }
@@ -4662,11 +4784,13 @@ static void ApplySZoneBuffer(int p, const uint8_t* b, uint32_t len) {
             else if (flag == QUERY_TYPE   && vlen >= 4) type   = rd32(off);
             else if (flag == QUERY_LSCALE && vlen >= 4) lscale = (int32_t)rd32(off);
             else if (flag == QUERY_RSCALE && vlen >= 4) rscale = (int32_t)rd32(off);
+            else if (flag == QUERY_LINK   && vlen >= 8) marks  = (int32_t)rd32(off + 4);
             else if (flag == QUERY_COUNTERS && vlen >= 4)
                 for (uint32_t k = 0, n = rd32(off); k < n && 8 + k * 4 <= vlen; ++k)
                     { const uint32_t e = rd32(off + 4 + k * 4); if (e >> 16) ctrs.emplace_back((uint16_t)e, (uint16_t)(e >> 16)); }
             else if (flag == QUERY_STATUS && vlen >= 4) status = rd32(off);
             else if (flag == QUERY_KAIDAN_ACT && vlen >= 4) kact = rd32(off);
+            else if (flag == QUERY_OWNER && vlen >= 1) owner = b[off];
             off += vlen;
             if (off + 2 > len) { off = len; break; }
             size = rd16(off); off += 2;
@@ -4676,6 +4800,8 @@ static void ApplySZoneBuffer(int p, const uint8_t* b, uint32_t len) {
         bool neg_s = (status & (STATUS_DISABLED | STATUS_FORBIDDEN)) != 0;
         duel::EngineSetNegated(p, LOCATION_SZONE, slot, neg_s);
         duel::EngineSetActFlags(p, LOCATION_SZONE, slot, kact);
+        duel::EngineSetOwner(p, LOCATION_SZONE, slot, owner);
+        duel::EngineSetLinkMarks(p, LOCATION_SZONE, slot, marks);
         duel::EngineSetCounters(p, LOCATION_SZONE, slot, ctrs);
         slot++;
     }
@@ -4709,7 +4835,7 @@ static void RefreshFieldStats() {
         qi.flags = QUERY_CODE | QUERY_ALIAS | QUERY_TYPE | QUERY_LEVEL | QUERY_RANK |
                    QUERY_ATTRIBUTE | QUERY_RACE | QUERY_ATTACK | QUERY_DEFENSE |
                    QUERY_BASE_ATTACK | QUERY_BASE_DEFENSE | QUERY_LINK | QUERY_STATUS |
-                   QUERY_COUNTERS | QUERY_KAIDAN_ACT;
+                   QUERY_COUNTERS | QUERY_KAIDAN_ACT | QUERY_OWNER;
         qi.con = (uint8_t)p;
         qi.loc = LOCATION_MZONE;
         uint32_t len = 0;
@@ -4724,8 +4850,8 @@ static void RefreshFieldStats() {
     for (int p = 0; p < 2; ++p) {
         OCG_QueryInfo qi;
         std::memset(&qi, 0, sizeof(qi));
-        qi.flags = QUERY_CODE | QUERY_ALIAS | QUERY_TYPE | QUERY_LSCALE | QUERY_RSCALE |
-                   QUERY_STATUS | QUERY_COUNTERS | QUERY_KAIDAN_ACT;
+        qi.flags = QUERY_CODE | QUERY_ALIAS | QUERY_TYPE | QUERY_LSCALE | QUERY_RSCALE | QUERY_LINK |
+                   QUERY_STATUS | QUERY_COUNTERS | QUERY_KAIDAN_ACT | QUERY_OWNER;
         qi.con = (uint8_t)p;
         qi.loc = LOCATION_SZONE;
         uint32_t len = 0;
@@ -4851,8 +4977,14 @@ void Process() {
         int status;
         uint32_t len = 0;
         void* msg = nullptr;
+        std::vector<uint8_t> again;             // what was set aside, now that its turn has come
 
-        if (g_net_role == NetRole::Guest) {
+        if (g_set_aside.full) {
+            again  = std::move(g_set_aside.bytes);
+            status = g_set_aside.status;
+            msg = again.data(); len = (uint32_t)again.size();
+            g_set_aside = {};
+        } else if (g_net_role == NetRole::Guest) {
             // No local core: pull the next message the host already relayed,
             // instead of calling OCG_DuelProcess/OCG_DuelGetMessage.
             if (!g_net_inbox.empty()) {
@@ -4898,6 +5030,21 @@ void Process() {
         } else {
             status = OCG_DuelProcess(g_duel);
             msg = OCG_DuelGetMessage(g_duel, &len);
+        }
+        const bool in_run = msg && len && g_holds.together && DestroyedByEffect((const uint8_t*)msg, len);
+        if (msg && len && !in_run && g_run_count > 0) {
+            // The run is over: let it be seen before going on.
+            const float left = RunHold(g_run_count) - std::chrono::duration<float>(std::chrono::steady_clock::now() - g_run_at).count();
+            g_run_count = 0;
+            if (left > 0.02f) {
+                g_set_aside.bytes.assign((const uint8_t*)msg, (const uint8_t*)msg + len);
+                g_set_aside.status = status;
+                g_set_aside.full = true;
+                g_pace_paused = true; g_pace_timer = left; g_pace_armed = false; g_pace_dur = 0.0f;
+                return;
+            }
+        }
+        if (g_net_role != NetRole::Guest) {
             // HOST ONLY: relay every real message out to the guest, verbatim, so
             // their screen can render the exact same duel from the exact same
             // bytes — fed through this identical parsing chain on their side.
@@ -4947,7 +5094,7 @@ void Process() {
             int count = 0;
             // Play the "destroyed" cue at most once per message buffer so a board
             // wipe (many MSG_MOVE in one buffer) doesn't stack overlapping copies.
-            bool sfx_destroyed = false;
+            bool sfx_destroyed = in_run && g_run_count > 0;      // ...and once for cards destroyed together
             // Play the "set" cue at most once per buffer, whether it came via MSG_SET
             // (hand Set) or a face-down MoveToField (which only sends MSG_MOVE).
             bool sfx_set = false;
@@ -5362,6 +5509,8 @@ void Process() {
                     g_attack_active = false;
                     g_atk_stage = 0;
                     g_in_damage_step = false;
+                    g_attack_stop_id = g_attack_id;
+                    HoldFor(g_holds.stop);
                     ELOG("[engine]     ATTACK_DISABLED\n");
                 } else if (type == MSG_DAMAGE_STEP_END) {
                     // End of the damage step — the attack resolved; clear the arrow.
@@ -5376,6 +5525,7 @@ void Process() {
                     duel::EngineSetLife(player & 1, g_life[player & 1]);
                     sfx::PlayLpCue(sfx::LpCue::Recover);
                     NoteLpChange(player, LpChange::Recover);
+                    HoldFor(g_holds.life);
                     ELOG("[engine]     RECOVER: player %u +%u -> %d\n",
                          player, amount, g_life[player & 1]);
                 } else if (type == MSG_LPUPDATE) {
@@ -5407,6 +5557,10 @@ void Process() {
                         // Kaidan custom: a script asking for a zone animation.
                         // Cosmetic only — see ZONEFX_* in constant.lua.
                         ApplyZoneFXHint(hpl, hdesc);
+                    } else if (htype == HINT_KAIDAN_SAVED) {
+                        if (g_card_saves.size() < 32)
+                            g_card_saves.push_back({ (uint8_t)(hpl & 1), (uint8_t)((hdesc >> 8) & 0x7F), (uint32_t)(hdesc & 0xFF), (int)((hdesc >> 16) & 0xFF) });
+                        ELOG("[engine]     HINT SAVED p%d loc=%02X seq=%u kind=%d\n", (int)(hpl & 1), (unsigned)((hdesc >> 8) & 0x7F), (unsigned)(hdesc & 0xFF), (int)((hdesc >> 16) & 0xFF));
                     } else if (htype == HINT_MESSAGE) {
                         // A text message addressed to a player (the core's chat-like
                         // notice) — give it the message chime.
@@ -5472,7 +5626,14 @@ void Process() {
                                             (pl8 == LOCATION_MZONE || pl8 == LOCATION_SZONE);
                         bool same_zone = ((ccon & 1) == (pcon & 1)) &&
                                          ((cloc & 0x7F) == pl8) && (cseq == pseq);
-                        if (was_on_field && !same_zone) {
+                        if (was_on_field && !same_zone && (ccon & 1) != (pcon & 1) && !(cloc & 0x80) &&
+                            ((cloc & 0x7F) == LOCATION_MZONE || (cloc & 0x7F) == LOCATION_SZONE)) HoldFor(g_holds.control);
+                        if (was_on_field && !same_zone && pl8 == LOCATION_MZONE && (cloc & 0xFF) == LOCATION_MZONE) {
+                            // It only stands somewhere else now (or on the other side):
+                            // what it is equipped with goes along.
+                            const TargetPair at{ (uint8_t)(pcon & 1), pl8, pseq, (uint8_t)(ccon & 1), LOCATION_MZONE, cseq };
+                            MoveLinks(&at, 1);
+                        } else if (was_on_field && !same_zone) {
                             for (auto* L : { &g_equips, &g_card_targets }) {
                                 for (size_t i = 0; i < L->size(); ) {
                                     const TargetPair& t = (*L)[i];
@@ -5553,6 +5714,10 @@ void Process() {
                     }
                     ELOG("[engine]     MOVE: card %u  %02X[seq%u] -> con%u %02X[seq%u] pos%u\n",
                          code, ploc, pseq, ccon, cloc, cseq, cpos);
+                    if (!((cloc | ploc) & 0x80) && ((cloc & 0x7F) == LOCATION_MZONE || (cloc & 0x7F) == LOCATION_SZONE)) {
+                        if ((ploc & 0x7F) == LOCATION_GRAVE && (cloc & 0x7F) == LOCATION_MZONE) HoldFor(g_holds.revive);
+                        if ((ploc & 0x7F) == LOCATION_REMOVED) HoldFor(g_holds.rift);
+                    }
                     // Record this move so the UI can animate it from the right
                     // source (e.g. a detached material flies off its host monster,
                     // not from the hand). Kept small; consumed by the UI per frame.
@@ -5645,6 +5810,7 @@ void Process() {
                     ELOG("[engine]     POS_CHANGE: card %u con%u %02X[seq%u] pos %u->%u\n",
                          code, con, loc, seq, ppos, cpos);
                     duel::EngineSetPosition(con & 1, loc, (int)seq, (int)cpos);
+                    HoldFor((ppos & 0x0Au) && (cpos & 0x05u) ? std::max(g_holds.turn, g_holds.flip) : g_holds.turn);
                 } else if (type == MSG_FLIPSUMMONING) {
                     // A monster is being Flip Summoned. Payload: code(4) +
                     // loc_info(con(1),loc(1),seq(4),pos(4)) = 14 bytes. The core sends
@@ -7214,6 +7380,7 @@ void Process() {
                         if (have_b)
                             list.push_back({ (uint8_t)(c1&1), l1, s1,
                                              (uint8_t)(c2&1), l2, s2 });
+                        if (have_b && is_equip) { g_new_equips.push_back(list.back()); HoldFor(g_holds.equip); }
                     } else if (type == MSG_UNEQUIP) {
                         // Drop every link whose EQUIP card is this one: a card can
                         // only be equipped to one thing, and the message names only
@@ -7261,6 +7428,7 @@ void Process() {
                         ELOG("[engine]     FLIPSUMMONED -> face-up con%u %02X[seq%u]\n",
                              g_flip_con, g_flip_loc, g_flip_seq);
                         g_flip_pending = false;
+                        HoldFor(g_holds.flip);
                     } else {
                         ELOG("[engine]     FLIPSUMMONED (no pending target)\n");
                     }
@@ -7284,12 +7452,13 @@ void Process() {
                     ELOG("[engine]     SWAP: %u con%u %02X[seq%u] <-> %u con%u %02X[seq%u]\n",
                          code1, con1, loc1, seq1, code2, con2, loc2, seq2);
                     {
-                        MoveRecord m1; m1.code = code1;
+                        MoveRecord m1; m1.code = code1; m1.from_pos = pos1;
                         m1.from_con = con1 & 1; m1.from_loc = loc1; m1.from_seq = seq1;
                         m1.to_con   = con2 & 1; m1.to_loc   = loc2; m1.to_seq   = seq2;
-                        MoveRecord m2; m2.code = code2;
+                        MoveRecord m2; m2.code = code2; m2.from_pos = pos2;
                         m2.from_con = con2 & 1; m2.from_loc = loc2; m2.from_seq = seq2;
                         m2.to_con   = con1 & 1; m2.to_loc   = loc1; m2.to_seq   = seq1;
+                        if ((con1 ^ con2) & 1) HoldFor(g_holds.control);
                         g_recent_moves.push_back(m1);
                         g_recent_moves.push_back(m2);
                         while (g_recent_moves.size() > 64)
@@ -7298,6 +7467,11 @@ void Process() {
                     // Remove BOTH before placing EITHER — card1's destination is
                     // card2's source and vice-versa, so one-at-a-time would clobber.
                     // Each card keeps its own position (pos1/pos2) into the new zone.
+                    {
+                        const TargetPair at[2] = { { (uint8_t)(con1 & 1), loc1, seq1, (uint8_t)(con2 & 1), loc2, seq2 },
+                                                   { (uint8_t)(con2 & 1), loc2, seq2, (uint8_t)(con1 & 1), loc1, seq1 } };
+                        MoveLinks(at, 2);
+                    }
                     duel::EngineBeginMove();
                     const int foil1 = duel::EngineRemoveAt(con1 & 1, loc1, (int)seq1, code1);
                     const int foil2 = duel::EngineRemoveAt(con2 & 1, loc2, (int)seq2, code2);
@@ -7794,6 +7968,10 @@ void Process() {
         // Only hold when the core has more AUTOMATIC work to do (CONTINUE): if the
         // action led straight into a player prompt (AWAITING) the prompt is itself
         // the pause, and re-entering the core before the player responds is unsafe.
+        if (in_run) {                           // no hold yet: more may be going with it
+            ++g_run_count; g_run_at = std::chrono::steady_clock::now();
+            g_pace_armed = false; g_pace_dur = 0.0f;
+        }
         if (g_pace_armed) {
             g_pace_armed = false;
             if (status == STATUS_CONTINUE) {
@@ -7978,7 +8156,7 @@ bool PaceActive() {
 // move recorded before the line and none recorded after it.
 bool RelayInboxEmpty() {
 #if defined(KAIDAN_HAVE_OCGCORE)
-    return g_net_inbox.empty();
+    return g_net_inbox.empty() && !g_set_aside.full;
 #else
     return true;
 #endif

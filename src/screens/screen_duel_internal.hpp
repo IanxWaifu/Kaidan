@@ -237,12 +237,36 @@ namespace dfx {
     // edges. A card that was only sent there is not destroyed and never burns: it
     // travels whole (MoveAnim::sent) and leaves a Spent mark behind.
     // Banish = goes cold, frays, and is dragged out of shape into a rift over the pile.
-    enum class Exit : uint8_t { Fire, Banish };
+    // Ash = discarded: tossed toward the pile, crumbling from behind as it goes.
+    enum class Exit : uint8_t { Fire, Banish, Ash };
     // `q` is the card's own TL,TR,BR,BL on screen. (tx,ty) is the pile its ash or
     // motes travel to; (dx,dy) is how far the ghost drifts while it goes (a card
     // leaving the hand is tossed toward the board).
-    void CardExit(Exit kind, uint32_t code, bool face_up, bool flip180, const ImVec2 q[4],
-                  float tx, float ty, float dx = 0.0f, float dy = 0.0f);
+    // Several discarded at once go one after another: returns how long this one waits.
+    float CardExit(Exit kind, uint32_t code, bool face_up, bool flip180, const ImVec2 q[4],
+                   float tx, float ty, float dx = 0.0f, float dy = 0.0f);
+    // Out of banishment: the rift over the pile at (fx,fy) opens and the card is let
+    // out of it, unfolding until it lies at `q`. Returns when it does, in seconds.
+    float RiftOut(uint32_t code, bool face_up, bool flip180, const ImVec2 q[4], float fx, float fy);
+    float RiftOpen(float x, float y, float half, uint32_t seed);     // only the rift; when it is wide enough to come through
+    // Out of the Graveyard: pale light wells up from the pile (Well, under the cards in
+    // flight) and the card climbs out of it. q = its shape lying on the pile, u = 0..1,
+    // up = how far above the pile it ends.
+    void WellOpen(const ImVec2 q[4], float climb, float wait, uint32_t seed);     // again while it stands: it stands longer
+    void DrawWells(ImDrawList* dl, float dt);
+    void RiseUp(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float u, float up, uint32_t seed);
+    // A Set card turning face-up: picked up by one side, turned right over, and put
+    // down hard, with light spilling out from under it. `q` = where it lies (its own
+    // TL,TR,BR,BL), u = 0..1, tilt = how foreshortened the table is (1 = from above).
+    struct FlipView { ImVec2 q[4]; float u, tilt; uint32_t seed; };
+    bool FlipUnder(ImDrawList* dl, const FlipView& v, ImVec2 out[4]);     // before the card; out = where it is; false = its back shows
+    void FlipCard(ImDrawList* dl, ImTextureID tex, const FlipView& v, const ImVec2 out[4], bool front, bool flip180,
+                  ImTextureID under = 0, float back_a = 1.0f);         // under: its face, while it still shows through
+    static constexpr float kFlipLand = 0.74f;                             // when it hits the table
+    // Life points gained: soft light runs from (x,y) into the bar and along it.
+    static constexpr float kLifeFly = 0.50f;
+    void LifeFlow(float x, float y, ImVec2 bar_mn, ImVec2 bar_mx, float amount);
+    void DrawLife(ImDrawList* dl, float dt);
     // How long after CardExit the pile should show the card, in seconds.
     float CardExitHold(Exit kind);
     // A card used as material, wherever it is headed: it melts into a ball of
@@ -259,6 +283,8 @@ namespace dfx {
     float OrbsLeft();        // until the last of them is in, 0 when there are none
     // Advance and draw the ghosts and the tears. Once per frame, over the piles.
     void DrawExits(ImDrawList* dl, float dt);
+    uint32_t LastExit();                             // names the card CardExit was last given
+    void DelayExit(uint32_t id, float wait);         // it stands there whole that much longer first
     // Where a card stood before it was sent to the Graveyard: its shape stays dark
     // on the zone for a moment while the last light runs in off its border.
     void Spent(const ImVec2 q[4]);
@@ -271,12 +297,129 @@ namespace dfx {
     void SmokeForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float t, float dt);
     // The ribbon of light behind a card on its way back to a hand or Deck. Call it
     // before drawing the card; `key` tells one card's ribbon from another's.
-    void ReturnTrail(ImDrawList* dl, uint32_t key, float cx, float cy, float w, float dt, bool dusk = false);
+    void ReturnTrail(ImDrawList* dl, uint32_t key, float cx, float cy, float w, float dt, int look = 0);     // 0 gold, 1 dusk, 2 pale
     // The light on the row of whoever may act now. o = the row's back edge, i = the
     // edge facing the middle (left, right on screen); w = how lit, 0..1.
     void TurnGlow(ImDrawList* dl, const ImVec2 o[2], const ImVec2 i[2], bool mine, float w, float strength);
     // A soft pool of light on the mat around a card, `q` in screen order.
-    void PoolGlow(ImDrawList* dl, const ImVec2 q[4], uint32_t attr, float seed);
+    void PoolGlow(ImDrawList* dl, const ImVec2 q[4], uint32_t attr, float seed, float k = 1.0f);
+
+    // ── What happens to a card where it stands ───────────────────────────────
+    // Negate: the last of its light goes out and a dark wave rolls off it. Target: a
+    // ring of light closes on it and locks (mine = whose effect it is). Stronger and
+    // Weaker: its ATK or DEF went up or down; dur = how long the numbers count for.
+    // Defend: it was planted in Defense and a shield closes over its front. Strike: it
+    // came up into Attack. Taken: it has just arrived under its new owner. For those
+    // three mine = whose side it is on.
+    // `key` is its zone: controller << 16 | location << 8 | sequence.
+    // Set: it has just been laid face-down.
+    // Ambush: it lands as a shadow, lunges out of it and slams down. Manifest: it has just
+    // finished forming out of mist (MistForm) and takes on weight. Astral: the same,
+    // out of the night (AstralForm). AstralUnder: `code` goes in under it as one.
+    enum class Moment : uint8_t { Negate, Target, Stronger, Weaker, Defend, Strike, Taken, Set, Ambush, Manifest, Astral, AstralUnder };
+    void StartMoment(Moment kind, uint32_t key, float dur = 0.0f, bool mine = true, uint32_t code = 0);
+    bool MomentsOn();                                // is any running
+    void MomentQuad(uint32_t key, const ImVec2 q[4]);  // each frame: where that card is, in screen order
+    float MomentAge(Moment kind, uint32_t key);      // seconds in, -1 = not running
+    void MomentPose(uint32_t key, float& scale, float& drop);   // the card gives or swells (drop in card heights)
+    void DrawMoments(ImDrawList* dl, float dt);
+    // The grey of a negated card creeping in off its border. False once it is all in,
+    // when the plain wash takes over.
+    bool DrainWash(ImDrawList* dl, const ImVec2 q[4], float t, float fade, uint32_t seed);
+    // The barrier over a card that cannot be destroyed: gold against battle, violet
+    // against card effects (0 no, 1 only sometimes, 2 always). Told every frame where
+    // the card stands; it forms when protection arrives and goes when that ends.
+    // `flat` = the card is lying still, so its shape says how the table is tilted.
+    struct Ward { uint32_t key, code; int battle, effects; bool lying, flat, quiet; };
+    void WardSee(const Ward& w, const ImVec2 q[4]);
+    bool WardOn(uint32_t key);
+    void WardSave(uint32_t key, int kind, bool from_above);     // it takes a blow (1 battle, 2 card effect)
+    void WardRide(ImDrawList* dl, uint32_t key, const ImVec2 q[4]);   // drawn on a card in the middle of its swing
+    // A blow is still on its way to it: it stays up until then, even if that is its last.
+    // One that ends on a blow cracks and falls to pieces; any other just comes away.
+    void WardHold(uint32_t key);
+    // How else a face-up card stands. Unaffected by effects (0 no, 1 by some, 2 yes): it
+    // hovers over a pool of pale light. Kept from attacking or from using its effects:
+    // chains wound round it, red and violet. Told every frame, like Ward.
+    struct Stand { uint32_t key, code; int unaffected; bool no_attack, no_effects, lying, flat, quiet; float turn = -9.0f; };      // turn: 0 upright .. 1 lying, and q is then the card upright
+    void StandSee(const Stand& s, const ImVec2 q[4]);
+    bool StandOn(uint32_t key);
+    void StandUnder(ImDrawList* dl, uint32_t key, const ImVec2 rest[4], const ImVec2 now[4], float lit);   // before the card: the light it hovers over
+    // The card itself where a chain has hold of it: its sides drawn in under the links.
+    // False when none does, and it is drawn the plain way. q is in screen order.
+    bool DrawPinched(ImDrawList* dl, uint32_t key, ImTextureID tex, const ImVec2 q[4], bool lying, bool flip180, ImU32 tint);
+    float HoverRise(uint32_t key);                      // how far up it is, in card heights: its numbers go with it
+    void StandRide(ImDrawList* dl, uint32_t key, const ImVec2 q[4]);
+    bool PosesOn();                                     // may MomentPose or KnockAt have something for a card
+    // A card has been Set at `q`: its shadow closes in and a little smoke comes off its sides.
+    void Press(const ImVec2 q[4]);
+    void DrawPresses(ImDrawList* dl, float dt);
+    // Two monsters meet at (x,y) along (ux,uy). power 0..1 = how far apart they are,
+    // won = 1 the attacker, -1 the target, 0 neither. q = where the target lies; attr = whose
+    // Attribute lights it (0 = plain gold).
+    void Clash(float x, float y, float ux, float uy, float card_h, float power, int won, uint32_t target, const ImVec2* q, uint32_t attr = 0);
+    void DrawClashes(ImDrawList* dl, float dt);
+    ImVec2 KnockAt(uint32_t key);                       // how far that card is knocked back right now
+    // An Xyz Material detached from the monster at `q` (its own TL,TR,BR,BL): drawn out
+    // from under it and burned. Returns when its pile should show it, in seconds.
+    float SpendMaterial(uint32_t code, bool flip180, const ImVec2 q[4], float tx, float ty);
+    void DrawSpends(ImDrawList* dl, float dt);
+    // The light of an equip card (kind: 0 Spell, 1 Trap, 2 monster) runs into the monster
+    // and wraps round it once. Pending until it has got there.
+    void StartEquip(uint32_t from, uint32_t to, int kind);
+    bool EquipPending(uint32_t key);
+    // The soft shadow of a card held `lift` pixels off the table.
+    void LiftShadow(ImDrawList* dl, const ImVec2 q[4], float lift);
+    // A monster changing battle position, u = 0..1 of the turn: how far round it is (1 =
+    // Defense), its size, and how far it hangs below its place in card heights.
+    struct TurnPose { float turn, scale, drop; };
+    TurnPose TurnAt(bool defend, float u);
+    static constexpr float kPlantAt = 0.62f, kRiseAt = 0.46f;     // when it hits the table / comes upright
+    // A monster changing sides: held in the new owner's light, then drawn over to them.
+    // Under is drawn before the card and Over after it. `q` turns with the card and
+    // starts out in screen order.
+    struct TakeView { ImVec2 q[4], to, wake[12]; float hold, go, t, w, h, lift; bool mine; uint32_t seed; };
+    void TakeUnder(ImDrawList* dl, const TakeView& v);
+    void TakeOver(ImDrawList* dl, const TakeView& v);
+    // ── On the way in ────────────────────────────────────────────────────────
+    void AmbushDark(ImDrawList* dl, const ImVec2 q[4], float k, uint32_t seed);      // the shadow it travels in, k = how much
+    void MistForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], const ImVec2 bank[4], bool flip180, float t, uint32_t seed);    // a card rising out of mist where it lies, t = 0..1
+    void AstralGo(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float u, float dx, float dy, uint32_t seed);   // a card travelling as a window onto the night; (dx,dy) its whole way
+    void AstralForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], const ImVec2 bed[4], bool flip180, float t, uint32_t seed);    // the card coming out of it
+    // ── Link arrows ──────────────────────────────────────────────────────────
+    // A Link Monster's arrows, a bit each: 0 top left, 1 top, 2 top right, 3 left, 4 right,
+    // 5 bottom left, 6 bottom, 7 bottom right, as printed. there = it points to a Monster
+    // Zone, which lies at z; full = something stands in it.
+    struct LinkView { uint32_t key; uint8_t marks, there, full, design; bool flip; ImVec2 z[8][4]; };
+    void LinkLit(const LinkView& v, int only = -1, float wait = 0.0f);      // it has landed; or (only) something has at the end of that arrow
+    // The arrows it has right now, over the ones printed on it: those it has lost go dark,
+    // those it has gained are lit. Each frame, just after its face is drawn. Returns the
+    // arrows it has gained since the last frame.
+    struct LinkMarks { uint32_t key, code; uint8_t printed, live; int design; bool flip, quiet; };     // design: textures::LinkDesign
+    uint8_t MarksSee(ImDrawList* dl, const LinkMarks& v, const ImVec2 q[4]);
+    void MarksRide(ImDrawList* dl, uint32_t key, const ImVec2 q[4]);         // the same card, drawn somewhere else (attacking)
+    bool LinksOn();
+    void LinkSee(uint32_t key, const ImVec2 q[4]);           // each frame: where it lies
+    void DrawLinks(ImDrawList* dl, float dt);
+    // ── The strongest monster ────────────────────────────────────────────────
+    void BossSee(uint32_t key, uint32_t code, uint32_t attr, float dt);     // each frame: which it is, code 0 = none
+    void BossSwell(uint32_t key, float k);                   // it is attacking
+    void UnderCard(ImDrawList* dl, uint32_t key, const ImVec2 q[4], float lit, bool flip180);    // just before the card
+    // ── A blow in the attacker's Attribute ───────────────────────────────────
+    // tilt = how foreshortened the table is; mark = it leaves its mark on the mat.
+    void AttrBlow(uint32_t attr, float x, float y, float ux, float uy, float card_h, float power, float tilt, bool mark);
+    void DrawBlows(ImDrawList* dl, float dt);
+    // ── A card held by someone who does not own it ───────────────────────────
+    // Told every frame while it is. owner_up = its owner sits at the top of the screen.
+    void TetherSee(uint32_t key, uint32_t code, bool owner_mine, bool owner_up, bool quiet, const ImVec2 q[4]);
+    // ── Several destroyed at once ────────────────────────────────────────────
+    void WipeStart(float x, float y, float reach, float tilt);     // one wave out from (x,y) over the table
+    float WipeReach(float x, float y);                       // when it gets there, in seconds
+    // Everything lying on the table: draw it before any zone or card.
+    void DrawMat(ImDrawList* dl, float dt);
+    // A stopped attack strikes a wall at (x,y), going along the unit vector (ux,uy).
+    void WallHit(float x, float y, float ux, float uy, float r);
+    void DrawWalls(ImDrawList* dl, float dt);
 
     // ── Board jolt ───────────────────────────────────────────────────────────
     // A short knock of the whole board: amp in pixels along (dx,dy). A stronger
@@ -345,17 +488,16 @@ inline float TintAlpha(ImU32 t) { return (float)((t >> IM_COL32_A_SHIFT) & 0xFF)
 // At 0° only the first terms survive (the upright card), at 90° only the second
 // (the sideways card), and in between the scaling changes smoothly with the
 // angle — which is what makes the turn land without a pop at either end.
-inline void DrawCardFitTurn(ImDrawList* dl, ImTextureID tex, int tw, int th,
-                            ImVec2 dmin, ImVec2 dmax, ImU32 tint, bool flip180, float turn) {
-    if (!tex || tw <= 0 || th <= 0) return;
-    if (turn < 0.0f) turn = 0.0f; else if (turn > 1.0f) turn = 1.0f;
+//
+// It holds for any angle: below 0 or past 1 the card has swung a little too far, and
+// 2 is upside down. `open` closes the card on its own long axis, as a flip does.
+inline void CardTurnQuad(int tw, int th, ImVec2 dmin, ImVec2 dmax, float turn, float open, ImVec2 P[4]) {
     const float ang = turn * 1.5707963f;
     const float cs = std::cos(ang), sn = std::sin(ang);
     const float bw = dmax.x - dmin.x, bh = dmax.y - dmin.y;
     // Card corners TL, TR, BR, BL as (x, y) in half-extents; y runs down.
-    static const float kx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+    const float kx[4] = { -open, open, open, -open };
     static const float ky[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
-    ImVec2 P[4];
     bool built = false;
     if (g_pv_on) {
         float qw = 0.0f, qh = 0.0f;
@@ -383,6 +525,13 @@ inline void DrawCardFitTurn(ImDrawList* dl, ImTextureID tex, int tw, int th,
             P[k] = ImVec2(cx + kx[k] * cs * hw + ky[k] * sn * hh,
                           cy - kx[k] * sn * hw + ky[k] * cs * hh);
     }
+}
+inline float g_card_open = 1.0f;
+inline void DrawCardFitTurn(ImDrawList* dl, ImTextureID tex, int tw, int th,
+                            ImVec2 dmin, ImVec2 dmax, ImU32 tint, bool flip180, float turn) {
+    if (!tex || tw <= 0 || th <= 0) return;
+    ImVec2 P[4];
+    CardTurnQuad(tw, th, dmin, dmax, turn, g_card_open, P);
     if (!flip180)
         dl->AddImageQuad(tex, P[0], P[1], P[2], P[3],
                          ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1), tint);
@@ -398,12 +547,13 @@ inline void DrawCardFitTurn(ImDrawList* dl, ImTextureID tex, int tw, int th,
                             ImVec2(1, 1), ImVec2(0, 1), ImVec2(0, 0), ImVec2(1, 0), TintAlpha(tint));
     }
 }
-// While >= 0, every DrawCardFit / DrawCardFitRotated call draws the card at
+// While it is set, every DrawCardFit / DrawCardFitRotated call draws the card at
 // this fraction of a quarter turn instead. The zone cell sets it for the one
 // card that is mid position-change and clears it when the cell is done, so the
 // card's face, back, peek layer and tint all turn together without each of
 // those draw sites having to know.
-inline float g_card_turn = -1.0f;
+static constexpr float kNoTurn = -9.0f;
+inline float g_card_turn = kNoTurn;
 
 // Eased 0..1 openness of the two sidebar plaques (battle log, restrictions).
 // The layout in screen_duel.cpp advances them and sizes the plaques from
@@ -416,7 +566,7 @@ inline bool  g_panel_folds_loaded = false;
 inline void DrawCardFit(ImDrawList* dl, ImTextureID tex, int tw, int th,
                         ImVec2 dmin, ImVec2 dmax, ImU32 tint = IM_COL32_WHITE,
                         bool flip180 = false) {
-    if (g_card_turn >= 0.0f && tex && tw > 0 && th > 0) {
+    if (g_card_turn != kNoTurn && tex && tw > 0 && th > 0) {
         DrawCardFitTurn(dl, tex, tw, th, dmin, dmax, tint, flip180, g_card_turn);
         return;
     }
@@ -464,7 +614,7 @@ inline void DrawCardFit(ImDrawList* dl, ImTextureID tex, int tw, int th,
 inline void DrawCardFitRotated(ImDrawList* dl, ImTextureID tex, int tw, int th,
                                ImVec2 dmin, ImVec2 dmax, ImU32 tint = IM_COL32_WHITE,
                                bool flip180 = false) {
-    if (g_card_turn >= 0.0f && tex && tw > 0 && th > 0) {
+    if (g_card_turn != kNoTurn && tex && tw > 0 && th > 0) {
         DrawCardFitTurn(dl, tex, tw, th, dmin, dmax, tint, flip180, g_card_turn);
         return;
     }

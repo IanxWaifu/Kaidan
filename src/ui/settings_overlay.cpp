@@ -410,7 +410,7 @@ const int kResH[(int)Resolution::COUNT] = {  720,  768,  900, 1080, 1440, 2160 }
 bool g_res_request = false;
 
 // Card animations switched off, one bit per CardAnim. 0 = everything plays.
-int g_card_anims_off = 0;
+uint64_t g_card_anims_off = 0;
 bool g_field_art_mine = false;
 int  g_field_art_str  = 100;
 
@@ -565,16 +565,20 @@ bool ConsumeResolutionRequest(int& w, int& h) {
     return true;
 }
 
-static const int kAllCardAnims = (1 << (int)CardAnim::COUNT) - 1;
-bool CardAnimOn(CardAnim a) { return !(g_card_anims_off & (1 << (int)a)); }
+static const uint64_t kAllCardAnims = (1ull << (int)CardAnim::COUNT) - 1ull;
+static void SaveCardAnims() {                 // saved as two numbers, 31 switches in each
+    prefs::SetInt("card_anims_off",  (int)(g_card_anims_off & 0x7FFFFFFFull));
+    prefs::SetInt("card_anims_off2", (int)(g_card_anims_off >> 31));
+}
+bool CardAnimOn(CardAnim a) { return !(g_card_anims_off & (1ull << (int)a)); }
 void SetCardAnim(CardAnim a, bool on) {
-    if (on) g_card_anims_off &= ~(1 << (int)a);
-    else    g_card_anims_off |=  (1 << (int)a);
-    prefs::SetInt("card_anims_off", g_card_anims_off);
+    if (on) g_card_anims_off &= ~(1ull << (int)a);
+    else    g_card_anims_off |=  (1ull << (int)a);
+    SaveCardAnims();
 }
 void SetAllCardAnims(bool on) {
     g_card_anims_off = on ? 0 : kAllCardAnims;
-    prefs::SetInt("card_anims_off", g_card_anims_off);
+    SaveCardAnims();
 }
 
 int  FieldArtStrength() { return g_field_art_str; }
@@ -965,8 +969,9 @@ void InitPrefs() {
 
     // Before there was a switch for each, one setting covered the five summon
     // cut-ins: someone who had it off keeps those five off.
-    g_card_anims_off = prefs::GetInt("card_anims_off", -1);
-    if (g_card_anims_off < 0) g_card_anims_off = prefs::GetBool("disable_summon_anims", false) ? 0x1F : 0;
+    const int anims_off = prefs::GetInt("card_anims_off", -1);
+    if (anims_off < 0) g_card_anims_off = prefs::GetBool("disable_summon_anims", false) ? 0x1F : 0;
+    else g_card_anims_off = (uint64_t)anims_off | ((uint64_t)std::max(0, prefs::GetInt("card_anims_off2", 0)) << 31);
     g_card_anims_off &= kAllCardAnims;
     g_field_art_mine = prefs::GetBool("field_art_mine", false);
     g_field_art_str  = std::clamp(prefs::GetInt("field_art_str", 100), 0, 100);
@@ -3304,22 +3309,49 @@ void Render(App& app, bool in_duel) {
             { CardAnim::Xyz,           nullptr,             "Xyz Summon",              "The Xyz Summon sequence" },
             { CardAnim::Link,          nullptr,             "Link Summon",             "The Link Summon sequence" },
             { CardAnim::Pendulum,      nullptr,             "Pendulum Summon",         "Two streams of light meet between the scales" },
+            { CardAnim::Ambush,         nullptr,             "Ambush Monsters",        "The monster lunges out of the shadows" },
+            { CardAnim::Manifest,       nullptr,             "Manifest Monsters",      "The monster rises out of mist in its zone" },
+            { CardAnim::Astral,         nullptr,             "Astral Monsters",        "A piece of the night sky becomes the card" },
+            { CardAnim::Revive,        nullptr,             "From the Graveyard",      "The card climbs out of the pile in a pale light" },
+            { CardAnim::Unbanish,      nullptr,             "Back from Banishment",    "The rift opens again and lets the card out" },
             { CardAnim::ToGrave,       "Leaving the field", "Sent to the Graveyard",   "The card dims and is carried to the pile" },
+            { CardAnim::Discard,       nullptr,             "Discarded",               "The card crumbles to ash on its way" },
             { CardAnim::Banish,        nullptr,             "Banished",                "The card is pulled into a rift" },
             { CardAnim::BattleBreak,   nullptr,             "Destroyed in Battle",     "The card cracks and breaks apart" },
             { CardAnim::EffectBurn,    nullptr,             "Destroyed by an Effect",  "The card goes up in flames" },
+            { CardAnim::BoardWipe,      nullptr,             "Many Destroyed at Once", "One wave crosses the mat and each goes as it passes" },
             { CardAnim::Material,      nullptr,             "Used as Material",        "The card melts into a light in its Summon's colour" },
+            { CardAnim::Detach,        nullptr,             "Xyz Material Detached",   "It is pulled out from under the monster and burns" },
             { CardAnim::ReturnHome,    nullptr,             "Returned to Hand or Deck", "A trail of light follows the card back" },
             { CardAnim::Token,         "On the board",      "Tokens",                  "Tokens take shape out of smoke" },
             { CardAnim::Landing,       nullptr,             "Heavy Landings",          "High Level monsters kick up dust and jolt the board" },
+            { CardAnim::SetDown,       nullptr,             "Setting a Card",          "The card settles with a little smoke off its sides" },
             { CardAnim::AttributeGlow, nullptr,             "Attribute Glow",          "Light in the monster's Attribute colour around it" },
+            { CardAnim::BossAura,       nullptr,             "Strongest Monster",      "A heavy aura around the highest ATK, 2500 or more" },
+            { CardAnim::LinkArrows,     nullptr,             "Link Arrows",            "The arrows and the zones they point to light up" },
             { CardAnim::Piles,         nullptr,             "Pile Height",             "Piles sink and grow smoothly as cards come and go" },
             { CardAnim::ChainStack,    nullptr,             "Chain Stack",             "The cards on the chain pile up at the side" },
             { CardAnim::ResolveCall,   nullptr,             "Resolve Call",            "The word Resolve appears as a chain starts to resolve" },
+            { CardAnim::Negated,       nullptr,             "Negated",                 "The light is snuffed out of the card" },
+            { CardAnim::Targeted,      nullptr,             "Targeted",                "A ring of light closes in on the card" },
+            { CardAnim::StatChange,    nullptr,             "ATK and DEF Changes",     "The card swells with light, or sags" },
+            { CardAnim::Control,       nullptr,             "Taking Control",          "The card is drawn over in its new owner's light" },
+            { CardAnim::Stolen,         nullptr,             "Held by the Other Side", "Light leads from the card back to its owner's side" },
+            { CardAnim::Equip,         nullptr,             "Equipped",                "The equip's light runs into the monster" },
+            { CardAnim::FlipUp,        nullptr,             "Turned Face-Up",          "The card turns over with light under it" },
+            { CardAnim::Position,      nullptr,             "Battle Position",         "A shield for Defense, a surge for Attack" },
+            { CardAnim::Barrier,       nullptr,             "Can't Be Destroyed",      "Gold against battle, violet against effects" },
+            { CardAnim::Unaffected,    nullptr,             "Unaffected by Effects",   "The card hovers over a soft pale light" },
+            { CardAnim::Locked,        nullptr,             "Locked Cards",            "Red chains: can't attack. Violet: can't use effects" },
+            { CardAnim::LockBreak,      nullptr,             "Locks Breaking",         "The chains snap when a lock ends" },
             { CardAnim::FieldArt,      nullptr,             "Field Spell Art",         "The newest Field Spell's artwork covers the mat" },
             { CardAnim::DamageNumber,  "Battle and LP",     "Damage Number",           "Damage flies from the card to the LP bar" },
+            { CardAnim::LifeGain,      nullptr,             "Gaining LP",              "Soft light runs into the LP bar" },
+            { CardAnim::Clash,         nullptr,             "Battle Clashes",          "The bigger the ATK difference, the harder the hit" },
+            { CardAnim::AttrAttack,     nullptr,             "Attribute Attacks",      "The hit takes the attacker's Attribute" },
             { CardAnim::FinishingBlow, nullptr,             "Finishing Blow",          "Time slows on the hit that ends the duel" },
             { CardAnim::DirectAttack,  nullptr,             "Direct Attacks",          "A longer lunge, and the board takes the hit" },
+            { CardAnim::AttackStopped, nullptr,             "Stopped Attacks",         "The attacker is thrown back by a wall" },
             { CardAnim::LowLife,       nullptr,             "Low LP Warning",          "The screen darkens when you are nearly out of LP" },
         };
         for (const AnimRow& r : kRows) {

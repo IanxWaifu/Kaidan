@@ -41,10 +41,13 @@ def content_files():
     # Skips match installer/kaidan.iss: the card editor's source pictures (artwork)
     # and its test card stay out,
     # and so does its settings file (.card_editor.cfg: the target database,
-    # set code and archetypes last used), which is each player's own.
+    # set code and archetypes last used), which is each player's own. The *-test
+    # folders hold cards being tried out, and a loose script/c999*.lua is a working
+    # copy of a repository card's script, which would override the repository's.
     add_tree("expansions", skip_dirs=("exports", "artwork"),
              skip_files=("kaidan-cdb.cdb", "c31514905.lua", "31514905.png",
                          "31514905.jpg", "31514905.crop", ".card_editor.cfg"))
+    out = [f for f in out if not re.match(r"expansions/((.*/)?[^/]*-test/|script/c999[^/]*\.lua$)", f)]
     for f in ("configs/strings.conf", "configs/README.txt", "configs/relay.cfg"):
         if (ROOT / f).is_file(): out.append(f)
     return sorted(set(out))

@@ -317,6 +317,7 @@ void card::get_infos(uint32_t query_flag) {
 		if((data.type & TYPE_MONSTER) && current.location == LOCATION_MZONE
 		        && (current.position & POS_FACEDOWN) && is_can_be_flip_summoned(current.controler))
 			kact |= KACT_FLIP_OK;
+		kact |= get_standing();
 		CHECK_AND_INSERT(QUERY_KAIDAN_ACT, kact);
 	}
 	insert_value<uint16_t>(pduel->query_buffer, sizeof(uint32_t));
@@ -3695,6 +3696,156 @@ int32_t card::is_can_be_disabled_by_effect(effect* reason_effect, bool is_monste
 	if(!is_affect_by_effect(reason_effect))
 		return FALSE;
 	return TRUE;
+}
+// Kaidan: how this card stands, for show: what it cannot be destroyed by, whether it
+// is unaffected by effects, and what it is kept from doing, as KACT_* bits.
+//
+// It must leave the duel exactly as it found it, so it never calls an effect's VALUE
+// function: several scripts spend the protection, or register something, in there.
+// A protection whose value is a function therefore counts as "sometimes", and what
+// it is against is read from the names the function uses. A CONDITION or target that
+// registers or resets something is not asked either; that protection is left out.
+uint32_t card::get_standing() {
+	if(!(current.location & LOCATION_ONFIELD) || !(current.position & POS_FACEUP) || overlay_target)
+		return 0;
+	uint32_t safe = 0;
+	bool unstoppable = false;
+	const auto& game_field = pduel->game_field;
+	auto harmless = [this](int32_t function) {
+		static constexpr const char* words[] = { "Register", "Reset", "CreateEffect", "Clone" };
+		bool found[4];
+		pduel->lua->function_names(function, words, 4, found);
+		return !found[0] && !found[1] && !found[2] && !found[3];
+	};
+	auto consider = [&](effect* peffect, uint32_t code, bool ranged, bool targeted) {
+		if(peffect->is_flag(EFFECT_FLAG_COUNT_LIMIT) && peffect->count_limit == 0)
+			return;
+		if(!harmless(peffect->condition) || (targeted && !harmless(peffect->target)))
+			return;
+		const auto was_id = peffect->id;
+		const auto was_status = peffect->status;
+		const auto was_next = game_field->infos.field_id;
+		const bool on = peffect->is_available() && (!targeted || peffect->is_target(this))
+			&& (!ranged || is_affect_by_effect(peffect));
+		// is_available() marks the effect as seen on or off, and gives one that has
+		// come on a fresh id, which decides the order effects apply in: undo both.
+		if(peffect->id == was_id)
+			peffect->status = was_status;
+		else if(game_field->infos.field_id == was_next + 1) {
+			peffect->id = was_id;
+			peffect->status = was_status;
+			game_field->infos.field_id = was_next;
+		}
+		if(!on)
+			return;
+		if(code == EFFECT_CANNOT_ATTACK || code == EFFECT_CANNOT_ATTACK_ANNOUNCE) {
+			safe |= KACT_NO_ATTACK;
+			return;
+		}
+		if(code == EFFECT_UNSTOPPABLE_ATTACK) {
+			unstoppable = true;
+			return;
+		}
+		if(code == EFFECT_CANNOT_TRIGGER) {
+			safe |= KACT_NO_EFFECTS;
+			return;
+		}
+		if(code == EFFECT_IMMUNE_EFFECT) {
+			// Whose effects it is about does not matter here, which ones does: a value
+			// that asks what KIND of card or effect it is only shuts some of them out.
+			static constexpr const char* words[] = { "IsActiveType", "IsMonsterEffect", "IsSpellEffect", "IsTrapEffect", "IsSpellTrapEffect",
+				"IsActivated", "IsSetCard", "IsCode", "IsHasProperty", "IsNormalTrap", "GetLevel", "GetCode", "GetLabel", "GetDestination" };
+			constexpr size_t kinds = sizeof(words) / sizeof(words[0]);
+			bool found[kinds];
+			if(!peffect->value)
+				return;
+			bool some = !pduel->lua->function_names(peffect->value, words, kinds, found);
+			for(bool f : found)
+				some = some || f;
+			safe |= some ? KACT_IMMUNE_IF : KACT_IMMUNE;
+			return;
+		}
+		const bool asks = peffect->is_flag(EFFECT_FLAG_FUNC_VALUE);
+		if(!asks && !peffect->value)
+			return;
+		bool battle = code != EFFECT_INDESTRUCTABLE_EFFECT, effects = code != EFFECT_INDESTRUCTABLE_BATTLE;
+		if(asks && battle && effects) {
+			static constexpr const char* words[] = { "REASON_BATTLE", "REASON_EFFECT" };
+			bool found[2];
+			pduel->lua->function_names(peffect->value, words, 2, found);
+			if(found[0] || found[1]) {
+				battle = found[0];
+				effects = found[1];
+			}
+		}
+		if(!asks && code == EFFECT_INDESTRUCTABLE_COUNT && !peffect->is_flag(EFFECT_FLAG_COUNT_LIMIT)) {
+			auto it = indestructable_effects.find(peffect->id);
+			if(it != indestructable_effects.end() && it->second >= peffect->value)
+				return;                                        // used up for this turn
+		}
+		const bool sometimes = asks || code == EFFECT_INDESTRUCTABLE_COUNT;
+		if(battle && current.location == LOCATION_MZONE)
+			safe |= sometimes ? KACT_SAFE_BATTLE_IF : KACT_SAFE_BATTLE;
+		if(effects)
+			safe |= sometimes ? KACT_SAFE_EFFECT_IF : KACT_SAFE_EFFECT;
+	};
+	// The same places filter_effect() looks.
+	auto look = [&](auto& container, uint32_t code, int where) {
+		auto rg = container.equal_range(code);
+		for(auto eit = rg.first; eit != rg.second;) {
+			effect* peffect = eit->second;
+			++eit;
+			if(where == 3 && (peffect->type & EFFECT_TYPE_FIELD))
+				continue;
+			if(where == 4 && peffect->is_flag(EFFECT_FLAG_PLAYER_TARGET))
+				continue;
+			consider(peffect, code, where != 0 || peffect->is_flag(EFFECT_FLAG_SINGLE_RANGE), where == 2 || where == 4);
+		}
+	};
+	const bool monster = current.location == LOCATION_MZONE;
+	for(uint32_t code : { EFFECT_INDESTRUCTABLE, EFFECT_INDESTRUCTABLE_EFFECT, EFFECT_INDESTRUCTABLE_BATTLE, EFFECT_INDESTRUCTABLE_COUNT,
+			EFFECT_IMMUNE_EFFECT, EFFECT_CANNOT_TRIGGER, EFFECT_CANNOT_ATTACK, EFFECT_CANNOT_ATTACK_ANNOUNCE, EFFECT_UNSTOPPABLE_ATTACK }) {
+		if(!monster && (code == EFFECT_CANNOT_ATTACK || code == EFFECT_CANNOT_ATTACK_ANNOUNCE || code == EFFECT_UNSTOPPABLE_ATTACK))
+			continue;
+		look(single_effect, code, 0);
+		for(auto& pcard : equiping_cards)
+			look(pcard->equip_effect, code, 1);
+		for(auto& pcard : effect_target_owner)
+			look(pcard->target_effect, code, 2);
+		for(auto& pcard : xyz_materials)
+			look(pcard->xmaterial_effect, code, 3);
+		for(auto& pcard : astralay_materials)
+			look(pcard->astralmaterial_effect, code, 3);
+		look(game_field->effects.aura_effect, code, 4);
+	}
+	if(safe & KACT_SAFE_BATTLE)
+		safe &= ~KACT_SAFE_BATTLE_IF;
+	if(safe & KACT_SAFE_EFFECT)
+		safe &= ~KACT_SAFE_EFFECT_IF;
+	if(safe & KACT_IMMUNE)
+		safe &= ~KACT_IMMUNE_IF;
+	if(unstoppable)
+		safe &= ~KACT_NO_ATTACK;
+	if(is_status(STATUS_FORBIDDEN))
+		safe |= KACT_NO_EFFECTS | (monster ? KACT_NO_ATTACK : 0);
+	// Nothing is taken from a card that has no effect to activate.
+	if(safe & KACT_NO_EFFECTS) {
+		auto acts = [](const auto& container) {
+			return std::any_of(container.begin(), container.end(), [](const auto& it) { return (it.second->type & EFFECT_TYPE_ACTIONS) && !(it.second->type & EFFECT_TYPE_CONTINUOUS); });
+		};
+		if(!acts(single_effect) && !acts(field_effect))
+			safe &= ~KACT_NO_EFFECTS;
+	}
+	return safe;
+}
+// Kaidan: tells the players' screens that this card's protection just saved it.
+void card::announce_saved(uint32_t kind) {
+	if(!(current.location & LOCATION_ONFIELD))
+		return;
+	auto message = pduel->new_message(MSG_HINT);
+	message->write<uint8_t>(HINT_KAIDAN_SAVED);
+	message->write<uint8_t>(current.controler);
+	message->write<uint64_t>((current.sequence & 0xffu) | (static_cast<uint32_t>(current.location & 0xff) << 8) | (kind << 16));
 }
 int32_t card::is_destructable() {
 	if(overlay_target)

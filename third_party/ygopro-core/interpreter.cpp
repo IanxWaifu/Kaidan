@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <cstring> //std::memcpy
+#include <string>
 #include <utility> //std::exchange
 #include <vector>
 #include "duel.h"
@@ -492,6 +493,28 @@ bool interpreter::check_condition(int32_t function, uint32_t param_count) {
 	bool result = lua_toboolean(current_state, -1);
 	lua_pop(current_state, 1);
 	return result;
+}
+// Kaidan: which of these names a script function uses, read from its compiled code
+// WITHOUT running it. Only for questions asked for show: some value and condition
+// functions change the duel when called. False if there is no Lua function to read.
+bool interpreter::function_names(int32_t function, const char* const* words, size_t count, bool* found) {
+	for(size_t i = 0; i < count; ++i)
+		found[i] = false;
+	if(!function)
+		return false;
+	luaL_checkstack(current_state, 1, nullptr);
+	pushobject(current_state, function);
+	std::string code;
+	const bool readable = lua_isfunction(current_state, -1) && !lua_iscfunction(current_state, -1)
+		&& lua_dump(current_state, [](lua_State*, const void* p, size_t n, void* ud) -> int {
+			if(p && n)
+				static_cast<std::string*>(ud)->append(static_cast<const char*>(p), n);
+			return 0;
+		}, &code, 1) == 0;
+	lua_pop(current_state, 1);
+	for(size_t i = 0; readable && i < count; ++i)
+		found[i] = code.find(words[i]) != std::string::npos;
+	return readable;
 }
 static inline void push_range_of_values(lua_State* L, int32_t idx, int32_t amount) {
 	idx = lua_absindex(L, idx);

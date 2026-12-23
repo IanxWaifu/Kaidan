@@ -4122,7 +4122,7 @@ bool field::process(Processors::Destroy& arg) {
 	case 0: {
 		card_set extra;
 		effect_set eset;
-		card_set indestructable_set;
+		card_set indestructable_set, saved_set;
 		std::set<effect*, effect_sort_by_id> indestructable_effect_set;
 		for(auto cit = targets->container.begin(); cit != targets->container.end();) {
 			auto rm = cit++;
@@ -4138,6 +4138,7 @@ bool field::process(Processors::Destroy& arg) {
 					if(indestructable_effect) {
 						if(reason_player != PLAYER_SELFDES)
 							indestructable_effect_set.insert(indestructable_effect);
+						saved_set.insert(pcard);
 						is_destructable = false;
 					}
 				} else
@@ -4164,6 +4165,7 @@ bool field::process(Processors::Destroy& arg) {
 				}
 				if(!is_destructable) {
 					indestructable_set.insert(pcard);
+					saved_set.insert(pcard);
 					continue;
 				}
 			}
@@ -4198,6 +4200,7 @@ bool field::process(Processors::Destroy& arg) {
 				}
 				if(!is_destructable) {
 					indestructable_set.insert(pcard);
+					saved_set.insert(pcard);
 					continue;
 				}
 			}
@@ -4249,6 +4252,8 @@ bool field::process(Processors::Destroy& arg) {
 			message->write<uint8_t>(0);
 			message->write<uint64_t>(peffect->owner->data.code);
 		}
+		for (auto& pcard : saved_set)
+			pcard->announce_saved(2);
 		operation_replace(EFFECT_DESTROY_REPLACE, 5, targets);
 		return FALSE;
 	}
@@ -4352,6 +4357,7 @@ bool field::process(Processors::Destroy& arg) {
 					}
 				}
 				if(indes) {
+					pcard->announce_saved(1);
 					pcard->current.reason = pcard->temp.reason;
 					pcard->current.reason_effect = pcard->temp.reason_effect;
 					pcard->current.reason_player = pcard->temp.reason_player;
@@ -4397,6 +4403,7 @@ bool field::process(Processors::Destroy& arg) {
 					}
 				}
 				if(indes) {
+					pcard->announce_saved(1);
 					pcard->current.reason = pcard->temp.reason;
 					pcard->current.reason_effect = pcard->temp.reason_effect;
 					pcard->current.reason_player = pcard->temp.reason_player;

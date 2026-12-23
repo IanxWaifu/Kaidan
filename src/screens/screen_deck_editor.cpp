@@ -437,6 +437,7 @@ void ScreenDeckEditor::OnEnter() {
     // the resume branch below, because that branch returns early.
     autoscroll_ = skin::Autoscroll{};
     exit_dialog_leaving_ = false;
+    show_switch_dialog_ = false;
     // Returning from a Test Hand / Test Duel: keep the working deck EXACTLY as it
     // was, including unsaved changes, and keep the search results and scroll state
     // so the user lands back where they left off. Only leaving the editor to the
@@ -1201,6 +1202,15 @@ void ScreenDeckEditor::LoadDeckByIndex(int idx) {
     deck_store::SetLastDeck(saved_decks_[idx]);
     MarkDeckSaved();     // freshly loaded == exactly what is on disk
     UndoReset();         // another deck's history does not apply to this one
+}
+
+// Every way of picking another deck (a click, Enter, the arrow keys) comes through
+// here, so unsaved changes are always asked about first.
+void ScreenDeckEditor::RequestDeck(int idx) {
+    if (idx < 0 || idx >= (int)saved_decks_.size()) return;
+    if (DeckSignature() == saved_sig_) { LoadDeckByIndex(idx); return; }
+    switch_to_ = saved_decks_[(size_t)idx];
+    show_switch_dialog_ = true;
 }
 
 void ScreenDeckEditor::DeleteCurrent() {
@@ -2700,7 +2710,8 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
                 theme::U32(theme::HEX_DP_MUTED, 1.0f), "BAN LIST");
 
     // ── DECK: its own popup, so the keyboard behaviour survives the reskin ────
-    //   * Arrow up/down cycles the highlight AND auto-loads the deck you land on.
+    //   * Arrow up/down cycles the highlight AND auto-loads the deck you land on,
+    //     with the list open or closed (skin::DpComboKeys).
     //   * Typing letters jumps the highlight to the first matching deck WITHOUT
     //     loading it — Enter or a click opens it.
     ImGui::SetCursorScreenPos(ImVec2(x, row_y));
@@ -2716,7 +2727,11 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
         static std::string ta_buf;              // type-ahead accumulator
         static double      ta_last        = -1.0;
 
-        if (skin::DpComboBegin("##deckselect", saved_decks_[deck_idx_].c_str(),
+        // A deck that is not on disk (the blank one left by Delete Deck) is on no row
+        // of the list: the box says so, and the first arrow lands on the row it is at.
+        const bool on_list =
+            std::strncmp(deck_name_, saved_decks_[(size_t)deck_idx_].c_str(), sizeof(deck_name_) - 1) == 0;
+        if (skin::DpComboBegin("##deckselect", on_list ? saved_decks_[deck_idx_].c_str() : deck_name_,
                                deck_w, fh)) {
             ImGuiIO& cio = ImGui::GetIO();
             const int ndeck = (int)saved_decks_.size();
@@ -2735,16 +2750,17 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
                 pw->Flags |= ImGuiWindowFlags_NoNavInputs;
 
             bool arrowed = false;
+            const bool stay = !on_list && focus_i == deck_idx_;
             if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) {
-                if (focus_i < ndeck - 1) ++focus_i;
+                if (!stay && focus_i < ndeck - 1) ++focus_i;
                 arrowed = true;
             } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) {
-                if (focus_i > 0) --focus_i;
+                if (!stay && focus_i > 0) --focus_i;
                 arrowed = true;
             }
             if (arrowed) {
                 scroll_to = focus_i; ta_buf.clear();
-                if (focus_i != deck_idx_) LoadDeckByIndex(focus_i);   // auto-load
+                if (focus_i != deck_idx_ || !on_list) RequestDeck(focus_i);   // auto-load
             }
 
             if (!cio.InputQueueCharacters.empty()) {
@@ -2777,7 +2793,7 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
 
             if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
                 ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
-                if (focus_i != deck_idx_) LoadDeckByIndex(focus_i);
+                if (focus_i != deck_idx_ || !on_list) RequestDeck(focus_i);
                 ImGui::CloseCurrentPopup();
             }
 
@@ -2785,14 +2801,20 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
                 if (skin::DpComboItem(i, saved_decks_[(size_t)i].c_str(), i == focus_i,
                                       nullptr, i + 1 < ndeck)) {
                     focus_i = i;
-                    LoadDeckByIndex(i);         // click opens the chosen deck
+                    RequestDeck(i);             // click opens the chosen deck
                 }
                 if (i == scroll_to) ImGui::SetScrollHereY(0.5f);
             }
+            if (show_switch_dialog_) ImGui::CloseCurrentPopup();   // the question needs the screen
         } else {
             combo_was_open = false;             // closed -> reset for the next open
         }
         skin::DpComboEnd();
+        if (skin::DpComboWasOpen()) enter_taken_ = true;
+        if (const int st = skin::DpComboStep()) {
+            const int to = on_list ? std::clamp(deck_idx_ + st, 0, (int)saved_decks_.size() - 1) : deck_idx_;
+            if (to != deck_idx_ || !on_list) RequestDeck(to);
+        }
     }
 
     x += deck_w + g;
@@ -2800,6 +2822,7 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
     if (skin::DpCombo("##banlist_top", &banlist_idx_, kBanlists, IM_ARRAYSIZE(kBanlists),
                       ban_w, fh))
         SaveSearchPrefs();
+    if (skin::DpComboWasOpen()) enter_taken_ = true;
 
     x += ban_w + g;
     ImGui::SetCursorScreenPos(ImVec2(x, row_y));
@@ -2822,8 +2845,11 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
 
     x += save_w + g;
     ImGui::SetCursorScreenPos(ImVec2(x, row_y));
-    if (skin::DpButton("##deckmore_btn", "...", more_w, fh, false))
+    static int menu_sel = -1;              // the row the arrow keys are on, -1 = none yet
+    if (skin::DpButton("##deckmore_btn", "...", more_w, fh, false)) {
         ImGui::OpenPopup("##deckmore");
+        menu_sel = -1;
+    }
 
     // ── The "..." menu ────────────────────────────────────────────────────────
     ImGui::SetNextWindowSize(ImVec2(S(196.0f), 0.0f));
@@ -2837,12 +2863,24 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(1.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding,    S(3.0f));
     if (ImGui::BeginPopup("##deckmore")) {
+        // Up / Down walk the menu and Enter picks. The arrows never run a row by
+        // themselves here: these are actions, and one of them deletes the deck.
+        enter_taken_ = true;
+        constexpr int kRows = 7;
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) menu_sel = std::min(menu_sel + 1, kRows - 1);
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true))   menu_sel = menu_sel < 0 ? kRows - 1 : std::max(menu_sel - 1, 0);
+        const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+        const ImVec2 md = ImGui::GetIO().MouseDelta;
+        int row = 0;
         auto menu_item = [&](int idx, const char* label, bool danger, bool divider) {
+            const int me = row++;
             const float rh = S(34.0f);
             ImGui::PushID(idx);
             const ImVec2 ip = ImGui::GetCursorScreenPos();
-            const bool hit = ImGui::Selectable("##mi", false, 0, ImVec2(0, rh));
-            const bool hov = ImGui::IsItemHovered();
+            bool hit = ImGui::Selectable("##mi", me == menu_sel, 0, ImVec2(0, rh));
+            if (ImGui::IsItemHovered() && (md.x != 0.0f || md.y != 0.0f)) menu_sel = me;
+            const bool hov = ImGui::IsItemHovered() || me == menu_sel;
+            if (enter && me == menu_sel) { hit = true; ImGui::CloseCurrentPopup(); }
             ImDrawList* pd = ImGui::GetWindowDrawList();
             const float iw = ImGui::GetItemRectSize().x;
             ImFont* bf = fonts::Body ? fonts::Body : ImGui::GetFont();
@@ -4080,6 +4118,11 @@ void ScreenDeckEditor::Render(App& app) {
     if (next_hover_ != 0) { hover_card_ = next_hover_; hover_foil_ = next_hover_foil_; }
     next_hover_ = 0;
     next_hover_foil_ = 0;
+    enter_taken_ = false;
+    // Up / Down work the dropdowns, except under a dialog or the settings panel.
+    skin::DpComboKeys(!(show_delete_dialog_ || show_saveas_dialog_ || show_rename_dialog_ ||
+                        show_testsettings_dialog_ || show_exit_dialog_ || show_import_dialog_ ||
+                        show_switch_dialog_ || settings::IsOpen()));
     preview_text_hovered_ = false;   // set true by the previewer if its text is hovered
 
     // ── Undo / redo ───────────────────────────────────────────────────────────
@@ -4105,7 +4148,7 @@ void ScreenDeckEditor::Render(App& app) {
             io.WantTextInput ||
             show_delete_dialog_ || show_saveas_dialog_ || show_rename_dialog_ ||
             show_testsettings_dialog_ || show_exit_dialog_ || show_import_dialog_ ||
-            settings::IsOpen() ||
+            show_switch_dialog_ || settings::IsOpen() ||
             ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
             ImGui::GetDragDropPayload() != nullptr ||
             ImGui::IsAnyItemActive();
@@ -4461,6 +4504,25 @@ void ScreenDeckEditor::Render(App& app) {
         }
     }
 
+    // ── Another deck, with unsaved changes in this one? ───────────────────────
+    // SAVE writes and switches; DISCARD switches; CANCEL stays on this deck.
+    if (show_switch_dialog_) {
+        char msg[200];
+        std::snprintf(msg, sizeof(msg), "\"%s\" has changes that are not saved.", deck_name_);
+        const char* btns[3] = { "Save", "Discard", "Cancel" };
+        const int r = skin::DpPrompt("##switch_dlg", "Unsaved Changes", msg, btns, 3, /*danger=*/1);
+        if (r == 0) SaveCurrent();
+        if (r == 0 || r == 1) {
+            for (int i = 0; i < (int)saved_decks_.size(); ++i)
+                if (saved_decks_[(size_t)i] == switch_to_) { LoadDeckByIndex(i); break; }
+        }
+        if (r >= 0) show_switch_dialog_ = false;
+        else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !skin::EscapeClaimed()) {
+            show_switch_dialog_ = false;
+            skin::ClaimEscape();
+        }
+    }
+
     RenderFoilsWindow(rx0, rx1, col_top);
 
     // ── Hand Test Settings ────────────────────────────────────────────────────
@@ -4523,14 +4585,15 @@ void ScreenDeckEditor::Render(App& app) {
     // ImGui's popup), so this reads them directly.
     bool any_dialog = show_delete_dialog_ || show_saveas_dialog_ ||
                       show_rename_dialog_ || show_testsettings_dialog_ ||
-                      show_exit_dialog_ || show_import_dialog_;
+                      show_exit_dialog_ || show_import_dialog_ || show_switch_dialog_;
     bool enter_now = ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
                      ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
-    if (enter_now && !preview_text_hovered_ && !any_dialog &&
+    if (enter_now && !preview_text_hovered_ && !any_dialog && !enter_taken_ &&
         !ImGui::IsAnyItemActive()) {
         RunSearch();
     }
 
+    skin::DpComboKeys(false);
     RenderToast();   // deck-action popup (Save / Save As / Delete), drawn on top
 }
 

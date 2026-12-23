@@ -2502,6 +2502,7 @@ bool field::process(Processors::BattleCommand& arg) {
 				message->write<uint8_t>(HINT_CARD);
 				message->write<uint8_t>(0);
 				message->write<uint64_t>(indestructable_effect->owner->data.code);
+				core.attacker->announce_saved(1);
 				bd[0] = false;
 			} else
 				core.attacker->set_status(STATUS_BATTLE_RESULT, TRUE);
@@ -2513,6 +2514,7 @@ bool field::process(Processors::BattleCommand& arg) {
 				message->write<uint8_t>(HINT_CARD);
 				message->write<uint8_t>(0);
 				message->write<uint64_t>(indestructable_effect->owner->data.code);
+				core.attack_target->announce_saved(1);
 				bd[1] = false;
 			} else
 				core.attack_target->set_status(STATUS_BATTLE_RESULT, TRUE);
