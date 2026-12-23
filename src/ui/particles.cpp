@@ -4,6 +4,7 @@
 
 #include "ui/particles.hpp"
 #include "ui/theme.hpp"
+#include "ui/textures.hpp"
 #include "imgui.h"
 
 #include <cstdlib>
@@ -14,6 +15,14 @@ namespace kaidan {
 // Small helper: random float in [0,1)
 static inline float frand() {
     return (float)std::rand() / (float)RAND_MAX;
+}
+
+// A piece of the duel's own picture of light (assets/ui/fx/spark.png): the round glow on its
+// left, a streak with its head to the right on its right. (ax,ay) = middle to head, (px,py) = middle to side.
+static void Light(ImDrawList* dl, ImTextureID pic, float x, float y, float ax, float ay, float px, float py, float u0, ImU32 col) {
+    const float ul = u0 + 0.5f / 512.0f, ur = u0 + 255.5f / 512.0f, v0 = 0.5f / 288.0f, v1 = 255.5f / 288.0f;
+    dl->AddImageQuad(pic, ImVec2(x - ax - px, y - ay - py), ImVec2(x + ax - px, y + ay - py), ImVec2(x + ax + px, y + ay + py), ImVec2(x - ax + px, y - ay + py),
+                     ImVec2(ul, v0), ImVec2(ur, v0), ImVec2(ur, v1), ImVec2(ul, v1), col);
 }
 
 ParticleField::P* ParticleField::claim() {
@@ -136,6 +145,8 @@ void ParticleField::Burst(float x, float y, int n) {
 }
 
 void ParticleField::Draw(ImDrawList* dl) const {
+    if (count_ <= 0) return;
+    const ImTextureID pic = textures::GetUI("fx/spark");
     for (int i = 0; i < kMax; ++i) {
         const P& p = pool_[i];
         if (!p.alive) continue;
@@ -147,6 +158,15 @@ void ParticleField::Draw(ImDrawList* dl) const {
             const float hot = l * l;
             const int r = 192 + (int)(63 * hot), g = 24 + (int)(160 * hot), b = 44 + (int)(80 * hot);
             const ImVec2 head(p.x, p.y);
+            const float sp = std::sqrt(p.vx * p.vx + p.vy * p.vy);
+            if (pic) {
+                const float dx = sp > 0.01f ? p.vx / sp : 1.0f, dy = sp > 0.01f ? p.vy / sp : 0.0f;
+                const float half = (sp * 0.045f + p.r) * 1.0625f, w = p.r * 3.0f;
+                const float mx = p.x - dx * half * 0.6f, my = p.y - dy * half * 0.6f;
+                Light(dl, pic, mx, my, dx * half, dy * half, -dy * w, dx * w, 0.5f, IM_COL32(r, g, b, (int)(235.0f * l)));
+                Light(dl, pic, p.x, p.y, p.r * 1.9f, 0.0f, 0.0f, p.r * 1.9f, 0.0f, IM_COL32(255, 232, 210, (int)(240.0f * l)));
+                continue;
+            }
             const ImVec2 tail(p.x - p.vx * 0.045f, p.y - p.vy * 0.045f);
             constexpr int kSeg = 5;
             for (int j = 0; j < kSeg; ++j) {
@@ -164,6 +184,12 @@ void ParticleField::Draw(ImDrawList* dl) const {
             const float l = p.life;
             const float tw = 0.85f + 0.15f * std::sin((p.x + p.y) * 0.21f + l * 19.0f);
             const uint32_t hex = p.gold ? theme::HEX_GOLD : theme::HEX_CRIMSON;
+            if (pic) {
+                Light(dl, pic, p.x, p.y, p.r * 5.2f, 0.0f, 0.0f, p.r * 5.2f, 0.0f, theme::U32(hex, 0.60f * l * tw));
+                Light(dl, pic, p.x, p.y, p.r * 1.9f, 0.0f, 0.0f, p.r * 1.9f, 0.0f,
+                      p.gold ? IM_COL32(255, 236, 180, (int)(245 * l * tw)) : IM_COL32(255, 150, 130, (int)(245 * l * tw)));
+                continue;
+            }
             dl->AddCircleFilled(ImVec2(p.x, p.y), p.r * 3.2f, theme::U32(hex, 0.10f * l * tw), 16);
             dl->AddCircleFilled(ImVec2(p.x, p.y), p.r * 1.8f, theme::U32(hex, 0.22f * l * tw), 12);
             dl->AddCircleFilled(ImVec2(p.x, p.y), p.r * 0.8f,

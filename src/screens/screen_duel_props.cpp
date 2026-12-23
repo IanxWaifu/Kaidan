@@ -112,6 +112,41 @@ void Silhouette(ImDrawList* dl, std::vector<ImVec2>& p, ImU32 col) {
     if (k > 3) dl->AddConvexPolyFilled(h.data(), (int)k - 1, col);
 }
 
+// The same outline again over the finished mesh: a pixel past its border that fades out, in
+// the colour the mesh has there. Without it the border goes down the screen in steps.
+struct RimPt { ImVec2 p; ImU32 c; };
+void SoftRim(ImDrawList* dl, std::vector<RimPt>& p) {
+    if (p.size() < 3) return;
+    std::sort(p.begin(), p.end(), [](const RimPt& a, const RimPt& b) { return a.p.x < b.p.x || (a.p.x == b.p.x && a.p.y < b.p.y); });
+    static std::vector<RimPt> h;
+    h.assign(p.size() * 2 + 2, RimPt());
+    size_t k = 0;
+    auto cross = [](const ImVec2& o, const ImVec2& a, const ImVec2& b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); };
+    for (size_t i = 0; i < p.size(); ++i) { while (k >= 2 && cross(h[k - 2].p, h[k - 1].p, p[i].p) <= 0.02f) --k; h[k++] = p[i]; }
+    for (size_t i = p.size() - 1, t = k + 1; i-- > 0;) { while (k >= t && cross(h[k - 2].p, h[k - 1].p, p[i].p) <= 0.02f) --k; h[k++] = p[i]; }
+    if (k < 4) return;
+    const int n = (int)k - 1;
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    auto out = [](const ImVec2& a, const ImVec2& b) {          // the way out of the side from a to b
+        const float dx = b.x - a.x, dy = b.y - a.y, l = std::sqrt(dx * dx + dy * dy);
+        return l > 1e-4f ? ImVec2(dy / l, -dx / l) : ImVec2(0, 0);
+    };
+    dl->PrimReserve(n * 6, n * 2);
+    const unsigned int v0 = dl->_VtxCurrentIdx;
+    for (int i = 0; i < n; ++i) {
+        const ImVec2 e = out(h[(i + n - 1) % n].p, h[i].p), f = out(h[i].p, h[(i + 1) % n].p);
+        ImVec2 m((e.x + f.x) * 0.5f, (e.y + f.y) * 0.5f);
+        const float g = 1.2f / std::max(0.35f, m.x * m.x + m.y * m.y);
+        dl->PrimWriteVtx(h[i].p, uv, h[i].c);
+        dl->PrimWriteVtx(ImVec2(h[i].p.x + m.x * g, h[i].p.y + m.y * g), uv, h[i].c & ~IM_COL32_A_MASK);
+    }
+    for (int i = 0; i < n; ++i) {
+        const unsigned int a = v0 + (unsigned)i * 2, b = v0 + (unsigned)((i + 1) % n) * 2;
+        dl->PrimWriteIdx((ImDrawIdx)a); dl->PrimWriteIdx((ImDrawIdx)b); dl->PrimWriteIdx((ImDrawIdx)(b + 1));
+        dl->PrimWriteIdx((ImDrawIdx)a); dl->PrimWriteIdx((ImDrawIdx)(b + 1)); dl->PrimWriteIdx((ImDrawIdx)(a + 1));
+    }
+}
+
 // Outlined words centred on c. ImGui snaps text to whole pixels and re-bakes it at every
 // size, so words that grow or drift would shake: these are laid out once, on the pixel
 // grid at `size`, and the letters themselves are then scaled and moved.
@@ -218,7 +253,7 @@ void CardFace(ImDrawList* dl, const Card3D& k, ImTextureID tex, bool mirror, ImU
 
 // `rest` = its size when still: one picture serves the whole pop, so it cannot shimmer.
 void Numeral(ImDrawList* dl, ImVec2 c, float d, int n, float a, float lit, float rest = 0.0f) {
-    ImTextureID nums = textures::GetUIScaled("chain_numerals", (int)((rest > 0.0f ? rest * 1.4f : d) * 4.0f + 0.5f));
+    ImTextureID nums = textures::GetUICrisp("chain_numerals", (rest > 0.0f ? rest : d) * 4.0f);
     const int v = (int)(255 * lit);
     if (nums && n >= 1 && n <= 16) {
         const float u = (float)((n - 1) % 4) * 0.25f, w = (float)((n - 1) / 4) * 0.25f;
@@ -453,7 +488,7 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
         int tw = 0, th = 0;
         ImTextureID tex = cy >= 0.0f ? textures::GetScaled(k.code, (int)h, &tw, &th) : 0;
         bool sleeve = false;
-        if (!tex) { tex = textures::GetUIScaled(settings::CardBackTexture(), (int)h, &tw, &th); sleeve = true; }
+        if (!tex) { tex = textures::GetUICrisp(settings::CardBackTexture(), h, &tw, &th); sleeve = true; }
         // Older links sit a little in the dark of the pile.
         const float lit = (0.66f + 0.34f * std::max(0.0f, std::fabs(cy) * 1.06f - 0.06f)) * (1.0f - 0.075f * std::min(4.0f, k.depth)) * (1.0f - 0.52f * k.grey);
         if (tex) CardFace(dl, c, tex, cy < 0.0f, Col(255 * lit, 255 * lit, 255 * Mix(lit, std::min(1.0f, lit * 1.12f), k.grey), a));
@@ -470,7 +505,7 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
             dl->AddPolyline(f, 4, Col(Mix(lr, 255, g), Mix(lg, 214, g), Mix(lb, 138, g), a * (0.62f - 0.45f * k.grey)), ImDrawFlags_Closed, std::max(1.0f, S(1.1f)));
         }
         if (k.grey > 0.02f && cy > 0.3f)
-            if (ImTextureID no = textures::GetUIScaled("status_negated", (int)(w * 0.62f))) {
+            if (ImTextureID no = textures::GetUICrisp("status_negated", w * 0.62f)) {
                 const float r = c.hw * 0.62f;
                 dl->AddImageQuad(no, c.At(-r, -r), c.At(r, -r), c.At(r, r), c.At(-r, r), ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1), Col(255, 255, 255, a * k.grey));
             }
@@ -586,7 +621,7 @@ inline float Room(V3 d) {
 }
 
 struct Piece { float x, y, spin, tilt; int value; uint32_t seed; };
-struct Throw { bool dice = false, mine = true; float t = -1.0f; std::vector<Piece> p; float dir = 0.0f; };
+struct Throw { bool dice = false, mine = true; float t = -1.0f, held = 0.0f; std::vector<Piece> p; float dir = 0.0f; };
 Throw g_throw;
 
 // A mesh on one face, laid with one texture cell. Every layer of a face is the same
@@ -657,7 +692,7 @@ void Die(ImDrawList* dl, const Table& t, V3 at, const M3& r, float a, float glow
                 const V3 nn = Norm(c - core), p = at + r * (core + nn * kRound);
                 const int k = j * N + i;
                 n[f][k] = r * nn; w[f][k] = p; s.p[k] = Put(t, p);
-                s.uv[k] = ImVec2(g[i] * 0.5f + 0.5f, g[j] * 0.5f + 0.5f);
+                s.uv[k] = ImVec2(g[i] * 0.494f + 0.5f, g[j] * 0.494f + 0.5f);      // short of the next face's picture
                 hull.push_back(s.p[k]);
             }
         for (int j = 0; j + 1 < N; ++j)
@@ -668,6 +703,8 @@ void Die(ImDrawList* dl, const Table& t, V3 at, const M3& r, float a, float glow
     }
     Silhouette(dl, hull, Col(52, 5, 13, a));
     static std::vector<ImU32> body, sheen;
+    static std::vector<RimPt> rim;
+    rim.clear();
     for (int f = 0; f < 6; ++f) {
         const V3 fn = r * out[f];
         body.resize(N * N); sheen.resize(N * N);
@@ -679,25 +716,31 @@ void Die(ImDrawList* dl, const Table& t, V3 at, const M3& r, float a, float glow
             const float b = 0.30f + 0.80f * dif;
             body[k] = Col(124 * b + 96 * thru, 11 * b + 10 * thru, 21 * b + 13 * thru, a);
             const V3 h = Norm(kKey + v), h2 = Norm(kRim + v);
-            const float hot = std::pow(std::max(0.0f, Dot(nn, h)), 70.0f), wide = std::pow(std::max(0.0f, Dot(nn, h)), 9.0f), edge = std::pow(std::max(0.0f, Dot(nn, h2)), 26.0f);
+            const float turn = Ease(0.0f, 0.16f, nv);              // nothing glints where it is almost edge-on: a sliver there is only dots
+            const float hot = turn * std::pow(std::max(0.0f, Dot(nn, h)), 70.0f), wide = std::pow(std::max(0.0f, Dot(nn, h)), 9.0f), edge = turn * std::pow(std::max(0.0f, Dot(nn, h2)), 26.0f);
             sheen[k] = Col(255 * hot + 96 * wide * 0.30f + 210 * edge * 0.62f + 150 * fr * 0.5f,
                            246 * hot + 60 * wide * 0.30f + 128 * edge * 0.62f + 54 * fr * 0.5f,
                            232 * hot + 58 * wide * 0.30f + 106 * edge * 0.62f + 58 * fr * 0.5f, a);
+            const auto sum = [&](int at) { return std::min(255.0f, 0.78f * (float)((body[k] >> at) & 255) + (float)((sheen[k] >> at) & 255)); };
+            rim.push_back({ m[f].p[k], Col(sum(IM_COL32_R_SHIFT), sum(IM_COL32_G_SHIFT), sum(IM_COL32_B_SHIFT), a) });
         }
         const float ru = Rand(seed, 40 + f) * 0.4f, rv = Rand(seed, 50 + f) * 0.4f;
         m[f].Lay(dl, resin, ImVec2(ru, rv), ImVec2(0.55f, 0.55f), [&](int k) { return body[k]; });
-        if (pips) {
+        // A side seen almost edge-on shows no pips: a sliver of them is only dots.
+        const float seen = Ease(0.015f, 0.075f, Dot(fn, EyeFrom(at + fn)));
+        if (pips && seen > 0.0f) {
             const ImVec2 cs(1.0f / 6.0f, 0.2f);
             const float b = 0.60f + 0.42f * std::max(0.0f, Dot(fn, kKey)) + 0.35f * glow * Clamp01(fn.z);
-            const ImU32 pc = Col(255 * b, 246 * b, 226 * b, a);
+            const ImU32 pc = Col(255 * b, 246 * b, 226 * b, a * seen);
             m[f].Lay(dl, pips, ImVec2(f * cs.x, 0.0f), cs, [&](int) { return pc; });
             static const float warm[3] = { 255, 224, 160 };
-            Carve(dl, m[f], pips, [&](int d) { return ImVec2(f * cs.x, (d + 1) * cs.y); }, cs, Dot(kKey, r * tu[f]) * 1.1f, Dot(kKey, r * tv[f]) * 1.1f, warm, a);
+            Carve(dl, m[f], pips, [&](int d) { return ImVec2(f * cs.x, (d + 1) * cs.y); }, cs, Dot(kKey, r * tu[f]) * 1.1f, Dot(kKey, r * tv[f]) * 1.1f, warm, a * seen);
         }
         zonefx::Additive(dl, true);
         m[f].Lay(dl, 0, ImVec2(0, 0), ImVec2(0, 0), [&](int k) { return sheen[k]; });
         zonefx::Additive(dl, false);
     }
+    SoftRim(dl, rim);
 }
 
 // ── A coin ──────────────────────────────────────────────────────────────────
@@ -706,36 +749,54 @@ void Die(ImDrawList* dl, const Table& t, V3 at, const M3& r, float a, float glow
 constexpr float kCoinR = 1.62f, kCoinT = 0.105f;             // radius, half its thickness
 void Coin(ImDrawList* dl, const Table& t, V3 at, const M3& r, float a) {
     ImTextureID art = textures::GetUIScaled("fx/toss_coin", (int)(t.u * kCoinR * 2.0f * 1.35f * 2.0f));
-    constexpr int A = 72, Q = 9;
+    constexpr int A = 144, Q = 9;
     const V3 up = r * V3{ 0, 0, 1 };
     const bool heads = Dot(up, EyeFrom(at)) >= 0.0f;
     const float side = heads ? 1.0f : -1.0f;
     static std::vector<ImVec2> hull;
     hull.clear();
-    // The milled edge.
-    constexpr int M = 144;
-    ImVec2 e0[M + 1], e1[M + 1]; V3 en[M + 1];
-    for (int i = 0; i <= M; ++i) {
-        const float an = 2.0f * kPi * (float)i / M;
-        const V3 l{ std::cos(an), std::sin(an), 0.0f };
-        e0[i] = Put(t, at + r * (l * kCoinR + V3{ 0, 0, kCoinT })); e1[i] = Put(t, at + r * (l * kCoinR - V3{ 0, 0, kCoinT }));
-        en[i] = r * l;
-        hull.push_back(e0[i]); hull.push_back(e1[i]);
-    }
-    Silhouette(dl, hull, heads ? Col(150, 100, 40, a) : Col(110, 100, 92, a));
+    static std::vector<RimPt> rim;
+    rim.clear();
+    // The milled edge: a hundred and twenty rounded reeds between two narrow bevels, each
+    // reed shaded across its curve. Only the half turned to you is laid.
     {
-        const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+        constexpr int kReed = 120, kStep = 6, M = kReed * kStep;
+        static const float z[4] = { 1.0f, 0.80f, -0.80f, -1.0f }, tilt[4] = { 0.85f, 0.0f, 0.0f, -0.85f };
+        static ImU32 col[(M + 1) * 4]; static ImVec2 pt[(M + 1) * 4]; static uint8_t vis[M + 1];
         const V3 v = EyeFrom(at);
-        dl->PrimReserve(M * 6, M * 4);
-        for (int i = 0; i < M; ++i) {
-            const V3 n = en[i], ref = n * (2.0f * Dot(n, v)) - v;
-            const float reed = (i & 1) ? 0.58f : 1.0f, b = reed * (0.30f + 0.40f * std::max(0.0f, Dot(n, kKey)) + 0.75f * Room(ref));
-            const ImU32 c = Col(236 * b + 40 * (b > 1 ? b - 1 : 0), 180 * b, 94 * b, a);
-            const unsigned int k = dl->_VtxCurrentIdx;
-            dl->PrimWriteVtx(e0[i], uv, c); dl->PrimWriteVtx(e0[i + 1], uv, c); dl->PrimWriteVtx(e1[i + 1], uv, c); dl->PrimWriteVtx(e1[i], uv, c);
-            const bool vis = Dot(n, v) > -0.02f;
-            const unsigned int ix[6] = { k, k + 1, k + 2, k, k + 2, k + 3 };
-            for (int q = 0; q < 6; ++q) dl->PrimWriteIdx((ImDrawIdx)(vis ? ix[q] : k));
+        for (int i = 0; i <= M; ++i) {
+            const float an = 2.0f * kPi * (float)i / M;
+            const V3 l{ std::cos(an), std::sin(an), 0.0f }, n = r * l;
+            const float face = Dot(n, v);
+            for (int j = 0; j < 4; ++j) pt[i * 4 + j] = Put(t, at + r * (l * kCoinR + V3{ 0, 0, kCoinT * z[j] }));
+            hull.push_back(pt[i * 4]); hull.push_back(pt[i * 4 + 3]);
+            vis[i] = face > -0.03f;
+            if (!vis[i]) continue;
+            // Reeds turned away crowd together until they are finer than a pixel; there they are smoothed out.
+            const float wide = 2.0f * kPi * kCoinR * t.u / kReed * std::max(0.0f, face), cut = Ease(1.4f, 4.0f, wide), ph = 2.0f * kPi * (float)(i % kStep) / kStep;
+            const V3 along = r * V3{ -l.y, l.x, 0.0f }, ax = r * V3{ 0, 0, 1 };
+            for (int j = 0; j < 4; ++j) {
+                const float reed = tilt[j] == 0.0f ? cut : cut * 0.35f;
+                const V3 m = Norm(n + along * (0.75f * reed * std::sin(ph)) + ax * tilt[j]), ref = m * (2.0f * Dot(m, v)) - v;
+                const float groove = 1.0f - reed * 0.42f * (0.5f - 0.5f * std::cos(ph));
+                const float b = groove * (0.30f + 0.42f * std::max(0.0f, Dot(m, kKey)) + 0.75f * Room(ref)) * (tilt[j] == 0.0f ? 0.92f : 1.12f), over = std::max(0.0f, b - 1.0f);
+                col[i * 4 + j] = Col(236 * b + 40 * over, 180 * b + 60 * over, 94 * b + 90 * over, a);
+            }
+            rim.push_back({ pt[i * 4], col[i * 4] }); rim.push_back({ pt[i * 4 + 3], col[i * 4 + 3] });
+        }
+        Silhouette(dl, hull, heads ? Col(150, 100, 40, a) : Col(110, 100, 92, a));
+        int cells = 0;
+        for (int i = 0; i < M; ++i) cells += vis[i] && vis[i + 1];
+        if (cells) {
+            const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+            dl->PrimReserve(cells * 18, cells * 8);
+            for (int i = 0; i < M; ++i) {
+                if (!vis[i] || !vis[i + 1]) continue;
+                const unsigned int k = dl->_VtxCurrentIdx;
+                for (int j = 0; j < 8; ++j) dl->PrimWriteVtx(pt[i * 4 + j], uv, col[i * 4 + j]);
+                for (unsigned int j = 0; j < 3; ++j)
+                    for (const unsigned int q : { j, j + 4, j + 5, j, j + 5, j + 1 }) dl->PrimWriteIdx((ImDrawIdx)(k + q));
+            }
         }
     }
     if (!art) return;
@@ -756,6 +817,9 @@ void Coin(ImDrawList* dl, const Table& t, V3 at, const M3& r, float a) {
             const float room = Room(ref), b = std::min(1.0f, 0.34f + 0.40f * std::max(0.0f, Dot(n, kKey)) + 0.42f * room), s = std::max(0.0f, room - 0.42f) * 0.42f;
             base[k] = Col(br * b, bg * b, bb * b, a);
             sheen[k] = Col(255 * s, (heads ? 222 : 236) * s, (heads ? 164 : 255) * s, a);
+            // Its border is only the outline on the side the milled edge is hidden behind it.
+            if (j == Q && Dot(r * V3{ std::cos(an), std::sin(an), 0.0f }, v) <= 0.0f)
+                rim.push_back({ m.p[k], Col(br * b * (heads ? 0.86f : 0.75f) + 255 * s, bg * b * (heads ? 0.68f : 0.77f) + 222 * s, bb * b * (heads ? 0.38f : 0.81f) + 164 * s, a) });
         }
     const ImVec2 cs(0.2f, 0.5f);
     const float row = heads ? 0.0f : 0.5f;
@@ -768,6 +832,7 @@ void Coin(ImDrawList* dl, const Table& t, V3 at, const M3& r, float a) {
     zonefx::Additive(dl, true);
     m.Lay(dl, 0, ImVec2(0, 0), ImVec2(0, 0), [&](int k) { return sheen[k]; });
     zonefx::Additive(dl, false);
+    SoftRim(dl, rim);
 }
 
 M3 FaceUp(int v) {
@@ -791,6 +856,8 @@ namespace dfx {
 
 void TossClear() { g_throw.t = -1.0f; }
 
+void TossPreload() { for (const char* s : { "fx/toss_coin", "fx/toss_dice", "fx/toss_resin" }) textures::PreloadUIAsync(s); }
+
 void Toss(bool dice, const std::vector<int>& values, bool mine) {
     static uint32_t salt = 77u;
     salt = salt * 1664525u + 1013904223u;
@@ -813,10 +880,13 @@ void Toss(bool dice, const std::vector<int>& values, bool mine) {
 
 void DrawToss(ImDrawList* dl, float cx, float cy, float sh, float dt) {
     Throw& w = g_throw;
-    if (w.t < 0.0f) {                                        // decoded ahead, so the first throw is not a blank one
-        static bool asked = false;
-        if (!asked) { asked = true; for (const char* s : { "fx/toss_coin", "fx/toss_dice", "fx/toss_resin" }) textures::PreloadUIAsync(s); }
-        return;
+    if (w.t < 0.0f) return;
+    if (w.t == 0.0f && w.held < 0.6f) {                      // not decoded ahead (TossPreload): a moment for it, not a blank throw
+        if (w.held == 0.0f) for (const char* s : { "fx/toss_coin", "fx/toss_dice", "fx/toss_resin" })
+            if (w.dice != (s[8] == 'c')) textures::PreloadUIAsync(s, true);
+        w.held += std::max(dt, 0.001f);
+        if (!(w.dice ? textures::GetUI("fx/toss_dice") && textures::GetUI("fx/toss_resin") : textures::GetUI("fx/toss_coin") != (ImTextureID)0)) return;
+        w.held = 1.0f;
     }
     const float was = w.t;
     w.t += dt;

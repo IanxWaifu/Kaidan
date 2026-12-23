@@ -467,6 +467,7 @@ AnimHolds g_holds;
 // Advanced by MSG_BATTLE / MSG_DAMAGE_STEP_START, whichever order they arrive
 // in, and clamped at 2 so a third battle marker can't run it off the end.
 uint8_t   g_atk_stage     = 0;
+bool      g_atk_waits     = false;      // see AttackWaits()
 uint8_t   g_atk_a_con = 0, g_atk_a_loc = 0; uint32_t g_atk_a_seq = 0;
 bool      g_atk_direct = false;
 uint8_t   g_atk_t_con = 0, g_atk_t_loc = 0; uint32_t g_atk_t_seq = 0;
@@ -555,31 +556,40 @@ static float PaceSeconds(uint8_t type) {
 // hold after every one they would go one by one; taken as a run they go in the same
 // frame, as one event. What comes after the run is set aside until the run has been seen.
 #if defined(KAIDAN_HAVE_OCGCORE)
+// A card sent from a Deck or the Extra Deck to a Graveyard or banished pile, and not as material.
+static bool OffTheDeck(uint8_t from, uint8_t to, uint32_t why) {
+    return (from == LOCATION_DECK || from == LOCATION_EXTRA) && (to == LOCATION_GRAVE || to == LOCATION_REMOVED) && !(why & REASON_MATERIAL);
+}
 struct NextBuffer { bool full = false; int status = 0; std::vector<uint8_t> bytes; };
 NextBuffer               g_set_aside;
 int                      g_run_count = 0;                // cards in the run so far, 0 = none under way
 std::chrono::steady_clock::time_point g_run_at{};        // when its last one went
-// Nothing worth watching in it but cards on the field being destroyed by an effect.
-static bool DestroyedByEffect(const uint8_t* m, uint32_t len) {
-    bool any = false;
+int                      g_run_kind = 0;                 // see RunKind
+// Nothing worth watching in it but cards that go together, all for the same reason.
+static int RunKindOf(const uint8_t* m, uint32_t len, int* cards) {
+    int kind = 0, n_cards = 0;
     auto u32 = [](const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; };
     for (uint32_t at = 0; at + 5 <= len; ) {
         const uint32_t n = u32(m + at);
-        if (n == 0 || n > len - at - 4) return false;
+        if (n == 0 || n > len - at - 4) return 0;
         const uint8_t* b = m + at + 4;                       // type, code 4, from: con loc seq4 pos4, to: con loc seq4 pos4, reason 4
         at += 4 + n;
         if (b[0] == MSG_MOVE) {
-            if (n < 29) return false;
+            if (n < 29) return 0;
             const uint8_t from = b[6], to = b[16];
             const uint32_t why = u32(b + 25);
-            if ((from != LOCATION_MZONE && from != LOCATION_SZONE) || to == LOCATION_MZONE || to == LOCATION_SZONE || (to & 0x80)) return false;
-            if (!(why & REASON_DESTROY) || !(why & REASON_EFFECT) || (why & REASON_BATTLE)) return false;
-            any = true;
-        } else if (PaceSeconds(b[0]) > 0.0f || (b[0] >= 10 && b[0] <= 26) || (b[0] >= MSG_ANNOUNCE_RACE && b[0] <= MSG_ANNOUNCE_NUMBER)) return false;
+            int k = 0;
+            if ((from == LOCATION_MZONE || from == LOCATION_SZONE) && to != LOCATION_MZONE && to != LOCATION_SZONE && !(to & 0x80) &&
+                (why & REASON_DESTROY) && (why & REASON_EFFECT) && !(why & REASON_BATTLE)) k = 1;
+            else if (OffTheDeck(from, to, why)) k = 2;
+            if (!k || (kind && kind != k)) return 0;
+            kind = k; ++n_cards;
+        } else if (PaceSeconds(b[0]) > 0.0f || (b[0] >= 10 && b[0] <= 26) || (b[0] >= MSG_ANNOUNCE_RACE && b[0] <= MSG_ANNOUNCE_NUMBER)) return 0;
     }
-    return any;
+    if (cards) *cards = n_cards;
+    return kind;
 }
-static float RunHold(int n) { return n < 2 ? PaceSeconds(MSG_MOVE) : n == 2 ? 0.50f : 0.80f; }
+static float RunHold(int n, int kind) { return kind == 2 ? MillTime(n) * g_holds.mill : n < 2 ? PaceSeconds(MSG_MOVE) : n == 2 ? 0.50f : 0.80f; }
 #endif
 // Hold the duel at least this long after the messages at hand.
 static void HoldFor(float s) {
@@ -1871,6 +1881,7 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_attack_id = 0;
     g_attack_stop_id = 0;
     g_atk_stage = 0;
+    g_atk_waits = false;
     g_awaiting_chain = false;
     g_chain_seat = -1;
     g_chain_options.clear();
@@ -2975,13 +2986,14 @@ void ChooseEndPhaseFromBattle() {
 // ── Attack-announcement accessors ────────────────────────────────────────────
 uint32_t AttackAnimId() { return g_attack_id; }
 uint8_t  AttackStage()  { return g_atk_stage; }
+bool     AttackWaits()  { return g_atk_waits; }
 uint32_t AttackStoppedId() { return g_attack_stop_id; }
 void     SetAnimHolds(const AnimHolds& h) { g_holds = h; }
-bool     IsDestruction(const uint8_t* bytes, uint32_t len) {
+int      RunKind(const uint8_t* bytes, uint32_t len, int* cards) {
 #if defined(KAIDAN_HAVE_OCGCORE)
-    return DestroyedByEffect(bytes, len);
+    return RunKindOf(bytes, len, cards);
 #else
-    (void)bytes; (void)len; return false;
+    (void)bytes; (void)len; (void)cards; return 0;
 #endif
 }
 bool CurrentAttack(AttackAnim& out) {
@@ -3316,7 +3328,10 @@ void DevFxAttack(int con, int seq, int target_seq) {
     g_atk_direct = target_seq < 0;
     g_atk_t_con = (uint8_t)(1 - con); g_atk_t_loc = 0x04; g_atk_t_seq = target_seq < 0 ? 0u : (uint32_t)target_seq;
 }
-void DevFxAttackStep() { g_atk_stage = 1; g_attack_active = false; }
+void DevFxReveal(int con, int loc, const std::vector<uint32_t>& codes) { g_reveal_codes = codes; g_reveal_con = (uint8_t)con; g_reveal_loc = (uint8_t)loc; ++g_reveal_id; }
+void DevFxConfirm(int con, int loc, int seq, uint32_t code) { g_confirm_reveals.assign(1, { (uint8_t)con, (uint8_t)loc, (uint32_t)seq, code }); ++g_confirm_id; }
+void DevFxDeckTop(int con, uint32_t code) { g_deck_top_code[con & 1] = code; }
+void DevFxAttackStep() { g_atk_waits = false; g_atk_stage = 1; g_attack_active = false; }
 void DevFxAttackStop() { g_atk_stage = 0; g_attack_active = false; g_attack_stop_id = g_attack_id; }
 void DevFxEquip(const TargetPair& p) { g_equips.push_back(p); g_new_equips.push_back(p); }
 void DevFxTarget(const std::vector<TargetRef>& t) { g_target_cards = t; ++g_target_id; }
@@ -3684,6 +3699,7 @@ constexpr uint32_t kActSafeBattle  = 0x10, kActSafeBattleIf = 0x40;   // KACT_SA
 constexpr uint32_t kActSafeEffect  = 0x20, kActSafeEffectIf = 0x80;   // KACT_SAFE_EFFECT(_IF)
 constexpr uint32_t kActImmune      = 0x100, kActImmuneIf = 0x200;     // KACT_IMMUNE(_IF)
 constexpr uint32_t kActNoAttack    = 0x400, kActNoEffects = 0x800;    // KACT_NO_ATTACK, KACT_NO_EFFECTS
+constexpr uint32_t kActPierce      = 0x1000, kActOddDamage = 0x2000;  // KACT_PIERCE, KACT_ODD_DAMAGE
 #if defined(KAIDAN_HAVE_OCGCORE)
 static_assert(kActSetTurnLock == KACT_SET_TURN_LOCK, "KACT_SET_TURN_LOCK drifted from the core");
 static_assert(kActCannotAct   == KACT_CANNOT_ACT,    "KACT_CANNOT_ACT drifted from the core");
@@ -3692,6 +3708,7 @@ static_assert(kActPresent     == KACT_PRESENT,       "KACT_PRESENT drifted from 
 static_assert(kActSafeBattle  == KACT_SAFE_BATTLE && kActSafeBattleIf == KACT_SAFE_BATTLE_IF, "KACT_SAFE_BATTLE drifted from the core");
 static_assert(kActSafeEffect  == KACT_SAFE_EFFECT && kActSafeEffectIf == KACT_SAFE_EFFECT_IF, "KACT_SAFE_EFFECT drifted from the core");
 static_assert(kActImmune      == KACT_IMMUNE && kActImmuneIf == KACT_IMMUNE_IF, "KACT_IMMUNE drifted from the core");
+static_assert(kActPierce      == KACT_PIERCE && kActOddDamage == KACT_ODD_DAMAGE, "KACT_PIERCE drifted from the core");
 static_assert(kActNoAttack    == KACT_NO_ATTACK && kActNoEffects == KACT_NO_EFFECTS, "KACT_NO_ATTACK drifted from the core");
 static_assert((int)duel::ELOC_MZONE == LOCATION_MZONE, "ELOC_MZONE drifted from the core");
 static_assert((int)duel::ELOC_SZONE == LOCATION_SZONE, "ELOC_SZONE drifted from the core");
@@ -3724,6 +3741,8 @@ static_assert((int)duel::ELOC_SZONE == LOCATION_SZONE, "ELOC_SZONE drifted from 
 int SafeFromBattle(uint32_t k)  { return (k & kActSafeBattle) ? 2 : (k & kActSafeBattleIf) ? 1 : 0; }
 int SafeFromEffects(uint32_t k) { return (k & kActSafeEffect) ? 2 : (k & kActSafeEffectIf) ? 1 : 0; }
 int UnaffectedByEffects(uint32_t k) { return (k & kActImmune) ? 2 : (k & kActImmuneIf) ? 1 : 0; }
+bool Pierces(uint32_t k)            { return (k & kActPierce) != 0; }
+bool OddBattleDamage(uint32_t k)    { return (k & kActOddDamage) != 0; }
 bool HeldFromAttacking(uint32_t k)  { return (k & kActNoAttack) != 0; }
 bool HeldFromEffects(uint32_t k)    { return (k & kActNoEffects) != 0; }
 bool ActivationBlockedAt(uint8_t location, uint32_t sequence, uint8_t controller) {
@@ -5031,10 +5050,12 @@ void Process() {
             status = OCG_DuelProcess(g_duel);
             msg = OCG_DuelGetMessage(g_duel, &len);
         }
-        const bool in_run = msg && len && g_holds.together && DestroyedByEffect((const uint8_t*)msg, len);
-        if (msg && len && !in_run && g_run_count > 0) {
+        int run_cards = 0;
+        const int  run_kind = msg && len ? RunKindOf((const uint8_t*)msg, len, &run_cards) : 0;
+        const bool in_run = (run_kind == 1 && g_holds.together) || (run_kind == 2 && g_holds.mill > 0.0f);
+        if (msg && len && g_run_count > 0 && (!in_run || run_kind != g_run_kind)) {
             // The run is over: let it be seen before going on.
-            const float left = RunHold(g_run_count) - std::chrono::duration<float>(std::chrono::steady_clock::now() - g_run_at).count();
+            const float left = RunHold(g_run_count, g_run_kind) - std::chrono::duration<float>(std::chrono::steady_clock::now() - g_run_at).count();
             g_run_count = 0;
             if (left > 0.02f) {
                 g_set_aside.bytes.assign((const uint8_t*)msg, (const uint8_t*)msg + len);
@@ -5094,10 +5115,11 @@ void Process() {
             int count = 0;
             // Play the "destroyed" cue at most once per message buffer so a board
             // wipe (many MSG_MOVE in one buffer) doesn't stack overlapping copies.
-            bool sfx_destroyed = in_run && g_run_count > 0;      // ...and once for cards destroyed together
+            bool sfx_destroyed = run_kind == 1 && in_run && g_run_count > 0;      // ...and once for cards destroyed together
             // Play the "set" cue at most once per buffer, whether it came via MSG_SET
             // (hand Set) or a face-down MoveToField (which only sends MSG_MOVE).
             bool sfx_set = false;
+            int  milled = 0;                                     // cards this buffer has sent off a Deck
             // Bitmask of MDuel summon stingers already fired in this buffer, one
             // bit per sfx::SummonKind. A Pendulum Summon emits one MSG_SPSUMMONING
             // PER monster in a single buffer, so up to five copies of the ~1.7s
@@ -5208,6 +5230,11 @@ void Process() {
                 // buffer asked for, so e.g. a phase change holds longer than a move.
                 {
                     float pd = PaceSeconds(type);
+                    if (type == MSG_DAMAGE_STEP_START) {
+                        const auto* tc = g_attack_active && !g_atk_direct && g_holds.set_first ? duel::FieldCard(g_atk_t_con, g_atk_t_loc & 0x7F, (int)g_atk_t_seq) : nullptr;
+                        g_atk_waits = tc && tc->id && !tc->face_up;
+                        if (g_atk_waits) pd = 0.0f;                  // the room is given when it is struck
+                    }
                     if (pd > 0.0f) {
                         g_pace_armed = true;
                         if (pd > g_pace_dur) g_pace_dur = pd;
@@ -5477,6 +5504,7 @@ void Process() {
                     g_attack_id++;
                     g_opp_act_for[1u - ((unsigned)acon & 1u)] = true;   // their attack, your window
                     g_atk_stage = 0;          // declared — battle hasn't stepped yet
+                    g_atk_waits = false;
                     g_in_damage_step = false; // ...and no damage window open yet
                     sfx::Play(sfx::Id::Attack);
                     ELOG("[engine]     ATTACK: con%u %02X[seq%u] -> %s con%u %02X[seq%u] (anim #%u)\n",
@@ -5488,10 +5516,9 @@ void Process() {
                     // calculated", and their ORDER is a core implementation detail
                     // we deliberately don't depend on: whichever lands first opens
                     // the battle step (the attacker starts its lunge), the second
-                    // opens the damage step (contact). Payloads aren't read — the
-                    // 4-byte length prefix on every message means an unparsed body
-                    // is skipped safely, and the ATK/DEF values MSG_BATTLE carries
-                    // are already tracked from MSG_UPDATE_DATA.
+                    // opens the damage step (contact). MSG_BATTLE also says what
+                    // the two are fighting with, which nothing else has told us yet
+                    // of a monster that has only just been turned up.
                     if (g_attack_active && g_atk_stage < 2) g_atk_stage++;
                     // The damage window keys off the NAMED marker rather than off
                     // g_atk_stage, because a direct attack never sends MSG_BATTLE
@@ -5500,6 +5527,16 @@ void Process() {
                     // dealt. MSG_DAMAGE_STEP_START means the damage step either
                     // way, whichever order the two markers arrive in.
                     if (type == MSG_DAMAGE_STEP_START) g_in_damage_step = true;
+                    if (type == (g_atk_waits ? MSG_BATTLE : MSG_DAMAGE_STEP_START) && (g_atk_waits || g_holds.blow > 0.0f)) HoldFor(PaceSeconds(MSG_DAMAGE_STEP_START) + g_holds.blow);     // the winning blow waits a beat before it falls
+                    if (type == MSG_BATTLE)
+                        for (int k = 0; k < 2; ++k) {            // attacker, then target: place(10), ATK, DEF, destroyed
+                            const uint8_t  con = pr.u8(), loc = pr.u8();
+                            const uint32_t seq = pr.u32();
+                            pr.u32();
+                            const uint32_t atk = pr.u32(), def = pr.u32();
+                            pr.u8();
+                            if ((loc & 0x7F) == 0x04) duel::EngineSetBattleStats(con & 1, (int)seq, (int)atk, (int)def);
+                        }
                     ELOG("[engine]     %s: attack stage -> %u\n",
                          type == MSG_BATTLE ? "BATTLE" : "DAMAGE_STEP_START",
                          (unsigned)g_atk_stage);
@@ -5686,6 +5723,7 @@ void Process() {
                         g_pace_armed = true;
                         if (kBattleDestroyHold > g_pace_dur) g_pace_dur = kBattleDestroyHold;
                     }
+                    if (OffTheDeck(ploc, cloc, reason)) HoldFor(MillTime(++milled) * g_holds.mill);
                     // A face-down card landing on the field from OFF the field is a Set.
                     // MSG_SET already covers hand Sets; effect MoveToField only emits this
                     // MOVE, so cue the "set" sound here too (once per buffer, and never
@@ -7524,7 +7562,7 @@ void Process() {
                     g_reveal_loc = (type == MSG_CONFIRM_EXTRATOP) ? 0x40 : 0x01;
                     g_reveal_title = (type == MSG_CONFIRM_DECKTOP) ? "Revealed from Deck"
                                                                    : "Revealed from Extra Deck";
-                    if (!g_reveal_codes.empty()) g_reveal_id++;
+                    if (!g_reveal_codes.empty()) { g_reveal_id++; HoldFor(RevealTime(std::min((int)g_reveal_codes.size(), kRevealMax)) * g_holds.show); }
                     ELOG("[engine]     %s: %u card(s)\n",
                          type==MSG_CONFIRM_DECKTOP?"CONFIRM_DECKTOP":"CONFIRM_EXTRATOP", rvcount);
                 } else if (type == MSG_CONFIRM_CARDS) {
@@ -7603,10 +7641,11 @@ void Process() {
                             ++skipped;   // hand/GY/banished/etc. — no visual, by design
                         }
                     }
-                    if (!g_confirm_reveals.empty()) g_confirm_id++;   // in-place flip
+                    if (!g_confirm_reveals.empty()) { g_confirm_id++; HoldFor(kConfirmTime * g_holds.show); }     // in-place flip
                     if (!g_reveal_codes.empty()) {                    // one-by-one from the pile
                         g_reveal_title = "Revealed Cards";
                         g_reveal_id++;
+                        HoldFor(RevealTime(std::min((int)g_reveal_codes.size(), kRevealMax)) * g_holds.show);
                     }
                     ELOG("[engine]     CONFIRM_CARDS: %u card(s) (%zu flip, %zu strip, %u skipped)\n",
                          rvcount, g_confirm_reveals.size(), g_reveal_codes.size(), skipped);
@@ -7969,7 +8008,7 @@ void Process() {
         // action led straight into a player prompt (AWAITING) the prompt is itself
         // the pause, and re-entering the core before the player responds is unsafe.
         if (in_run) {                           // no hold yet: more may be going with it
-            ++g_run_count; g_run_at = std::chrono::steady_clock::now();
+            g_run_count += run_cards; g_run_kind = run_kind; g_run_at = std::chrono::steady_clock::now();
             g_pace_armed = false; g_pace_dur = 0.0f;
         }
         if (g_pace_armed) {

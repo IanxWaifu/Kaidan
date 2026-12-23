@@ -317,7 +317,11 @@ uint64_t RecordOps(VkCommandBuffer cmd) {
     return token;
 }
 
+// Token 0 is a one-shot that recorded no uploads. It must name nothing: 0 is
+// also the serial of a chunk still waiting to be recorded, and stamping that one
+// let it be reused or freed with its uploads still queued.
 void Resolve(uint64_t token, uint64_t serial) {
+    if (!token) return;
     for (auto& c : chunks)
         if (c.serial == token) c.serial = serial;
 }

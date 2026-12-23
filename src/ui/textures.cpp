@@ -46,6 +46,10 @@
   // a miss can never break the build.
   #include <zlib.h>
 #endif
+#include <array>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <cstdlib>
 #include <cstring>
 #include <atomic>            // thumbnail-cache counters, bumped on workers
@@ -153,7 +157,10 @@ inline uint64_t ScaledKey(uint32_t card_id, int bucket) {
 // 12MB rather than the 48MB this first shipped with. 48 was sized as "how much
 // can we afford", which is the wrong question; 12 is "comfortably more than the
 // board can show", which is the right one.
-constexpr size_t   kScaledBudget = 12u << 20;
+constexpr size_t   kScaledBudget = 16u << 20;
+// The height a card's face is shrunk to for being drawn `want_h` tall: 64 px steps, and at
+// least a fifth larger, because the sampler softens a copy that is no bigger than the card.
+inline int CardBucket(int want_h) { return std::min(8192, std::max(64, ((want_h * 6 / 5 + 63) / 64) * 64)); }
 constexpr uint32_t kScaledIdleFrames = 600;   // ~10s at 60fps before a variant is cold
 constexpr uint32_t kScaledSweepEvery = 120;   // ~2s between sweeps
 
@@ -171,6 +178,7 @@ inline void ScaledUncharge(const ScaledTex& s) {
     ctr = (ctr >= b) ? ctr - b : 0;
 }
 uint32_t g_tex_frame    = 0;    // frames since start, for the sweep interval
+uint32_t g_ui_stamp     = 1;    // moves whenever a named sprite is published or freed
 uint32_t g_tex_now_ms   = 0;    // SDL_GetTicks at the top of this frame
 float    g_scaled_for_h = 0.0f; // window height the live variants were sized for
 // Last frame each external image was asked for. See GetExternal's eviction.
@@ -683,6 +691,72 @@ bool ResampleAreaRGBA(std::vector<unsigned char>& px, int& w, int& h,
     return true;
 }
 
+// The same job done finely, for a picture made of line work: a card back. A plain average
+// softens thin lines, so this weighs the texels by distance (Lanczos, three lobes), rows first
+// and then columns. Alpha-weighted and shrink-only, like the one above.
+bool ResampleFineRGBA(std::vector<unsigned char>& px, int& w, int& h, int tw, int th) {
+    if (tw <= 0 || th <= 0 || tw >= w || th >= h || px.size() < (size_t)w * h * 4) return false;
+    struct Taps { int first = 0; std::vector<float> k; };
+    auto taps = [](int n, int m) {
+        std::vector<Taps> out((size_t)m);
+        const float s = (float)n / (float)m, r = 3.0f * s;
+        for (int i = 0; i < m; ++i) {
+            const float c = ((float)i + 0.5f) * s;
+            const int a = std::max(0, (int)std::floor(c - r)), b = std::min(n, (int)std::ceil(c + r));
+            Taps& t = out[(size_t)i];
+            t.first = a; t.k.resize((size_t)(b - a));
+            float sum = 0.0f;
+            for (int j = a; j < b; ++j) {
+                const float x = std::fabs(((float)j + 0.5f - c) / s) * 3.14159265f;
+                const float v = x < 1e-4f ? 1.0f : x >= 3.0f * 3.14159265f ? 0.0f : 3.0f * std::sin(x) * std::sin(x / 3.0f) / (x * x);
+                t.k[(size_t)(j - a)] = v; sum += v;
+            }
+            for (float& v : t.k) v /= sum;
+        }
+        return out;
+    };
+    const std::vector<Taps> tx = taps(w, tw), ty = taps(h, th);
+    std::vector<float> mid((size_t)tw * h * 4), row((size_t)w * 4), acc((size_t)tw * 4);
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* s = &px[(size_t)y * w * 4];
+        for (int x = 0; x < w; ++x, s += 4) {
+            const float a = (float)s[3] / 255.0f;
+            row[(size_t)x * 4] = s[0] * a; row[(size_t)x * 4 + 1] = s[1] * a; row[(size_t)x * 4 + 2] = s[2] * a; row[(size_t)x * 4 + 3] = s[3];
+        }
+        float* d = &mid[(size_t)y * tw * 4];
+        for (int x = 0; x < tw; ++x, d += 4) {
+            const float* p = &row[(size_t)tx[(size_t)x].first * 4];
+#if defined(_M_X64) || defined(__SSE2__)
+            __m128 c = _mm_setzero_ps();
+            for (const float k : tx[(size_t)x].k) { c = _mm_add_ps(c, _mm_mul_ps(_mm_set1_ps(k), _mm_loadu_ps(p))); p += 4; }
+            _mm_storeu_ps(d, c);
+#else
+            float c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+            for (const float k : tx[(size_t)x].k) { c0 += k * p[0]; c1 += k * p[1]; c2 += k * p[2]; c3 += k * p[3]; p += 4; }
+            d[0] = c0; d[1] = c1; d[2] = c2; d[3] = c3;
+#endif
+        }
+    }
+    std::vector<unsigned char> out((size_t)tw * th * 4);
+    for (int y = 0; y < th; ++y) {
+        std::fill(acc.begin(), acc.end(), 0.0f);
+        const Taps& t = ty[(size_t)y];
+        for (size_t j = 0; j < t.k.size(); ++j) {
+            const float k = t.k[j]; const float* s = &mid[((size_t)t.first + j) * tw * 4];
+            for (size_t i = 0; i < acc.size(); ++i) acc[i] += k * s[i];
+        }
+        unsigned char* d = &out[(size_t)y * tw * 4];
+        for (int x = 0; x < tw; ++x, d += 4) {
+            const float* s = &acc[(size_t)x * 4], a = std::min(255.0f, std::max(0.0f, s[3]));
+            for (int c = 0; c < 3; ++c) d[c] = a < 0.5f ? 0 : (unsigned char)(std::min(255.0f, std::max(0.0f, s[c] * 255.0f / a)) + 0.5f);
+            d[3] = (unsigned char)(a + 0.5f);
+        }
+    }
+    px.swap(out);
+    w = tw; h = th;
+    return true;
+}
+
 // Turn the outermost texel of an RGBA image into a zero-alpha copy of itself.
 //
 // This is edge antialiasing for rotated cards, and it has to live in the texture
@@ -1090,7 +1164,7 @@ float UiLoadScale(const std::string& key) {
 constexpr int         kThumbMaxBucket = 512;          // taller than this is not a thumbnail
 constexpr uint64_t    kThumbDiskCap   = 400ull << 20; // folder ceiling
 constexpr uint32_t    kThumbMagic     = 0x3148544Bu;  // "KTH1"
-constexpr uint32_t    kThumbVersion   = 1;
+constexpr uint32_t    kThumbVersion   = 2;            // 2: finely shrunk, not averaged
 constexpr const char* kThumbDir       = "cache/thumbs";
 
 struct ThumbFileHeader {
@@ -1352,12 +1426,47 @@ void ThumbDiskStore(uint32_t id, int bucket, const ThumbStamp& st,
     ThumbDiskAccount((uint64_t)sizeof(hd) + n);
 }
 
+// Read a picture. "one.png|two.png" is the second laid over the first, at the first's size (a card
+// cover and its band). CPU only, any thread.
+SDL_Surface* LoadPicture(const std::string& path) {
+    const size_t cut = path.find('|');
+    if (cut == std::string::npos) return IMG_Load(path.c_str());
+    auto rgba = [](const std::string& p) {
+        SDL_Surface* s = IMG_Load(p.c_str());
+        SDL_Surface* c = s ? SDL_ConvertSurfaceFormat(s, SDL_PIXELFORMAT_ABGR8888, 0) : nullptr;
+        if (s) SDL_FreeSurface(s);
+        return c;
+    };
+    SDL_Surface* under = rgba(path.substr(0, cut));
+    SDL_Surface* over  = under ? rgba(path.substr(cut + 1)) : nullptr;
+    if (over && over->w > 1 && over->h > 1 && under->w > 1 && under->h > 1) {
+        const float sx = (float)(over->w - 1) / (float)(under->w - 1), sy = (float)(over->h - 1) / (float)(under->h - 1);
+        for (int y = 0; y < under->h; ++y) {
+            const float fy = (float)y * sy; const int y0 = std::min((int)fy, over->h - 2); const float ky = fy - (float)y0;
+            const unsigned char *r0 = (const unsigned char*)over->pixels + (size_t)y0 * over->pitch, *r1 = r0 + over->pitch;
+            unsigned char* to = (unsigned char*)under->pixels + (size_t)y * under->pitch;
+            for (int x = 0; x < under->w; ++x, to += 4) {
+                const float fx = (float)x * sx; const int x0 = std::min((int)fx, over->w - 2); const float kx = fx - (float)x0;
+                const unsigned char *p[4] = { r0 + x0 * 4, r0 + x0 * 4 + 4, r1 + x0 * 4, r1 + x0 * 4 + 4 };
+                const float w[4] = { (1 - kx) * (1 - ky) * p[0][3], kx * (1 - ky) * p[1][3], (1 - kx) * ky * p[2][3], kx * ky * p[3][3] };
+                const float a = (w[0] + w[1] + w[2] + w[3]) / 255.0f;
+                if (a <= 0.0f) continue;
+                for (int c = 0; c < 3; ++c)
+                    to[c] = (unsigned char)std::min(255.0f, (w[0] * p[0][c] + w[1] * p[1][c] + w[2] * p[2][c] + w[3] * p[3][c]) / 255.0f + (float)to[c] * (1.0f - a) + 0.5f);
+                to[3] = (unsigned char)std::min(255.0f, a * 255.0f + (float)to[3] * (1.0f - a) + 0.5f);
+            }
+        }
+    }
+    if (over) SDL_FreeSurface(over);
+    return under;
+}
+
 // Decode an image file to tightly packed RGBA. CPU only, any thread. The same
 // three steps the async worker performs inline; kept separate so the thumbnail
 // workers do not have to go through an AsyncJob to get pixels.
 bool DecodeFileRGBA(const std::string& path, std::vector<unsigned char>& px,
                     int& w, int& h) {
-    SDL_Surface* surf = IMG_Load(path.c_str());
+    SDL_Surface* surf = LoadPicture(path);
     if (!surf) return false;
     SDL_Surface* conv = SDL_ConvertSurfaceFormat(surf, SDL_PIXELFORMAT_ABGR8888, 0);
     SDL_FreeSurface(surf);
@@ -1400,7 +1509,7 @@ bool ThumbProduce(uint32_t card, int bucket, std::vector<unsigned char>* out,
         if (tw < 1) tw = 1;
         // Refuses to upscale: artwork already at or under the bucket has no
         // thumbnail, and the caller falls back to the full image for it.
-        ok = ResampleAreaRGBA(px, sw, sh, tw, bucket);
+        ok = ResampleFineRGBA(px, sw, sh, tw, bucket);
     }
     if (!ok) { if (!warm) g_ts_fails.fetch_add(1); return false; }
     FadeEdgeAlpha(px, sw, sh);                         // identical to the variant job
@@ -1924,6 +2033,7 @@ struct AsyncJob {
     // `key`, which is already "name@bucket" — the same slot GetUIScaled reads.
     int      scale_bucket = 0;
     uint32_t scale_card   = 0;
+    bool     scale_plain  = false;       // leave its outline as it is (no FadeEdgeAlpha)
     uint32_t closeup_id = 0;             // nonzero → close-up art: resolve from the
                                          // Closeup index, bake the outline, publish
                                          // into g_cu_cache (takes precedence over
@@ -2010,12 +2120,24 @@ constexpr const char* kBadges[] = {"icons/log_you", "icons/log_opponent", "icons
 constexpr int kBadgeSize = 128, kCell = kBadgeSize + 2;
 constexpr int kAtlasW = kCell * 3, kAtlasH = kCell * 2;
 
-// Pack the original RGBA pixels on a decode worker. Duplicate the border so
-// bilinear samples at each edge match an individually clamped texture.
+// "icons/log_atlas", or "icons/log_atlas@18" for the same six at the 18 pixels they are drawn at.
+bool IsBadgeAtlas(const std::string& key) {
+    constexpr size_t n = sizeof(kBadgeAtlas) - 1;
+    return key.compare(0, n, kBadgeAtlas) == 0 && (key.size() == n || key[n] == '@');
+}
+int BadgeAtlasPx(const std::string& key) {
+    const size_t at = key.find('@');
+    const int px = at == std::string::npos ? kBadgeSize : std::atoi(key.c_str() + at + 1);
+    return px >= 4 && px < kBadgeSize ? px : kBadgeSize;
+}
+
+// Pack the badges on a decode worker, each finely shrunk to the size asked for. Duplicate the
+// border so bilinear samples at each edge match an individually clamped texture.
 bool BuildBadgeAtlas(AsyncJob& job) {
-    job.w = kAtlasW;
-    job.h = kAtlasH;
-    job.pixels.resize(kAtlasW * kAtlasH * 4);
+    const int size = BadgeAtlasPx(job.key), cell = size + 2;
+    job.w = cell * 3;
+    job.h = cell * 2;
+    job.pixels.resize((size_t)job.w * job.h * 4);
     for (int i = 0; i < 6; ++i) {
         const auto path = FindUIFile(kBadges[i]);
         SDL_Surface* src = path.empty() ? nullptr : IMG_Load(path.c_str());
@@ -2024,15 +2146,20 @@ bool BuildBadgeAtlas(AsyncJob& job) {
             ? SDL_ConvertSurfaceFormat(src, SDL_PIXELFORMAT_ABGR8888, 0) : nullptr;
         SDL_FreeSurface(src);
         if (!rgba) return false;
-        for (int y = 0; y < kCell; ++y) {
-            const int sy = y == 0 ? 0 : (y == kCell-1 ? kBadgeSize-1 : y-1);
-            auto* row = static_cast<unsigned char*>(rgba->pixels) + sy * rgba->pitch;
-            auto* dst = job.pixels.data() + ((i/3*kCell+y)*kAtlasW + i%3*kCell)*4;
-            std::memcpy(dst, row, 4);
-            std::memcpy(dst+4, row, kBadgeSize*4);
-            std::memcpy(dst+4*(kCell-1), row+4*(kBadgeSize-1), 4);
-        }
+        std::vector<unsigned char> px((size_t)kBadgeSize * kBadgeSize * 4);
+        for (int y = 0; y < kBadgeSize; ++y)
+            std::memcpy(&px[(size_t)y * kBadgeSize * 4], static_cast<unsigned char*>(rgba->pixels) + y * rgba->pitch, kBadgeSize * 4);
         SDL_FreeSurface(rgba);
+        int w = kBadgeSize, h = kBadgeSize;
+        if (size < kBadgeSize && !ResampleFineRGBA(px, w, h, size, size)) return false;
+        for (int y = 0; y < cell; ++y) {
+            const int sy = y == 0 ? 0 : (y == cell-1 ? size-1 : y-1);
+            const unsigned char* row = &px[(size_t)sy * size * 4];
+            auto* dst = job.pixels.data() + ((size_t)(i/3*cell+y)*job.w + i%3*cell)*4;
+            std::memcpy(dst, row, 4);
+            std::memcpy(dst+4, row, size*4);
+            std::memcpy(dst+4*(cell-1), row+4*(size-1), 4);
+        }
     }
     return true;
 }
@@ -2136,7 +2263,7 @@ void AsyncWorkerMain() {
                 g_ts_hits.fetch_add(1);
             }
         }
-        if (job->key == kBadgeAtlas) {
+        if (IsBadgeAtlas(job->key)) {
             job->failed = !BuildBadgeAtlas(*job);
         } else if (job->path.empty()) {
             job->failed = true;
@@ -2144,7 +2271,7 @@ void AsyncWorkerMain() {
             // job->pixels / w / h are the finished variant; nothing left to do.
         } else {
             // Decode + convert + tight-pack. CPU only — no GL on this thread.
-            SDL_Surface* surf = IMG_Load(job->path.c_str());
+            SDL_Surface* surf = LoadPicture(job->path);
             if (surf) {
                 SDL_Surface* conv = SDL_ConvertSurfaceFormat(surf, SDL_PIXELFORMAT_ABGR8888, 0);
                 SDL_FreeSurface(surf);
@@ -2182,8 +2309,8 @@ void AsyncWorkerMain() {
                         int th = job->scale_bucket;
                         int tw = (int)((int64_t)job->w * th / job->h);
                         if (tw < 1) tw = 1;
-                        if (ResampleAreaRGBA(job->pixels, job->w, job->h, tw, th)) {
-                            FadeEdgeAlpha(job->pixels, job->w, job->h);
+                        if (ResampleFineRGBA(job->pixels, job->w, job->h, tw, th)) {
+                            if (!job->scale_plain) FadeEdgeAlpha(job->pixels, job->w, job->h);
                             // Keep the result, so this decode is the last one
                             // this card ever needs at this size.
                             if (thumb_stamped) {
@@ -2344,6 +2471,7 @@ void PublishJob(AsyncJob* job, GLuint tex) {
         }
     }
     else {
+        ++g_ui_stamp;
         // Free whatever this replaces before overwriting it.
         //
         // This branch used to assign straight over the entry, which is safe only
@@ -2377,6 +2505,9 @@ void PublishJob(AsyncJob* job, GLuint tex) {
 size_t g_upload_budget = 10u << 20;
 constexpr size_t kUploadBudgetMax = 10u << 20;
 constexpr size_t kUploadBudgetMin =  1u << 20;
+// A large picture goes over in pieces, with a look at the clock between them: handed over
+// whole, 8MB held a frame up for 10 ms in the middle of a duel.
+constexpr size_t kUploadSlice     =  2u << 20;
 
 // Reported to the [perf] line and reset with it — see textures.hpp's UploadStats
 // comment for what each half is meant to distinguish. Only ever touched from the
@@ -2422,7 +2553,7 @@ constexpr double kSyncLoudMs = 4.0;
 GLuint LoadAndUploadSync(const char* path, int& w, int& h,
                          bool* out_file_ok = nullptr) {
     const Uint64 pc = SDL_GetPerformanceCounter();
-    SDL_Surface* surf = path ? IMG_Load(path) : nullptr;
+    SDL_Surface* surf = path ? LoadPicture(path) : nullptr;
     if (out_file_ok) *out_file_ok = (surf != nullptr);
     GLuint id = 0;
     if (surf) {
@@ -2588,7 +2719,7 @@ void PumpAsyncUploads() {
                 adapt.pc0 = SDL_GetPerformanceCounter();
                 adapt.start = budget;
                 const size_t row_bytes = (size_t)job->w * 4;
-                int rows = (int)(budget / row_bytes);
+                int rows = (int)(std::min(budget, kUploadSlice) / row_bytes);
                 if (rows < 1) rows = 1;   // always make progress
                 int todo = job->h - job->rows_done;
                 if (todo > rows) todo = rows;
@@ -2630,8 +2761,8 @@ void PumpAsyncUploads() {
             delete job;
             g_async_cv.notify_all();   // backlog shrank — workers may decode more
             if (MsSincePc(pumpStart) >= 1.0) return;
-        } else {
-            return;   // budget exhausted mid-job; resume next frame
+        } else if (MsSincePc(pumpStart) >= 1.5) {
+            return;   // enough for one frame; the rest of this picture follows in the next
         }
     }
 }
@@ -3148,6 +3279,10 @@ float ArtFade(uint32_t card_id) {
 // Only used for a PERMANENT miss (no file found anywhere). A transient miss — the
 // per-frame upload budget being spent — still returns 0 so the real art appears a
 // frame later instead of flashing the placeholder first.
+static bool NoArt(uint32_t card_id) {         // looked for and not there
+    const auto it = g_cache.find(card_id);
+    return it != g_cache.end() && it->second.id == 0 && it->second.tries >= 3;
+}
 static ImTextureID MissingCardTex(int* out_w, int* out_h) {
     return GetUI("cards/unknown", out_w, out_h);
 }
@@ -3294,8 +3429,14 @@ std::string CardArtPath(uint32_t card_id) {
 
 // ── Named UI sprites ─────────────────────────────────────────────────────────
 namespace {
-// Find a UI sprite file under assets/ui/ (png/jpg/jpeg/bmp).
+// Find a UI sprite file under assets/ui/ (png/jpg/jpeg/bmp). "cards/one+two" is two of them,
+// cards/two laid over cards/one (see LoadPicture); without the second it is just the first.
 std::string FindUIFile(const char* name) {
+    if (const char* plus = std::strchr(name, '+')) {
+        const std::string one(name, plus);
+        const std::string under = FindUIFile(one.c_str()), over = FindUIFile((one.substr(0, one.find_last_of('/') + 1) + (plus + 1)).c_str());
+        return under.empty() || over.empty() ? under : under + "|" + over;
+    }
     const char* roots[] = { "assets/ui", "ui" };
     const char* exts[]  = { ".png", ".jpg", ".jpeg", ".bmp" };
     std::error_code ec;
@@ -3373,7 +3514,7 @@ void PreloadUIAsync(const char* name, bool urgent) {
     }
     // Resolve the path up front (cheap filesystem existence checks); a missing
     // file becomes a permanent miss immediately, same as the synchronous path.
-    const bool atlas = key == kBadgeAtlas;
+    const bool atlas = IsBadgeAtlas(key);
     std::string path = atlas ? std::string{} : FindUIFile(name);
     if (!atlas && path.empty()) {
         g_ui_cache[key] = Tex{0, 0, 0, 3};
@@ -3446,7 +3587,7 @@ void PreloadExternalAsync(const char* path) {
 // is that such helpers have internal linkage.
 namespace {
 bool PreloadScaledAsync(const std::string& key, int bucket,
-                        uint32_t card_id, const char* ui_name) {
+                        uint32_t card_id, const char* ui_name, int outline = 1) {        // outline: 1 softened, 2 left alone
     if (!g_ready || bucket <= 0) return false;
     // Pending check FIRST, before the path is resolved, and that ordering is not
     // cosmetic: this runs every frame for every card still waiting on a variant,
@@ -3459,7 +3600,8 @@ bool PreloadScaledAsync(const std::string& key, int bucket,
         if (IsPendingLocked(key)) return true;          // already queued
     }
     const std::string path = card_id ? FindFile(card_id)
-                                     : FindUIFile(ui_name ? ui_name : "");
+                                     : !ui_name ? std::string()
+                                     : std::strncmp(ui_name, "ext:", 4) == 0 ? std::string(ui_name + 4) : FindUIFile(ui_name);
     if (path.empty()) return false;                     // no source → build nothing
     bool have_worker = false;
     {
@@ -3470,6 +3612,7 @@ bool PreloadScaledAsync(const std::string& key, int bucket,
         job->path         = path;
         job->scale_bucket = bucket;
         job->scale_card   = card_id;
+        job->scale_plain  = outline == 2;
         // FRONT of the queue, not the back.
         //
         // A variant is a quality upgrade to something ALREADY on screen: until it
@@ -3584,6 +3727,7 @@ inline void NameMemoStore(NameMemo* table, const char* name, GLuint id, int w, i
 // clearing 512 small structs there costs nothing and removes any chance of a
 // dangling GL name being handed back.
 void ClearNameMemos() {
+    ++g_ui_stamp;
     for (size_t i = 0; i < kNameMemoSlots; ++i) {
         g_ui_memo[i]   = NameMemo{};
         g_skin_memo[i] = NameMemo{};
@@ -3593,15 +3737,25 @@ void ClearNameMemos() {
 
 } // namespace
 
-ImTextureID LogBadge(int index, ImVec2& uv0, ImVec2& uv1) {
+ImTextureID LogBadge(int index, int px, ImVec2& uv0, ImVec2& uv1) {
     if (index < 0 || index >= 6) return 0;
-    const auto it = g_ui_cache.find(kBadgeAtlas);
-    if (it != g_ui_cache.end() && it->second.id) {
-        const float x = float(index%3*kCell+1), y = float(index/3*kCell+1);
-        uv0 = ImVec2(x/kAtlasW, y/kAtlasH);
-        uv1 = ImVec2((x+kBadgeSize)/kAtlasW, (y+kBadgeSize)/kAtlasH);
-        return TexRef(it->second.id);
+    auto from = [&](const Tex& t) {
+        const float cell = (float)t.h * 0.5f, x = float(index%3)*cell + 1.0f, y = float(index/3)*cell + 1.0f;
+        uv0 = ImVec2(x/(float)t.w, y/(float)t.h);
+        uv1 = ImVec2((x+cell-2.0f)/(float)t.w, (y+cell-2.0f)/(float)t.h);
+        return TexRef(t.id);
+    };
+    // One set for each size they are drawn at, pixel for pixel: at under twenty pixels across
+    // the sampler would skip most of a 128-pixel picture. The full size stands in till it is made.
+    if (px >= 4 && px < kBadgeSize) {
+        char key[40];
+        std::snprintf(key, sizeof(key), "%s@%d", kBadgeAtlas, px);
+        const auto own = g_ui_cache.find(key);
+        if (own == g_ui_cache.end()) PreloadUIAsync(key);
+        else if (own->second.id) return from(own->second);
     }
+    const auto it = g_ui_cache.find(kBadgeAtlas);
+    if (it != g_ui_cache.end() && it->second.id) return from(it->second);
     // A custom-sized or missing badge must not disable the other five.
     uv0 = ImVec2(0,0);
     uv1 = ImVec2(1,1);
@@ -3703,7 +3857,7 @@ GLuint BuildScaledNow(uint32_t card_id, int bucket, int& out_w, int& out_h) {
             std::memcpy(&px[(size_t)row * sw * 4], src + (size_t)row * conv->pitch, (size_t)sw * 4);
         int tw = (int)((int64_t)sw * bucket / sh);
         if (tw < 1) tw = 1;
-        if (ResampleAreaRGBA(px, sw, sh, tw, bucket)) {
+        if (ResampleFineRGBA(px, sw, sh, tw, bucket)) {
             FadeEdgeAlpha(px, sw, sh);
             GlFlushErrors();
             id = NewRgbaTexture(sw, sh, px.data());
@@ -3717,13 +3871,14 @@ GLuint BuildScaledNow(uint32_t card_id, int bucket, int& out_w, int& out_h) {
 } // namespace
 
 ImTextureID GetScaledFinal(uint32_t card_id, int want_h, int* out_w, int* out_h) {
+    if (card_id != 0 && want_h > 0 && NoArt(card_id)) { g_cache_used[card_id] = g_tex_now_ms; return GetUICrisp("cards/unknown", (float)want_h, out_w, out_h); }
     int fw = 0, fh = 0;
     ImTextureID full = Get(card_id, &fw, &fh);
     if (out_w) *out_w = fw;
     if (out_h) *out_h = fh;
     if (card_id == 0 || want_h <= 0 || want_h > 400 || !g_ready)
         return GetScaled(card_id, want_h, out_w, out_h);
-    const int bucket = std::min(8192, std::max(64, ((want_h + 63) / 64) * 64));
+    const int bucket = CardBucket(want_h);
     const uint64_t key = ScaledKey(card_id, bucket);
     auto it = g_scaled_cache.find(key);
     if (it != g_scaled_cache.end() && it->second.t.id != 0 && !it->second.interim) {
@@ -3737,8 +3892,13 @@ ImTextureID GetScaledFinal(uint32_t card_id, int want_h, int* out_w, int* out_h)
     // copy) is what that path has always shown.
     if (!full || fh <= 0) return GetScaled(card_id, want_h, out_w, out_h);
     // Small enough that the original IS the final image.
-    if (fh <= (int)(bucket * 1.6f)) return full;
-    if (it != g_scaled_cache.end() && it->second.t.tries >= 3) return full;   // cannot be built
+    if (fh <= (int)(bucket * 1.3f)) return full;
+    if (it != g_scaled_cache.end() && it->second.t.tries >= 3) {   // cannot be built
+        // Kept alive while it is drawn: a card with no picture otherwise idled out
+        // every few seconds and was looked for on disk again in the middle of a frame.
+        it->second.used = g_tex_frame;
+        return full;
+    }
 
     // Not built (or only the GPU stand-in): build it now. Deliberately outside
     // the variant byte budget and the per-frame sync budget, because this is
@@ -3747,7 +3907,15 @@ ImTextureID GetScaledFinal(uint32_t card_id, int want_h, int* out_w, int* out_h)
     // a few frames later in front of the player.
     int tw = 0, th = 0;
     const GLuint id = BuildScaledNow(card_id, bucket, tw, th);
-    if (!id) return GetScaled(card_id, want_h, out_w, out_h);
+    if (!id) {
+        const ImTextureID r = GetScaled(card_id, want_h, out_w, out_h);
+        // A card with no picture at all: the copy of the placeholder that call made is
+        // the final one. Left as a stand-in it was looked for on disk again every frame.
+        auto c = g_cache.find(card_id);
+        if (c != g_cache.end() && c->second.id == 0 && c->second.tries >= 3)
+            if (auto s = g_scaled_cache.find(key); s != g_scaled_cache.end()) s->second.interim = false;
+        return r;
+    }
     if (it != g_scaled_cache.end() && it->second.t.id) {
         DeferDeleteTexture(it->second.t.id);
         ScaledUncharge(it->second);
@@ -3761,7 +3929,7 @@ ImTextureID GetScaledFinal(uint32_t card_id, int want_h, int* out_w, int* out_h)
 
 void PreloadScaledCard(uint32_t card_id, int want_h) {
     if (card_id == 0 || want_h <= 0 || want_h > 400 || !g_ready) return;   // as GetScaled
-    const int bucket = std::min(8192, std::max(64, ((want_h + 63) / 64) * 64));
+    const int bucket = CardBucket(want_h);
     auto vit = g_scaled_cache.find(ScaledKey(card_id, bucket));
     if (vit != g_scaled_cache.end() && (vit->second.t.id != 0 || vit->second.t.tries >= 3)) {
         // A ready entry made by GetScaled's GPU interim is replaced by the CPU
@@ -3773,6 +3941,7 @@ void PreloadScaledCard(uint32_t card_id, int want_h) {
 }
 
 ImTextureID GetScaled(uint32_t card_id, int want_h, int* out_w, int* out_h) {
+    if (card_id != 0 && want_h > 0 && NoArt(card_id)) { g_cache_used[card_id] = g_tex_now_ms; return GetUICrisp("cards/unknown", (float)want_h, out_w, out_h); }
     // Same shape as GetUIScaled below, and for the same reason: card ART is the
     // other badly minified sprite in the duel view. A 512x745 illustration drawn
     // into a ~157px hand card is a ~4.7x reduction, and with MD Hands every one
@@ -3810,7 +3979,7 @@ ImTextureID GetScaled(uint32_t card_id, int want_h, int* out_w, int* out_h) {
     // fh and decides properly, because there a variant is often not wanted at all
     // and speculatively building one would be pure waste.
     const int bucket = (want_h > 0)
-                     ? std::min(8192, std::max(64, ((want_h + 63) / 64) * 64))
+                     ? CardBucket(want_h)
                      : 64;
 
     if (card_id != 0 && want_h > 0) {
@@ -3834,7 +4003,7 @@ ImTextureID GetScaled(uint32_t card_id, int want_h, int* out_w, int* out_h) {
 
     if (!full || fw <= 0 || fh <= 0 || want_h <= 0 || card_id == 0) return full;
 
-    if (fh <= (int)(bucket * 1.6f)) return full;
+    if (fh <= (int)(bucket * 1.3f)) return full;
 
     // Only the FAILED case is left to check here. A live variant for this bucket
     // was already returned by the lookup above, which runs before the `!full`
@@ -3915,7 +4084,7 @@ ImTextureID GetScaled(uint32_t card_id, int want_h, int* out_w, int* out_h) {
             int th = bucket;
             int tw = (int)((int64_t)sw * th / sh);
             if (tw < 1) tw = 1;
-            if (ResampleAreaRGBA(px, sw, sh, tw, th)) {
+            if (ResampleFineRGBA(px, sw, sh, tw, th)) {
                 // Fade the outermost texel to zero alpha, so a card drawn at an
                 // angle gets a soft silhouette instead of a staircase. See
                 // FadeEdgeAlpha — this is the only place AddImageQuad's total
@@ -3957,7 +4126,7 @@ ImTextureID GetScaled(uint32_t card_id, int want_h, int* out_w, int* out_h) {
 // thumbnail genuinely cannot be made.
 namespace {
 inline int ThumbBucketFor(int want_h) {
-    return std::min(8192, std::max(64, ((want_h + 63) / 64) * 64));   // as GetScaled
+    return CardBucket(want_h);   // as GetScaled
 }
 } // namespace
 
@@ -3991,6 +4160,7 @@ ImTextureID GetThumb(uint32_t card_id, int want_h, int* out_w, int* out_h,
             // "unknown card" face for that), or the art is already no taller
             // than the bucket (and the full image IS the right size).
             if (out_fade) *out_fade = ArtFade(card_id);
+            if (NoArt(card_id)) return GetScaled(card_id, want_h, out_w, out_h);
             return Get(card_id, out_w, out_h);
         }
     }
@@ -4015,7 +4185,7 @@ ImTextureID GetThumb(uint32_t card_id, int want_h, int* out_w, int* out_h,
             return GetScaled(card_id, want_h, out_w, out_h);
         }
         if (full->second.tries >= 3)                   // known to have no art
-            return Get(card_id, out_w, out_h);
+            return GetScaled(card_id, want_h, out_w, out_h);
     }
 
     // Ask a thumbnail worker for it and draw the placeholder meanwhile. With a
@@ -4198,7 +4368,7 @@ ImTextureID GetUIScaled(const char* name, int want_h, int* out_w, int* out_h) {
         // wanted later would cost far more than re-reading one file once per
         // bucket for the handful of sprites this is used on.
         std::string path = FindUIFile(name);
-        SDL_Surface* surf = path.empty() ? nullptr : IMG_Load(path.c_str());
+        SDL_Surface* surf = path.empty() ? nullptr : LoadPicture(path);
         SDL_Surface* conv = surf ? SDL_ConvertSurfaceFormat(surf, SDL_PIXELFORMAT_ABGR8888, 0)
                                  : nullptr;
         if (surf) SDL_FreeSurface(surf);
@@ -4217,7 +4387,7 @@ ImTextureID GetUIScaled(const char* name, int want_h, int* out_w, int* out_h) {
             int th = bucket;
             int tw = (int)((int64_t)sw * th / sh);
             if (tw < 1) tw = 1;
-            if (ResampleAreaRGBA(px, sw, sh, tw, th)) {
+            if (ResampleFineRGBA(px, sw, sh, tw, th)) {
                 // Fade the outermost texel to zero alpha, so a card drawn at an
                 // angle gets a soft silhouette instead of a staircase. See
                 // FadeEdgeAlpha — this is the only place AddImageQuad's total
@@ -4241,6 +4411,76 @@ ImTextureID GetUIScaled(const char* name, int want_h, int* out_w, int* out_h) {
     if (out_w) *out_w = t.w;
     if (out_h) *out_h = t.h;
     return TexRef(t.id);
+}
+
+// A sprite, crisp at the height it is about to be drawn at.
+//
+// The sampler reads four texels whatever the size: a picture much larger than it is drawn is
+// mostly skipped, and breaks up into dots; a copy made at just the drawn size is blurred a
+// little and loses a third of its detail. A finely shrunk copy half as large again comes out as
+// sharp as the art allows, straight or tilted, and does not shimmer.
+//
+// Copies come in steps of an eighth, so each size gets one that is right for it. A sprite
+// changing size as it moves borrows the nearest copy; one is only made for a size that stays.
+namespace {
+constexpr int   kCrispSteps = 44;             // 16 px up to about 2500
+constexpr float kCrispStep  = 1.125f;
+inline int CrispHeight(int i) {
+    static const std::array<int, kCrispSteps> h = [] { std::array<int, kCrispSteps> a{}; for (int k = 0; k < kCrispSteps; ++k) a[(size_t)k] = (int)(16.0f * std::pow(kCrispStep, (float)k) + 0.5f); return a; }();
+    return h[(size_t)i];
+}
+struct CrispSet {
+    struct Step { GLuint id = 0; int w = 0, h = 0; bool tried = false; uint32_t last = 0; int run = 0; };
+    std::array<Step, kCrispSteps> steps;
+    ImTextureID full = 0;
+    uint32_t    seen = 0;                     // g_ui_stamp when `steps` was read
+};
+std::unordered_map<std::string, CrispSet> g_crisp;
+}
+ImTextureID GetUICrisp(const char* name, float draw_h, int* out_w, int* out_h) {
+    int fw = 0, fh = 0;
+    const bool ext = std::strncmp(name, "ext:", 4) == 0;       // a file outside assets/ui (GetExternalCrisp)
+    const ImTextureID full = ext ? GetExternal(name + 4, &fw, &fh) : GetUI(name, &fw, &fh);
+    if (out_w) *out_w = fw;
+    if (out_h) *out_h = fh;
+    const float want = draw_h * 1.5f;
+    if (!full || fw <= 0 || fh <= 0 || draw_h < 1.0f || want * 1.06f >= (float)fh) return full;
+    const int at = std::min(kCrispSteps - 1, std::max(0, (int)std::floor(std::log(want / 16.0f) / std::log(kCrispStep) + 0.5f)));
+    const int bucket = CrispHeight(at);
+    if (bucket >= fh) return full;
+
+    // Read again whenever a named sprite came or went: copies arrive from the workers, and all
+    // of them go when the player picks another card back.
+    CrispSet& set = g_crisp[name];
+    if (set.seen != g_ui_stamp || set.full != full) {
+        if (set.full != full) set.steps.fill({});
+        set.full = full; set.seen = g_ui_stamp;
+        const std::string base = std::string(name) + "@f";
+        for (int i = 0; i < kCrispSteps && CrispHeight(i) < fh; ++i) {
+            const auto it = g_ui_cache.find(base + std::to_string(CrispHeight(i)));
+            CrispSet::Step& s = set.steps[(size_t)i];
+            s.tried = it != g_ui_cache.end();
+            s.id = s.tried ? it->second.id : 0;
+            if (s.tried) { s.w = it->second.w; s.h = it->second.h; }
+        }
+    }
+    auto give = [&](const CrispSet::Step& s) { if (ext) g_ext_used[std::string(name) + "@f" + std::to_string(s.h)] = g_tex_frame; if (out_w) *out_w = s.w; if (out_h) *out_h = s.h; return TexRef(s.id); };
+    CrispSet::Step& s = set.steps[(size_t)at];
+    if (s.id) return give(s);
+
+    int near_i = -1;
+    for (int d = 1; d < kCrispSteps && near_i < 0; ++d) {
+        if (at + d < kCrispSteps && set.steps[(size_t)(at + d)].id) near_i = at + d;
+        else if (at - d >= 0 && set.steps[(size_t)(at - d)].id) near_i = at - d;
+    }
+    if (!s.tried) {
+        if (s.last != g_tex_frame) { s.run = s.last + 1 == g_tex_frame ? s.run + 1 : 1; s.last = g_tex_frame; }
+        const bool close = near_i >= 0 && std::abs(near_i - at) <= 2;
+        if (!close || s.run >= 12)            // a whole card's outline is softened as well, for when it lies tilted
+            PreloadScaledAsync(std::string(name) + "@f" + std::to_string(bucket), bucket, 0, name, std::strncmp(name, "cards/", 6) == 0 ? 1 : 2);
+    }
+    // Until then the nearest copy, unless it is so small that it would show.
+    return near_i >= 0 && set.steps[(size_t)near_i].h * 10 >= (int)(draw_h * 8.0f) ? give(set.steps[(size_t)near_i]) : full;
 }
 
 ImTextureID GetSkin(const char* name, int* out_w, int* out_h) {
@@ -4598,6 +4838,9 @@ ImTextureID GetExternal(const char* path, int* out_w, int* out_h, bool force_rel
         // already drawn the background it is about to replace.
         DeferDeleteTexture(it->second.id);
         g_ui_cache.erase(it);
+        for (int i = 0; i < kCrispSteps; ++i)            // and the copies made from the old picture
+            if (auto c = g_ui_cache.find(key + "@f" + std::to_string(CrispHeight(i))); c != g_ui_cache.end()) { if (c->second.id) DeferDeleteTexture(c->second.id); g_ui_cache.erase(c); }
+        ++g_ui_stamp;
         it = g_ui_cache.end();
     }
 
@@ -4682,6 +4925,7 @@ ImTextureID GetExternal(const char* path, int* out_w, int* out_h, bool force_rel
             // Deferred, like every other deletion reachable from inside a frame.
             if (vit->second.id) DeferDeleteTexture(vit->second.id);
             g_ui_cache.erase(vit);
+            ++g_ui_stamp;
             g_ext_used.erase(victim);
             ext_bytes = (ext_bytes >= b) ? ext_bytes - b : 0;
         }
@@ -4727,6 +4971,13 @@ bool HasExternal(const char* path) {
     if (!path || !*path) return false;
     auto it = g_ui_cache.find(std::string("ext:") + path);
     return it != g_ui_cache.end() && it->second.id != 0;
+}
+
+ImTextureID GetExternalCrisp(const char* path, float draw_h, int* out_w, int* out_h) {
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    if (!path || !*path) return (ImTextureID)0;
+    return GetUICrisp((std::string("ext:") + path).c_str(), draw_h, out_w, out_h);
 }
 
 ImTextureID GetExternalNow(const char* path, int* out_w, int* out_h) {

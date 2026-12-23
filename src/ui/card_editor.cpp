@@ -707,12 +707,12 @@ bool g_exporting = false;
 // an id can be evicted between frames and left dangling, whereas HasExternal is a
 // pure probe that says whether the old path is still resident, and a hit on it is
 // a cache lookup rather than a load.
-ImTextureID HeldExternal(const char* want, char* last, size_t last_sz,
+ImTextureID HeldExternal(const char* want, char* last, size_t last_sz, float draw_h,
                          int* w = nullptr, int* h = nullptr) {
-    ImTextureID t = textures::GetExternal(want, w, h);
+    ImTextureID t = textures::GetExternalCrisp(want, draw_h, w, h);
     if (t) { std::snprintf(last, last_sz, "%s", want); return t; }
     if (!g_exporting && last[0] && textures::HasExternal(last))
-        return textures::GetExternal(last, w, h);
+        return textures::GetExternalCrisp(last, draw_h, w, h);
     return (ImTextureID)0;
 }
 char g_last_frame_drawn[260] = {0};
@@ -1310,7 +1310,7 @@ void DrawSpellTrapTypeLine(ImDrawList* dl, ImVec2 o, float card_w, float card_h,
     if (!icon.empty()) {
         x += gap;
         int iw = 0, ih = 0;
-        ImTextureID ic = textures::GetExternal(icon.c_str(), &iw, &ih);
+        ImTextureID ic = textures::GetExternalCrisp(icon.c_str(), iconS, &iw, &ih);
         if (ic) dl->AddImage(ic, ImVec2(x, cy - iconS * 0.5f), ImVec2(x + iconS, cy + iconS * 0.5f));
         x += iconS + gap * 0.4f;
     }
@@ -1339,7 +1339,7 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
     auto drawFrame = [&]() {
         int fw = 0, fh = 0;
         ImTextureID frame = HeldExternal(FramePath().c_str(),
-                                         g_last_frame_drawn, sizeof(g_last_frame_drawn),
+                                         g_last_frame_drawn, sizeof(g_last_frame_drawn), card_h,
                                          &fw, &fh);
         if (frame) dl->AddImage(frame, o, ImVec2(o.x + card_w, o.y + card_h));
         else {
@@ -1369,6 +1369,11 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
             ImVec2 cmin(std::floor(amin.x - ov), std::floor(amin.y - ov));
             ImVec2 cmax(std::ceil (amax.x + ov), std::ceil (amax.y + ov));
             dl->PushClipRect(cmin, cmax, true);
+            {   // the copy for the height the whole picture is drawn at, cropped away or not
+                const float bw = cmax.x - cmin.x, bh = cmax.y - cmin.y;
+                const float whole = st.art_crop ? bh / std::max(0.02f, std::fabs(st.art_v1 - st.art_v0)) : ah * std::max(bw / aw, bh / ah);
+                if (const ImTextureID own = textures::GetExternalCrisp(st.art_path, whole)) art = own;
+            }
             if (st.art_crop) {
                 dl->AddImage(art, cmin, cmax,
                              ImVec2(st.art_u0, st.art_v0), ImVec2(st.art_u1, st.art_v1));
@@ -1409,7 +1414,7 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
     if (isMon && st.frame == FRAME_LINK) {
         ImVec2 cardMin(X(0.0f), Y(0.0f)), cardMax(X(1.0f), Y(1.0f));
         int aw2 = 0, ah2 = 0;
-        ImTextureID arrows = textures::GetExternal("assets/cardgen/link_arrows_color.png", &aw2, &ah2);
+        ImTextureID arrows = textures::GetExternalCrisp("assets/cardgen/link_arrows_color.png", card_h, &aw2, &ah2);
         if (arrows && aw2 > 0) {
             for (const auto& m : kLinkArrows) {
                 if (!(st.link_markers & m.bit)) continue;
@@ -1420,7 +1425,7 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
             }
         }
         int tw3 = 0, th3 = 0;
-        ImTextureID topTmpl = textures::GetExternal("assets/cardgen/link_top.png", &tw3, &th3);
+        ImTextureID topTmpl = textures::GetExternalCrisp("assets/cardgen/link_top.png", card_h, &tw3, &th3);
         if (topTmpl && tw3 > 0) dl->AddImage(topTmpl, cardMin, cardMax);
     }
 
@@ -1485,7 +1490,7 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
         }
         int ow=0, oh=0;
         ImTextureID orb = HeldExternal(AttrPath().c_str(),
-                                       g_last_attr_drawn, sizeof(g_last_attr_drawn),
+                                       g_last_attr_drawn, sizeof(g_last_attr_drawn), y1 - y0,
                                        &ow, &oh);
         if (orb) dl->AddImage(orb, ImVec2(x0, y0), ImVec2(x1, y1));
     }
@@ -1493,7 +1498,7 @@ void DrawCard(ImDrawList* dl, ImVec2 o, float card_w) {
     if (isMon && st.frame != FRAME_LINK) {
         int n = std::min(std::max(st.level, 0), 12);
         const char* file = isXyz ? "assets/cardgen/pips/rank.png" : "assets/cardgen/pips/level.png";
-        int pw=0, ph=0; ImTextureID pip = textures::GetExternal(file, &pw, &ph);
+        int pw=0, ph=0; ImTextureID pip = textures::GetExternalCrisp(file, card_w * lay::PIP_SIDE * lay::PIP_GROW, &pw, &ph);
         if (pip && n > 0) {
             float side = card_w * lay::PIP_SIDE;
             float gap  = side * 1.08f;

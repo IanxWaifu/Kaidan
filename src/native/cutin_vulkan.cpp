@@ -632,9 +632,9 @@ void Shutdown() {
         if (v) vkDestroyImageView(d, v, nullptr);
     for (VkImage i : {s.target, s.grads, s.spr})
         if (i) vkDestroyImage(d, i, nullptr);
+    if (s.corners) vkDestroyBuffer(d, s.corners, nullptr);
     for (VkDeviceMemory m : {s.targetMem, s.gradsMem, s.sprMem, s.cornersMem})
         if (m) vkFreeMemory(d, m, nullptr);
-    if (s.corners) vkDestroyBuffer(d, s.corners, nullptr);
     if (s.pool) vkDestroyDescriptorPool(d, s.pool, nullptr);   // its sets with it
     if (s.linear) vkDestroySampler(d, s.linear, nullptr);
     if (s.nearest) vkDestroySampler(d, s.nearest, nullptr);

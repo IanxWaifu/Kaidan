@@ -576,7 +576,7 @@ void ScreenDuel::RenderPileBrowser(App& app) {
                                                         (uint8_t)browse_loc_);
             int tw=0, th=0;
             ImTextureID tex = hide_id ? CardBack(cardh, &tw, &th)
-                                      : textures::Get(id, &tw, &th);
+                                      : textures::GetScaled(id, (int)cardh, &tw, &th);
             if (tex)
                 DrawCardFit(cdl, tex, tw, th, cur, ImVec2(cur.x+cardw, cur.y+cardh));
             else
@@ -1076,7 +1076,7 @@ void ScreenDuel::RenderPilePreview(App& app) {
                 hide_id = !LocalCanSee((*pile)[i], pv_player_, (uint8_t)pv_loc_);
             int tw=0, th=0;
             ImTextureID tex = hide_id ? CardBack(cardh, &tw, &th)
-                                      : textures::Get(id, &tw, &th);
+                                      : textures::GetScaled(id, (int)cardh, &tw, &th);
             if (tex)
                 DrawCardFit(cdl, tex, tw, th, cur, ImVec2(cur.x+cardw, cur.y+cardh));
             else
@@ -1290,7 +1290,7 @@ void ScreenDuel::RenderSelectGrouped(App& app) {
             const bool hide_id = CandidateIdentityHidden(e.loc, e.seq, e.con, e.code);
             int tw = 0, th = 0;
             ImTextureID tex = hide_id ? CardBack(cardh, &tw, &th)
-                                      : textures::Get(e.code, &tw, &th);
+                                      : textures::GetScaled(e.code, (int)cardh, &tw, &th);
             if (tex)
                 DrawCardFit(cdl, tex, tw, th, cur, ImVec2(cur.x + cardw, cur.y + cardh));
             else
@@ -1606,7 +1606,7 @@ void ScreenDuel::RenderForcedEffectBrowser(App& app) {
             ImGui::PushID(uid++);
             ImGui::InvisibleButton("##fc", ImVec2(cardw, cardh));
             bool hov = ImGui::IsItemHovered();
-            int tw = 0, th = 0; ImTextureID tex = textures::Get(e.code, &tw, &th);
+            int tw = 0, th = 0; ImTextureID tex = textures::GetScaled(e.code, (int)cardh, &tw, &th);
             if (tex)
                 DrawCardFit(cdl, tex, tw, th, cur, ImVec2(cur.x + cardw, cur.y + cardh));
             else
@@ -1962,7 +1962,6 @@ void ScreenDuel::RenderEffectChoices(App& app) {
         if (mask & 0x2) items[n++] = { 0x2, "Face-down Attack",  false, true  };
         if (n == 0) { effchoice_open_ = false; return; }
 
-        int tw = 0, th = 0;   ImTextureID ctex = textures::Get(code, &tw, &th);
 
         // Uniform SQUARE tiles: a square content box of side `ch` makes the upright
         // card and the rotated (defense) card fit at the SAME scale, so both render
@@ -1971,6 +1970,7 @@ void ScreenDuel::RenderEffectChoices(App& app) {
         // Fetched after `ch` because the card back is now asked for at the size it
         // is about to be drawn; `ch` is that size.
         int bkw = 0, bkh = 0; ImTextureID back = CardBack(ch, &bkw, &bkh);
+        int tw = 0, th = 0;   ImTextureID ctex = textures::GetScaled(code, (int)ch, &tw, &th);
         float pad = S(11.f), gap = S(20.f), labelh = S(24.f), headerH = S(40.f);
         float tile = ch + pad * 2.f;                 // every tile is this square
         float maxTileH = tile;

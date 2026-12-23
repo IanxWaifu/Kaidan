@@ -269,7 +269,9 @@ void EngineSetLife(int player, int life) {
 
 // Battle log tags of the cards lifted off the board and not yet put down again.
 static std::vector<std::pair<uint32_t, uint32_t>> g_tags_moving;
-void EngineBeginMove() { g_tags_moving.clear(); }
+// Monsters on their way to another Monster Zone, with the cards they have under them.
+static std::vector<CardInst> g_hosts_moving;
+void EngineBeginMove() { g_tags_moving.clear(); g_hosts_moving.clear(); }
 
 int EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
     if (player < 0 || player > 1) return -1;
@@ -277,6 +279,7 @@ int EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
     auto lift = [&](const CardInst& c) {
         removed_foil = c.foil;
         if (c.log_tag) g_tags_moving.push_back({ card_id, c.log_tag });
+        if (location == ELOC_MZONE && (!c.overlays.empty() || !c.astralay.empty())) g_hosts_moving.push_back(c);
     };
     Board& b = g_state.players[player];
     // Remove the EXACT instance at `sequence` when we can. Piles routinely hold
@@ -735,6 +738,13 @@ void EnginePlaceCard(int player, uint32_t card_id, int location,
     // Spell/Trap zone, goes to the GY, hand, banishment — it must render upright
     // again, even if the core still reports a defense position bit.
     if (location != ELOC_MZONE) c.defense = false;
+    else for (size_t i = 0; i < g_hosts_moving.size(); ++i)
+        if (g_hosts_moving[i].id == card_id) {     // the core only tells of the monster itself
+            c.overlays = g_hosts_moving[i].overlays;
+            c.astralay = g_hosts_moving[i].astralay;
+            g_hosts_moving.erase(g_hosts_moving.begin() + (std::ptrdiff_t)i);
+            break;
+        }
 
     switch (location) {
         case ELOC_MZONE:
@@ -883,6 +893,13 @@ void EngineSetSpellLive(int player, int seq, uint32_t code, uint32_t type,
     c->cur_type = type;
     c->cur_lscale = lscale;
     c->cur_rscale = rscale;
+}
+
+void EngineSetBattleStats(int player, int seq, int atk, int def) {
+    if (player < 0 || player > 1) return;
+    CardInst* c = const_cast<CardInst*>(FieldCard(player, 0x04, seq));
+    if (!c || c->id == 0 || !c->face_up) return;
+    c->cur_atk = atk; c->cur_def = def;
 }
 
 void EngineSetActFlags(int player, int location, int seq, uint32_t flags) {

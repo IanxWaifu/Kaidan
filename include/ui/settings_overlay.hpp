@@ -36,10 +36,16 @@ bool PointerInPanel();
 // texture. Gold is the default.
 enum class CardBack : int { Gold = 0, Black = 1, Red = 2, Custom = 3, COUNT };
 
+// The band round the outside of it, picked on its own. Auto = the one made for that cover (a custom
+// cover gets none, it may have its own).
+enum class CardBand : int { Auto = 0, None, Russet, Charcoal, Ochre, Crimson, Royal, Violet, Emerald, Ivory, Gold, Silver, COUNT };
+CardBand GetCardBand();
+void     SetCardBand(CardBand b);         // persists immediately
+
 CardBack GetCardBack();
 void     SetCardBack(CardBack cb);        // persists immediately
 
-// The textures::GetUI() name for the current back, e.g. "cards/card_back_gold".
+// The textures::GetUI() name for the current back and band, e.g. "cards/card_back_gold+band_ochre".
 // Every face-down card in the duel resolves through this, so there is exactly one
 // place that decides what a card back looks like.
 const char* CardBackTexture();
@@ -278,6 +284,8 @@ enum class CardAnim : int {
     FlipUp, Discard, LifeGain, Revive, Unbanish,
     Detach, SetDown, Clash, Unaffected, Locked,
     Ambush, Manifest, Astral, LinkArrows, BossAura, AttrAttack, LockBreak, Stolen, BoardWipe,
+    RankUp, CoLink, Pierce, WinningBlow,
+    Milled, Activation,
     COUNT
 };
 bool CardAnimOn(CardAnim a);

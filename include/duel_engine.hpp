@@ -434,14 +434,18 @@ bool      CurrentAttack(AttackAnim& out);
 // backwards — whichever arrives first opens the battle step and the other one
 // opens the damage step. Resets to 0 on the next MSG_ATTACK.
 uint8_t   AttackStage();
+// It was aimed at a face-down monster: that one is turned up first, and only then struck (at
+// AttackStage() 2 instead of 1).
+bool      AttackWaits();
 // The AttackAnimId() of the last attack that was negated (MSG_ATTACK_DISABLED), 0 = none.
 uint32_t  AttackStoppedId();
 // How long the duel holds for these animations, in seconds (0 = no longer than usual):
 // an attacker thrown back, a change of control, an equip, a change of battle position.
-struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; };      // together: cards one effect destroys go at once
+struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; float blow = 0; bool set_first = false; float show = 0; float mill = 0; };      // together: cards one effect destroys go at once; set_first: see AttackWaits; show: multiplies RevealTime and kConfirmTime (0 = no wait)
 void      SetAnimHolds(const AnimHolds& h);
-// Is this message buffer nothing but cards on the field being destroyed by an effect?
-bool      IsDestruction(const uint8_t* bytes, uint32_t len);
+// Is this message buffer nothing but cards that go together as one event? 1: on the field and
+// destroyed by an effect. 2: sent off a Deck or Extra Deck to a pile. 0: neither.
+int       RunKind(const uint8_t* bytes, uint32_t len, int* cards = nullptr);
 
 
 // ── Life-point changes ───────────────────────────────────────────────────────
@@ -750,6 +754,8 @@ void TakeCardSaves(std::vector<CardSave>& out);
 int SafeFromBattle(uint32_t kact);
 int SafeFromEffects(uint32_t kact);
 int UnaffectedByEffects(uint32_t kact);      // the same: 0 no, 1 only by some effects, 2 yes
+bool Pierces(uint32_t kact);                 // its attacks on a Defense Position monster inflict piercing damage
+bool OddBattleDamage(uint32_t kact);         // some effect has a say in the damage of its battles
 bool HeldFromAttacking(uint32_t kact);       // an effect keeps this face-up monster from attacking
 bool HeldFromEffects(uint32_t kact);         // ... this face-up card's effects from being activated
 
@@ -826,6 +832,18 @@ uint8_t RevealLocation();
 // Confirm reveal: a face-down field card that was just confirmed/made public. The
 // duel screen briefly flips it face-up then sets it back down. ConfirmRevealSerial()
 // bumps when a new batch arrives; each entry carries the card's zone + passcode.
+// Cards turned up off a pile: each rises off it, turns over in the air above it and settles on
+// top; each is read before the next covers it, and they go back. How long that takes, in seconds.
+inline float RevealStep(int n) { return n <= 1 ? 0.0f : std::min(0.78f, 3.6f / (float)(n - 1)); }
+inline float RevealRead(int) { return 0.85f; }
+static constexpr float kRevealTurn = 0.56f, kRevealBack = 0.50f;
+inline float RevealTime(int n) { return RevealStep(n) * (float)(n - 1) + kRevealTurn + RevealRead(n) + kRevealBack; }
+// Cards sent off a Deck: each turns over in the air on its way, the next close behind it.
+inline float MillStep(int n) { return n <= 1 ? 0.0f : std::min(0.16f, 1.5f / (float)(n - 1)); }
+static constexpr float kMillFly = 0.66f;
+inline float MillTime(int n) { return MillStep(n) * (float)(n - 1) + kMillFly + 0.10f; }
+static constexpr int   kRevealMax = 12;
+static constexpr float kConfirmTurn = 0.46f, kConfirmTime = 1.70f;        // a Set card shown and put back
 struct ConfirmReveal { uint8_t controller; uint8_t location; uint32_t sequence; uint32_t code; };
 uint32_t ConfirmRevealSerial();
 const std::vector<ConfirmReveal>& ConfirmReveals();
@@ -915,6 +933,9 @@ void DevFxAttack(int con, int seq, int target_seq);   // target_seq < 0 = direct
 void DevFxAttackStep();
 void DevFxAttackStop();
 void DevFxEquip(const TargetPair& p);
+void DevFxReveal(int con, int loc, const std::vector<uint32_t>& codes);      // off the top of a pile
+void DevFxDeckTop(int con, uint32_t code);                                   // its top card is known to all (0 = no longer)
+void DevFxConfirm(int con, int loc, int seq, uint32_t code);                 // a Set card shown and put back
 void DevFxTarget(const std::vector<TargetRef>& t);
 void DevFxNegate(int con, int loc, int seq);
 void DevFxSave(int con, int loc, int seq, int kind);

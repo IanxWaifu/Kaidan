@@ -2448,7 +2448,7 @@ void App::Run() {
                     // the second it belongs to.
                     const auto vst = kaidan::video::TakeStats();
                     const auto ust = textures::TakeUploadStats();
-                    if (focused && !TransitionActive() && perf_frames > 0) {
+                    if ((focused || benchmark) && !TransitionActive() && perf_frames > 0) {
                         int    sc_n = 0, art_n = 0, cu_n = 0, ui_n = 0;
                         size_t sc_b = 0, art_b = 0, cu_b = 0, ui_b = 0;
                         textures::ScaledCacheStats(&sc_n, &sc_b);

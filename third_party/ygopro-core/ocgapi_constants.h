@@ -286,6 +286,10 @@
 /* This face-up card has effects to activate, and an effect applying to it keeps
    them from being activated. */
 #define KACT_NO_EFFECTS     0x800
+// Its attacks on a Defense Position monster inflict piercing damage.
+#define KACT_PIERCE         0x1000
+// Some effect has a say in the damage its battles deal: it cannot be told in advance.
+#define KACT_ODD_DAMAGE     0x2000
 
 /* Link Markers */
 #define LINK_MARKER_BOTTOM_LEFT  0001

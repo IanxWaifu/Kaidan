@@ -119,6 +119,13 @@ ImTextureID GetUI(const char* name, int* out_w = nullptr, int* out_h = nullptr);
 ImTextureID GetUIScaled(const char* name, int want_h,
                         int* out_w = nullptr, int* out_h = nullptr);
 
+// GetUIScaled for line work (card backs, icons, buttons, lettering): finely shrunk and kept half
+// as large again as it is drawn, so it stays crisp at every size. draw_h is the height the whole
+// picture is about to be drawn at, a sheet's too. Small copies only: leave big paintings to
+// GetUIScaled.
+ImTextureID GetUICrisp(const char* name, float draw_h,
+                       int* out_w = nullptr, int* out_h = nullptr);
+
 // Get, but pre-filtered for how small the card is about to be drawn.
 //
 // The card-art counterpart of GetUIScaled, with identical semantics: pass the
@@ -272,7 +279,8 @@ float ArtFade(uint32_t card_id);
 // duel's worth of card art it arrived seconds late.
 void PreloadUIAsync(const char* name, bool urgent = false);
 // Actor badges 0..2, card type badges 3..5. UVs include the standalone fallback.
-ImTextureID LogBadge(int index, ImVec2& uv0, ImVec2& uv1);
+// px = the whole pixels it is drawn across; start it on a whole pixel too.
+ImTextureID LogBadge(int index, int px, ImVec2& uv0, ImVec2& uv1);
 
 // ── Release a named UI sprite ────────────────────────────────────────────────
 // Deletes the GL texture behind GetUI(name) and forgets the cache entry, so the
@@ -384,6 +392,8 @@ bool HasExternal(const char* path);
 // offscreen, must-succeed work — never in a per-frame path, where those gates are
 // the entire reason frames stay smooth.
 ImTextureID GetExternalNow(const char* path, int* out_w = nullptr, int* out_h = nullptr);
+// GetUICrisp for a file outside assets/ui.
+ImTextureID GetExternalCrisp(const char* path, float draw_h, int* out_w = nullptr, int* out_h = nullptr);
 
 // Free every external image that was not drawn in the frame before — for a
 // window that has just closed (the Card Editor's frames, orbs and artwork, the

@@ -1135,9 +1135,16 @@ private:
         // seconds of that) and flies on from there.
         bool     rise = false;
         // How it is Summoned, if it has a way of its own: 1 Ambush (in shadow), 2 Manifest
-        // (it does not travel: it rises out of mist in its zone), 3 Astral (as a piece of night).
-        uint8_t  look = 0;
+        // (it does not travel: it rises out of mist in its zone). An Astral Summon, the moment
+        // monsters connect: 3 the one on top, 4 one going under it (both as a piece of night).
+        uint8_t  look = 0;           // 7: sent off a Deck, turning over in the air on its way
+        uint8_t  src_loc = 0, src_con = 0;   // that Deck
+        bool     shown = false;      // it was lying there face-up already
         bool     formed = false;     // it is in its zone, and is becoming the card
+        float    look_from = 0.0f;   // how far along it was (0..1) when it took that look
+        uint32_t was = 0;            // 5, a Rank-Up: the Xyz Monster it was, and which of `pile` that is; 6, an Astral swap: the one that was on top
+        int      was_at = -1;
+        std::vector<uint32_t> pile;  // moving to another zone: the cards it has under it and brings along
         float    turn0 = 0.0f, turn1 = 0.0f;
         // The SOURCE zone's geometry, captured at spawn from the zone's identity
         // rather than rediscovered later by position.
@@ -1913,7 +1920,7 @@ private:
     // burst slightly upward and sweep colour white → off-white → yellow.
     struct SummonParticle { float x, y, vx, vy, life, maxlife, r; float tr, tg, tb; bool warm; };
     std::vector<SummonParticle> summon_particles_;
-    void SpawnSummonBurst();
+    void SpawnSummonBurst(ImU32 tint = 0);      // 0 = gold
     void SpawnSummonBurstAt(float cx, float cy, float cwid, float chh,
                             float tr, float tg, float tb, bool warm);
     void UpdateSummonParticles(ImDrawList* dl, float dt);
@@ -1957,6 +1964,7 @@ private:
     // this duel. Reset on duel entry and when summon animations are switched
     // off, so they are warmed again when needed (a no-op once compiled).
     bool cutin_preloaded_ = false;
+    bool want_astral_ = false, want_manifest_ = false;      // a card here can use that art (set with cutin_preloaded_)
     // Seconds since this duel's board first appeared, used to HOLD the heavy
     // preloads back off the entry frames. Duel entry is the single busiest moment
     // in the program — card art decoding, the field mats uploading, the engine
@@ -1982,7 +1990,7 @@ private:
     struct ConfirmFlipFx { uint8_t con; uint8_t loc; uint32_t seq; uint32_t code; float t; };
     std::vector<ConfirmFlipFx> confirm_flips_;
     bool ConfirmFlipAt(uint8_t con, uint8_t loc, uint32_t seq,
-                       uint32_t& out_code, float& out_scaleX, bool& out_show_front) const;
+                       uint32_t& out_code, float& out_turn, float& out_air) const;
     // Big EdoPro-style phase announcement: the phase name slides in from the left,
     // holds centred, then slides off to the right (fading in/out). Driven off the
     // latched shown_phase_ so it fires once per phase change.

@@ -4789,11 +4789,15 @@ void main(){
   if (sh == 1) {
     float d = vShape.x, hw = abs(vShape.y);
     float beyond = max(vShape.z, vShape.w);
-    if (vShape.y < 0.0 && beyond > 0.0)          // round cap: a disc about the end point
-      cov = clamp(hw + 0.5 - length(vec2(d, beyond)), 0.0, 1.0);
-    else
-      cov = clamp(min(d + hw, 0.5) - max(d - hw, -0.5), 0.0, 1.0)
-          * (vShape.y < 0.0 ? 1.0 : clamp(0.5 - vShape.z, 0.0, 1.0) * clamp(0.5 - vShape.w, 0.0, 1.0));
+    bool cap = vShape.y < 0.0 && beyond > 0.0;      // round cap: a disc about the end point
+    float off = cap ? length(vec2(d, beyond)) : abs(d);
+    float ends = vShape.y < 0.0 ? 1.0 : clamp(0.5 - vShape.z, 0.0, 1.0) * clamp(0.5 - vShape.w, 0.0, 1.0);
+    cov = cap ? clamp(hw + 0.5 - off, 0.0, 1.0) : clamp(min(d + hw, 0.5) - max(d - hw, -0.5), 0.0, 1.0);
+    // A line several pixels wide (a big screen) is a beam of light, round across:
+    // brightest along its middle and gone at its sides, never a flat ribbon.
+    float q = off / (hw + 0.5);
+    q = max(0.0, 1.0 - q * q);
+    cov = mix(cov, 1.35 * q * sqrt(q), smoothstep(0.9, 2.6, hw)) * ends;
   } else if (sh == 4) {
     // Any ellipse: u is the point mapped back onto the unit circle; the
     // distance to the edge in pixels comes from how fast |u|^2 changes.

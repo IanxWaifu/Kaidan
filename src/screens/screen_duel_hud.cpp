@@ -715,7 +715,7 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
     float now = (float)ImGui::GetTime();
     float availw = ImGui::GetContentRegionAvail().x;
     ImFont* sf = fonts::Serif ? fonts::Serif : ImGui::GetFont();
-    float badge = S(15.0f), fsz = S(12.0f);
+    float badge = std::floor(S(15.0f) + 0.5f), fsz = S(12.0f);
     const bool  pictures = settings::LogPicturesShown();
     const float pic = S(35.0f), ldt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
 
@@ -743,7 +743,7 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
         // A line about no one card (a draw, a phase) keeps its icon.
         const bool has_pic = pictures && (e.code != 0 || (e.hidden && e.tag != 0));
         float cx = bx + badge + S(3.0f);
-        float b2 = badge * 0.86f;
+        float b2 = std::floor(badge * 0.86f + 0.5f);
         if (bn) cx += b2 + S(2.0f);
         if (has_pic) cx = bx + S(1.0f) + pic + S(2.0f);
         float tx = cx + S(4.0f);
@@ -837,7 +837,7 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
                 wdl->AddRectFilled(l0, ImVec2(l0.x + S(2.0f), l1.y), IM_COL32(240, 198, 108, (int)(235 * e.lit)));
             }
             ImVec2 uv0, uv1;
-            ImTextureID ai = has_pic ? (ImTextureID)0 : textures::LogBadge(actorBadge, uv0, uv1);
+            ImTextureID ai = has_pic ? (ImTextureID)0 : textures::LogBadge(actorBadge, (int)badge, uv0, uv1);
             if (has_pic) {
                 const ImVec2 p0(std::floor(bx + S(2.0f)), std::floor(rp.y + (row_h - pic) * 0.5f)), p1(p0.x + std::floor(pic), p0.y + std::floor(pic));
                 // The artwork and none of the frame, as a square of an 813 x 1185 card:
@@ -852,7 +852,7 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
                 if (e.code == 0) { mx_ = 406.5f; my_ = 0.468f * 1185.0f; half = 0.33f * 813.0f; }
                 const int ch = (int)(p1.y - p0.y) * 1185 / (int)(half * 2.0f);
                 int tw = 0, th = 0;
-                ImTextureID t = e.code != 0 ? textures::GetScaled(e.code, ch, &tw, &th) : textures::GetUIScaled(settings::CardBackTexture(), ch, &tw, &th);
+                ImTextureID t = e.code != 0 ? textures::GetScaled(e.code, ch, &tw, &th) : textures::GetUICrisp(settings::CardBackTexture(), (float)ch, &tw, &th);
                 ImVec2 a0((mx_ - half) / 813.0f, (my_ - half) / 1185.0f), a1((mx_ + half) / 813.0f, (my_ + half) / 1185.0f);
                 const float ar = th > 0 ? (float)tw / (float)th : 813.0f / 1185.0f;
                 if (std::fabs(ar - 813.0f / 1185.0f) > 0.05f) {      // no framed card: the middle of the picture
@@ -867,7 +867,10 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
                                                : IM_COL32((int)(214 + 26 * g), (int)(52 + 146 * g), (int)(58 + 50 * g), (int)(235 * alpha));
                 wdl->AddRect(p0, p1, rim, 0.0f, 0, std::max(1.0f, std::floor(S(1.4f))));
             }
-            else if (ai) wdl->AddImage(ai, ImVec2(bx, rp.y), ImVec2(bx+badge, rp.y+badge), uv0, uv1, tint);
+            else if (ai) {
+                const ImVec2 at(std::floor(bx + 0.5f), std::floor(rp.y + 0.5f));
+                wdl->AddImage(ai, at, ImVec2(at.x + badge, at.y + badge), uv0, uv1, tint);
+            }
             else {
                 uint32_t fc = e.actor==1 ? duelui::T_SPL
                             : e.actor==2 ? duelui::CRIMSON : duelui::GOLD_MID;
@@ -876,10 +879,10 @@ void ScreenDuel::RenderBattleLog(float x, float y, float w, float h) {
             }
         }
         if (bn && !has_pic) {
-            float bx2 = bx + badge + S(3.0f);
-            float by2 = rp.y + (badge - b2) * 0.5f;
+            const float bx2 = std::floor(bx + 0.5f) + badge + std::floor(S(3.0f) + 0.5f);
+            const float by2 = std::floor(rp.y + 0.5f) + std::floor((badge - b2) * 0.5f);
             ImVec2 uv0, uv1;
-            ImTextureID bi = textures::LogBadge(e.kind + 2, uv0, uv1);
+            ImTextureID bi = textures::LogBadge(e.kind + 2, (int)b2, uv0, uv1);
             if (bi) wdl->AddImage(bi, ImVec2(bx2, by2), ImVec2(bx2+b2, by2+b2), uv0, uv1, tint);
         }
         ImU32 tcol = hov_row
@@ -2092,14 +2095,15 @@ void ScreenDuel::RenderInfoPanel(float x, float y, float w, float h) {
     float ecx = (amn.x+amx.x)*0.5f, ecy = (amn.y+amx.y)*0.5f;
     dl->AddRectFilled(amn, amx, theme::U32(duelui::PANEL_BLK));
     if (c) {
-        int tw=0, th=0; ImTextureID tex = textures::Get(c->id, &tw, &th);
+        int tw=0, th=0; ImTextureID tex = textures::GetScaled(c->id, (int)(amx.y - amn.y), &tw, &th);
         g_card_foil = FoilAt(preview_ctl, preview_loc, preview_seq, preview_id);
         {
             // The one place in a duel a foil moves: the large preview never
             // carries the "can activate" sheen, so its pulse cannot be taken
             // for one.
             foils::MotionScope foil_moves(true);
-            DrawCardFit(dl, tex, tw, th, amn, amx);
+            // A pixel under the trim all round: a shrunk copy's outermost pixel is faded.
+            DrawCardFit(dl, tex, tw, th, ImVec2(amn.x - 1.0f, amn.y - 1.0f), ImVec2(amx.x + 1.0f, amx.y + 1.0f));
         }
         g_card_foil = 0;
     } else if (preview_id == kHoverCardBack) {
@@ -2191,7 +2195,6 @@ void ScreenDuel::RenderInfoPanel(float x, float y, float w, float h) {
             // (gold star on a black field) and label the hover "Rank".
             bool isxyz = (c->type_raw & TYPE_XYZ) != 0;
             const char* pip = isxyz ? "icons/rank_star" : "icons/level_star";
-            int sw=0, sh=0; ImTextureID star = textures::GetUI(pip, &sw, &sh);
             // Lay all the stars out in a row, shrinking them only if the level is
             // high enough that the full-size row wouldn't fit the column.
             float room = (rp.x + avail) - cxp;
@@ -2199,6 +2202,7 @@ void ScreenDuel::RenderInfoPanel(float x, float y, float w, float h) {
             if (n > 0) { float fit = (room - (n - 1) * S(2.0f)) / (float)n;
                          if (fit < ss) ss = fit; }
             if (ss < S(7.0f)) ss = S(7.0f);
+            const ImTextureID star = textures::GetUICrisp(pip, ss);
             float row_x0 = cxp;
             if (star && n > 0) {
                 float sy = rp.y + (rowh - ss) * 0.5f;
@@ -2284,7 +2288,7 @@ void ScreenDuel::RenderInfoPanel(float x, float y, float w, float h) {
         bool drew_attr = false;
         for (const auto& ae : kAttrIcons) {
             if (!(c->attr_raw & ae.bit)) continue;
-            int iw=0, ih=0; ImTextureID ic = textures::GetUI(ae.icon, &iw, &ih);
+            const ImTextureID ic = textures::GetUICrisp(ae.icon, S(13.0f));
             if (ic) {
                 if (drew_attr) ImGui::SameLine(0, S(2.0f));
                 ImGui::Image(ic, ImVec2(S(13.0f), S(13.0f)));

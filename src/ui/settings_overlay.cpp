@@ -184,6 +184,9 @@ const char* kCardBackTex[(int)CardBack::COUNT] = {
     "cards/Custom_Cover",
 };
 const char* kCardBackLabel[(int)CardBack::COUNT] = { "Gold", "Black", "Red", "Custom" };
+CardBand g_card_band = CardBand::Auto;
+const char* kCardBandTex[(int)CardBand::COUNT] = { "", "", "russet", "charcoal", "ochre", "crimson", "royal", "violet", "emerald", "ivory", "gold", "silver" };
+const char* kCardBandLabel[(int)CardBand::COUNT] = { "Match Cover", "None", "Russet", "Charcoal", "Ochre", "Crimson", "Royal Blue", "Violet", "Emerald", "Ivory", "Polished Gold", "Polished Silver" };
 } // namespace
 
 // ── Background ───────────────────────────────────────────────────────────────
@@ -905,7 +908,22 @@ CardBack GetCardBack() { return g_card_back; }
 const char* CardBackTexture() {
     int i = (int)g_card_back;
     if (i < 0 || i >= (int)CardBack::COUNT) i = 0;
-    return kCardBackTex[i];
+    static const CardBand own[(int)CardBack::COUNT] = { CardBand::Ochre, CardBand::Charcoal, CardBand::Russet, CardBand::None };
+    const CardBand band = g_card_band == CardBand::Auto ? own[i] : g_card_band;
+    if (band == CardBand::None) return kCardBackTex[i];
+    static std::string names[(int)CardBack::COUNT][(int)CardBand::COUNT];       // made once each: asked for by every card, every frame
+    std::string& n = names[i][(int)band];
+    if (n.empty()) n = std::string(kCardBackTex[i]) + "+band_" + kCardBandTex[(int)band];
+    return n.c_str();
+}
+
+CardBand GetCardBand() { return g_card_band; }
+void SetCardBand(CardBand b) {
+    if ((int)b < 0 || b >= CardBand::COUNT || b == g_card_band) return;
+    const std::string was = CardBackTexture();
+    g_card_band = b;
+    if (was != CardBackTexture()) textures::ReleaseUI(was.c_str());             // as SetCardBack
+    prefs::SetInt("card_band", (int)b);
 }
 
 void SetCardBack(CardBack cb) {
@@ -925,6 +943,8 @@ void InitPrefs() {
     int i = prefs::GetInt("card_back", (int)CardBack::Red);
     if (i < 0 || i >= (int)CardBack::COUNT) i = (int)CardBack::Red;
     g_card_back = (CardBack)i;
+    i = prefs::GetInt("card_band", 0);
+    g_card_band = i < 0 || i >= (int)CardBand::COUNT ? CardBand::Auto : (CardBand)i;
 
     // Background: stored as a file stem. Resolve it against what is actually on
     // disk now — a clip that has since been deleted simply falls back to the
@@ -3081,7 +3101,7 @@ void Render(App& app, bool in_duel) {
     {
         // The mockup's link row; it expands in place, so the chevron turns
         // to point DOWN when open.
-        linkRow("Card Back", "Choose the reverse art for your deck", &g_show_cardback);
+        linkRow("Card Back", "Choose the cover of your cards and the band round it", &g_show_cardback);
     }
 
     if (g_show_cardback) {
@@ -3090,9 +3110,11 @@ void Render(App& app, bool in_duel) {
         // settings::CardBackTexture() each frame, so picking one repoints them all
         // on the next frame — nothing to reload.
         {
-            const int r = comboRow("Design", nullptr, kCardBackLabel,
+            const int r = comboRow("Cover", nullptr, kCardBackLabel,
                                    (int)CardBack::COUNT, (int)GetCardBack());
             if (r >= 0) SetCardBack((CardBack)r);
+            const int b = comboRow("Band", nullptr, kCardBandLabel, (int)CardBand::COUNT, (int)GetCardBand());
+            if (b >= 0) SetCardBand((CardBand)b);
         }
 
         ImGui::Dummy(ImVec2(0, S(1.95f)));
@@ -3105,7 +3127,7 @@ void Render(App& app, bool in_duel) {
         //      480x700 image and leaves the sampler to shrink it to ~64px — a
         //      ~10x reduction, four linear taps out of a hundred covered texels.
         //      It is precisely the softening the pre-filtered variants exist to
-        //      prevent, and the duel has used GetUIScaled since the round that
+        //      prevent, and the duel has used them since the round that
         //      added them (see CardBack() in screen_duel_internal.hpp). So the
         //      settings preview was showing a visibly worse image than the game.
         //
@@ -3116,8 +3138,8 @@ void Render(App& app, bool in_duel) {
         //      exactly as DrawCardFit does.
         {
             int bw = 0, bh = 0;
-            float ph = S(64.0f);
-            ImTextureID back = textures::GetUIScaled(CardBackTexture(), (int)ph,
+            float ph = S(150.0f);                      // large enough to judge the band by
+            ImTextureID back = textures::GetUICrisp(CardBackTexture(), ph,
                                                      &bw, &bh);
             float pw = (bw > 0 && bh > 0) ? ph * ((float)bw / (float)bh)
                                           : ph * (59.0f / 86.0f);
@@ -3128,8 +3150,7 @@ void Render(App& app, bool in_duel) {
             ImDrawList* d = ImGui::GetWindowDrawList();
             if (back) d->AddImage(back, p0, p1);
             else      d->AddRectFilled(p0, p1, theme::U32(theme::HEX_DEEP), S(3.0f));
-            d->AddRect(p0, p1, theme::U32(theme::HEX_GOLD, 0.55f), S(3.0f), 0, S(1.0f));
-            ImGui::Dummy(ImVec2(0, ph + S(1.95f)));
+            ImGui::Dummy(ImVec2(0, ph + S(6.0f)));
         }
         if (GetCardBack() == CardBack::Custom) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::Col(theme::HEX_ASH, 1.0f));
@@ -3311,10 +3332,12 @@ void Render(App& app, bool in_duel) {
             { CardAnim::Pendulum,      nullptr,             "Pendulum Summon",         "Two streams of light meet between the scales" },
             { CardAnim::Ambush,         nullptr,             "Ambush Monsters",        "The monster lunges out of the shadows" },
             { CardAnim::Manifest,       nullptr,             "Manifest Monsters",      "The monster rises out of mist in its zone" },
-            { CardAnim::Astral,         nullptr,             "Astral Monsters",        "A piece of the night sky becomes the card" },
+            { CardAnim::Astral,         nullptr,             "Astral Summon",          "Astral Monsters that connect turn to night sky" },
+            { CardAnim::RankUp,         nullptr,             "Rank-Up",                "Light climbs the old Xyz Monster's materials and forges the new one" },
             { CardAnim::Revive,        nullptr,             "From the Graveyard",      "The card climbs out of the pile in a pale light" },
             { CardAnim::Unbanish,      nullptr,             "Back from Banishment",    "The rift opens again and lets the card out" },
             { CardAnim::ToGrave,       "Leaving the field", "Sent to the Graveyard",   "The card dims and is carried to the pile" },
+            { CardAnim::Milled,        nullptr,             "Sent from the Deck",      "Cards turn over off the Deck and spill to where they go" },
             { CardAnim::Discard,       nullptr,             "Discarded",               "The card crumbles to ash on its way" },
             { CardAnim::Banish,        nullptr,             "Banished",                "The card is pulled into a rift" },
             { CardAnim::BattleBreak,   nullptr,             "Destroyed in Battle",     "The card cracks and breaks apart" },
@@ -3329,7 +3352,9 @@ void Render(App& app, bool in_duel) {
             { CardAnim::AttributeGlow, nullptr,             "Attribute Glow",          "Light in the monster's Attribute colour around it" },
             { CardAnim::BossAura,       nullptr,             "Strongest Monster",      "A heavy aura around the highest ATK, 2500 or more" },
             { CardAnim::LinkArrows,     nullptr,             "Link Arrows",            "The arrows and the zones they point to light up" },
+            { CardAnim::CoLink,         nullptr,             "Co-Linked Monsters",     "A current runs between arrows that point at each other" },
             { CardAnim::Piles,         nullptr,             "Pile Height",             "Piles sink and grow smoothly as cards come and go" },
+            { CardAnim::Activation,    nullptr,             "Activations",             "The card lights up on the field too: gold for monsters, teal for Spells, magenta for Traps" },
             { CardAnim::ChainStack,    nullptr,             "Chain Stack",             "The cards on the chain pile up at the side" },
             { CardAnim::ResolveCall,   nullptr,             "Resolve Call",            "The word Resolve appears as a chain starts to resolve" },
             { CardAnim::Negated,       nullptr,             "Negated",                 "The light is snuffed out of the card" },
@@ -3344,11 +3369,13 @@ void Render(App& app, bool in_duel) {
             { CardAnim::Unaffected,    nullptr,             "Unaffected by Effects",   "The card hovers over a soft pale light" },
             { CardAnim::Locked,        nullptr,             "Locked Cards",            "Red chains: can't attack. Violet: can't use effects" },
             { CardAnim::LockBreak,      nullptr,             "Locks Breaking",         "The chains snap when a lock ends" },
-            { CardAnim::FieldArt,      nullptr,             "Field Spell Art",         "The newest Field Spell's artwork covers the mat" },
+            { CardAnim::FieldArt,      nullptr,             "Field Spell Art",         "The newest Field Spell's artwork spreads over the mat" },
             { CardAnim::DamageNumber,  "Battle and LP",     "Damage Number",           "Damage flies from the card to the LP bar" },
             { CardAnim::LifeGain,      nullptr,             "Gaining LP",              "Soft light runs into the LP bar" },
             { CardAnim::Clash,         nullptr,             "Battle Clashes",          "The bigger the ATK difference, the harder the hit" },
             { CardAnim::AttrAttack,     nullptr,             "Attribute Attacks",      "The hit takes the attacker's Attribute" },
+            { CardAnim::Pierce,         nullptr,             "Piercing Damage",        "The attack breaks through and carries on into the LP" },
+            { CardAnim::WinningBlow,    nullptr,             "Winning Blow",           "The mat darkens around an attack that will end the duel" },
             { CardAnim::FinishingBlow, nullptr,             "Finishing Blow",          "Time slows on the hit that ends the duel" },
             { CardAnim::DirectAttack,  nullptr,             "Direct Attacks",          "A longer lunge, and the board takes the hit" },
             { CardAnim::AttackStopped, nullptr,             "Stopped Attacks",         "The attacker is thrown back by a wall" },
@@ -4298,6 +4325,7 @@ void Render(App& app, bool in_duel) {
                 SetLogPicturesShown(false);
                 SetEffectSpotlightAutoFocusDisabled(false);
                 SetCardBack(CardBack::Red);
+                SetCardBand(CardBand::Auto);
                 SetBackgroundMode(BackgroundMode::Video);
                 g_reset_armed = false;
             }

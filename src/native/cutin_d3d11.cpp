@@ -116,11 +116,15 @@ float4 PsMain(VOut i) : SV_Target {
   if (sh == 1) {
     float d = i.shape.x, hw = abs(i.shape.y);
     float beyond = max(i.shape.z, i.shape.w);
-    if (i.shape.y < 0.0 && beyond > 0.0)
-      cov = clamp(hw + 0.5 - length(float2(d, beyond)), 0.0, 1.0);
-    else
-      cov = clamp(min(d + hw, 0.5) - max(d - hw, -0.5), 0.0, 1.0)
-          * (i.shape.y < 0.0 ? 1.0 : clamp(0.5 - i.shape.z, 0.0, 1.0) * clamp(0.5 - i.shape.w, 0.0, 1.0));
+    bool cap = i.shape.y < 0.0 && beyond > 0.0;      // round cap: a disc about the end point
+    float off = cap ? length(float2(d, beyond)) : abs(d);
+    float ends = i.shape.y < 0.0 ? 1.0 : clamp(0.5 - i.shape.z, 0.0, 1.0) * clamp(0.5 - i.shape.w, 0.0, 1.0);
+    cov = cap ? clamp(hw + 0.5 - off, 0.0, 1.0) : clamp(min(d + hw, 0.5) - max(d - hw, -0.5), 0.0, 1.0);
+    // A line several pixels wide (a big screen) is a beam of light, round across:
+    // brightest along its middle and gone at its sides, never a flat ribbon.
+    float q = off / (hw + 0.5);
+    q = max(0.0, 1.0 - q * q);
+    cov = lerp(cov, 1.35 * q * sqrt(q), smoothstep(0.9, 2.6, hw)) * ends;
   } else if (sh == 4) {
     cov = clamp(0.5 - eAny / max(length(gAny), 1e-6), 0.0, 1.0);
   } else if (sh == 2) {

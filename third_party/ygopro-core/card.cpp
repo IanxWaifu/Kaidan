@@ -3717,11 +3717,24 @@ uint32_t card::get_standing() {
 		pduel->lua->function_names(function, words, 4, found);
 		return !found[0] && !found[1] && !found[2] && !found[3];
 	};
+	static constexpr uint32_t damage_codes[] = { EFFECT_DEFENSE_ATTACK, EFFECT_CHANGE_BATTLE_STAT, EFFECT_NO_BATTLE_DAMAGE, EFFECT_AVOID_BATTLE_DAMAGE,
+		EFFECT_REFLECT_BATTLE_DAMAGE, EFFECT_BATTLE_DAMAGE_TO_EFFECT, EFFECT_BOTH_BATTLE_DAMAGE, EFFECT_ALSO_BATTLE_DAMAGE, EFFECT_CHANGE_BATTLE_DAMAGE };
+	// Damage steps are where these matter: a condition that looks at the battle says nothing yet.
+	auto about_battle = [this](int32_t function) {
+		static constexpr const char* words[] = { "GetAttacker", "GetAttackTarget", "GetBattle", "GetCurrentPhase", "IsPhase", "IsDamageStep", "IsBattle", "GetBattled", "IsRelateToBattle" };
+		bool found[9];
+		pduel->lua->function_names(function, words, 9, found);
+		return std::find(std::begin(found), std::end(found), true) != std::end(found);
+	};
+	auto about_damage = [](uint32_t code) { return std::find(std::begin(damage_codes), std::end(damage_codes), code) != std::end(damage_codes); };
 	auto consider = [&](effect* peffect, uint32_t code, bool ranged, bool targeted) {
 		if(peffect->is_flag(EFFECT_FLAG_COUNT_LIMIT) && peffect->count_limit == 0)
 			return;
-		if(!harmless(peffect->condition) || (targeted && !harmless(peffect->target)))
+		if(!harmless(peffect->condition) || (targeted && !harmless(peffect->target))) {
+			if(about_damage(code))
+				safe |= KACT_ODD_DAMAGE;                       // it may
 			return;
+		}
 		const auto was_id = peffect->id;
 		const auto was_status = peffect->status;
 		const auto was_next = game_field->infos.field_id;
@@ -3736,8 +3749,11 @@ uint32_t card::get_standing() {
 			peffect->status = was_status;
 			game_field->infos.field_id = was_next;
 		}
-		if(!on)
+		if(!on) {
+			if(about_damage(code) && about_battle(peffect->condition))
+				safe |= KACT_ODD_DAMAGE;                       // not now, but it may be by then
 			return;
+		}
 		if(code == EFFECT_CANNOT_ATTACK || code == EFFECT_CANNOT_ATTACK_ANNOUNCE) {
 			safe |= KACT_NO_ATTACK;
 			return;
@@ -3748,6 +3764,14 @@ uint32_t card::get_standing() {
 		}
 		if(code == EFFECT_CANNOT_TRIGGER) {
 			safe |= KACT_NO_EFFECTS;
+			return;
+		}
+		if(code == EFFECT_PIERCE) {
+			safe |= KACT_PIERCE;
+			return;
+		}
+		if(about_damage(code)) {
+			safe |= KACT_ODD_DAMAGE;
 			return;
 		}
 		if(code == EFFECT_IMMUNE_EFFECT) {
@@ -3803,10 +3827,7 @@ uint32_t card::get_standing() {
 		}
 	};
 	const bool monster = current.location == LOCATION_MZONE;
-	for(uint32_t code : { EFFECT_INDESTRUCTABLE, EFFECT_INDESTRUCTABLE_EFFECT, EFFECT_INDESTRUCTABLE_BATTLE, EFFECT_INDESTRUCTABLE_COUNT,
-			EFFECT_IMMUNE_EFFECT, EFFECT_CANNOT_TRIGGER, EFFECT_CANNOT_ATTACK, EFFECT_CANNOT_ATTACK_ANNOUNCE, EFFECT_UNSTOPPABLE_ATTACK }) {
-		if(!monster && (code == EFFECT_CANNOT_ATTACK || code == EFFECT_CANNOT_ATTACK_ANNOUNCE || code == EFFECT_UNSTOPPABLE_ATTACK))
-			continue;
+	auto look_all = [&](uint32_t code) {
 		look(single_effect, code, 0);
 		for(auto& pcard : equiping_cards)
 			look(pcard->equip_effect, code, 1);
@@ -3817,6 +3838,23 @@ uint32_t card::get_standing() {
 		for(auto& pcard : astralay_materials)
 			look(pcard->astralmaterial_effect, code, 3);
 		look(game_field->effects.aura_effect, code, 4);
+	};
+	for(uint32_t code : { EFFECT_INDESTRUCTABLE, EFFECT_INDESTRUCTABLE_EFFECT, EFFECT_INDESTRUCTABLE_BATTLE, EFFECT_INDESTRUCTABLE_COUNT,
+			EFFECT_IMMUNE_EFFECT, EFFECT_CANNOT_TRIGGER, EFFECT_CANNOT_ATTACK, EFFECT_CANNOT_ATTACK_ANNOUNCE, EFFECT_UNSTOPPABLE_ATTACK }) {
+		if(!monster && (code == EFFECT_CANNOT_ATTACK || code == EFFECT_CANNOT_ATTACK_ANNOUNCE || code == EFFECT_UNSTOPPABLE_ATTACK))
+			continue;
+		look_all(code);
+	}
+	if(monster) {
+		look_all(EFFECT_PIERCE);
+		for(uint32_t code : damage_codes) {
+			look_all(code);
+			// What applies to a player is taken as being about every battle.
+			auto rg = game_field->effects.aura_effect.equal_range(code);
+			for(auto eit = rg.first; eit != rg.second; ++eit)
+				if(eit->second->is_flag(EFFECT_FLAG_PLAYER_TARGET))
+					safe |= KACT_ODD_DAMAGE;
+		}
 	}
 	if(safe & KACT_SAFE_BATTLE)
 		safe &= ~KACT_SAFE_BATTLE_IF;

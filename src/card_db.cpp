@@ -651,6 +651,12 @@ int TextCount() { return (int)g_texts.size(); }
 
 int Count() { return (int)g_cards.size(); }
 
+uint32_t AnyTypes(uint32_t mask) {
+    uint32_t any = 0;
+    for (const Card& c : g_cards) if ((any |= c.type_raw & mask) == mask) break;
+    return any;
+}
+
 const Card* Find(uint32_t id) {
     auto it = g_index.find(id);
     if (it == g_index.end()) return nullptr;

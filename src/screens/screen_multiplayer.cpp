@@ -1160,7 +1160,7 @@ void ScreenMultiplayer::Render(App& app) {
             // Offline is the same globe, dimmed and a little desaturated
             // (the old globe_inactive.png was exactly that, as a second file).
             int giw = 0, gih = 0;
-            if (ImTextureID g = textures::GetUI("icons/globe_active", &giw, &gih)) {
+            if (ImTextureID g = textures::GetUICrisp("icons/globe_active", gs, &giw, &gih)) {
                 const float asp = (gih > 0) ? (float)giw / (float)gih : 1.0f;
                 const ImVec2 d  = ui::skin::FitAspect(ImVec2(gs, gs), asp);
                 const ImU32 tint = online ? IM_COL32_WHITE : IM_COL32(178, 168, 172, 255);

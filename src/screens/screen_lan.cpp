@@ -13,6 +13,7 @@
 #include "ui/theme.hpp"
 #include "ui/fonts.hpp"
 #include "ui/settings_overlay.hpp"
+#include "ui/textures.hpp"
 #include "ui/chrome.hpp"
 #include "ui/skin.hpp"
 #include "ui/fit.hpp"
@@ -710,6 +711,10 @@ void ScreenLAN::OnEnter() {
     // TO LOBBY goes. Done on ENTRY rather than at each of the four duel-start
     // call sites, because one of those is always the one somebody forgets.
     mplobby::SetLobbyScreen(mp_mode_ ? Screen::MPLobby : Screen::LAN);
+
+    // Rock-paper-scissors draws these on its first frame; loaded there, they held it up for 0.1 s.
+    for (const char* n : { settings::CardBackTexture(), "cards/card_rock", "cards/card_paper", "cards/card_scissors" })
+        if (n && n[0]) textures::PreloadUIAsync(n);
 
     // ── No modal sub-state of this room survives a visit to another screen ───
     //

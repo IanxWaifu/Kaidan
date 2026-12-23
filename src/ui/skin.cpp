@@ -187,6 +187,7 @@ void DrawRule(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float th, float alpha) {
     int tw = 0, th_px = 0;
     if (ImTextureID tex = RuleTexture(&tw, &th_px)) {
         if (tw > 0) {
+            if (const ImTextureID own = textures::GetUICrisp("ornaments/divider", std::max(th, std::min(GEM_MIN_TH, natural)))) tex = own;
             ImU32 col = IM_COL32(255, 255, 255, (int)(255.0f * alpha));
 
             // Draws one slice of the strip: the stretch of the span between `d0`

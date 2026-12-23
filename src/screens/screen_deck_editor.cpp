@@ -1704,13 +1704,11 @@ void ScreenDeckEditor::RenderSearchPanel() {
             if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
                 uint32_t cid = c->id;
                 ImGui::SetDragDropPayload("KAIDAN_CARD", &cid, sizeof(cid));
-                int dtw = 0, dth = 0;
-                ImTextureID dtex = textures::Get(c->id, &dtw, &dth);
                 // Match the deck's card size so the grabbed card looks the same as
                 // it will once dropped (falls back to a sane size pre-first-render).
                 float gw = main_card_w_ > 0.0f ? main_card_w_ : S(60.0f);
                 float gh = main_card_h_ > 0.0f ? main_card_h_ : S(79.0f);
-                DrawCenteredDragGhost(dtex, gw, gh);
+                DrawCenteredDragGhost(textures::GetScaled(c->id, (int)gh), gw, gh);
                 ImGui::EndDragDropSource();
             }
 
@@ -2123,7 +2121,7 @@ void ScreenDeckEditor::RenderCardInfo() {
         // Subtle dark backing behind the art (covers any letterbox / transparency).
         dl->AddRectFilled(imin, imax, theme::U32(theme::HEX_BLACK, 0.30f), S(5.0f));
         int tw=0, th=0;
-        ImTextureID tex = textures::Get(c->id, &tw, &th);
+        ImTextureID tex = textures::GetScaled(c->id, (int)(imax.y - imin.y), &tw, &th);
         float pfade = textures::ArtFade(c->id);
         // The list and the grid no longer pull the full-size face in behind
         // every thumbnail, so the first hover of a card finds it not loaded yet
@@ -2304,12 +2302,12 @@ void ScreenDeckEditor::RenderCardInfo() {
             int n = c->level; if (n < 0) n = 0; if (n > 13) n = 13;
             bool isxyz = (c->type_raw & TYPE_XYZ) != 0;
             const char* pip = isxyz ? "icons/rank_star" : "icons/level_star";
-            int sw=0, sh=0; ImTextureID star = textures::GetUI(pip, &sw, &sh);
             float room = (rp.x + avail_w) - cxp;
             float starsz = S(15.0f);
             if (n > 0) { float fit = (room - (n - 1) * S(2.0f)) / (float)n;
                          if (fit < starsz) starsz = fit; }
             if (starsz < S(7.0f)) starsz = S(7.0f);
+            const ImTextureID star = textures::GetUICrisp(pip, starsz);
             float row_x0 = cxp;
             if (star && n > 0) {
                 float sy = rp.y + (rowh - starsz) * 0.5f;
@@ -2390,7 +2388,7 @@ void ScreenDeckEditor::RenderCardInfo() {
         bool drew_attr = false;
         for (const auto& ae : kAttrIcons) {
             if (!(c->attr_raw & ae.bit)) continue;
-            int iw=0, ih=0; ImTextureID ic = textures::GetUI(ae.icon, &iw, &ih);
+            const ImTextureID ic = textures::GetUICrisp(ae.icon, S(13.0f));
             if (ic) {
                 if (drew_attr) ImGui::SameLine(0, S(2.0f));
                 ImGui::Image(ic, ImVec2(S(13.0f), S(13.0f)));

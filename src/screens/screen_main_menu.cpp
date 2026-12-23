@@ -6,6 +6,7 @@
 #include "version.hpp"
 #include "screens/all_screens.hpp"
 #include "app.hpp"
+#include "ui/card_edge.hpp"
 #include "ui/theme.hpp"
 #include "ui/skin.hpp"
 #include "ui/fonts.hpp"
@@ -1146,7 +1147,9 @@ void ScreenMainMenu::Render(App& app) {
                 const float cs = std::cos(s_th), sn = std::sin(s_th);
                 const float ang = std::atan2(sn, cs);        // -pi..pi: 0 is facing you
                 const bool  back = cs < 0.0f;
-                auto proj = [&](float lx, float ly) { return projAt(cs, sn, lx, ly); };
+                // It has a thickness: turning, its side comes round; and its foot always shows a little.
+                const float thick = cw * 0.0165f, away = -thick * sn * (back ? -1.0f : 1.0f);
+                auto proj = [&](float lx, float ly) { ImVec2 p = projAt(cs, sn, lx, ly); p.x -= away * 0.5f; return p; };
                 // Everything soft below is one shared-vertex mesh with a colour
                 // per vertex, so the GPU blends smoothly between them. Separate
                 // filled shapes (stacked rectangles, a grid of little quads)
@@ -1225,13 +1228,18 @@ void ScreenMainMenu::Render(App& app) {
                                  return IM_COL32(0, 0, 0, (int)(120.0f * a * softFall(x, y, shx, shy, sf)));
                              });
                 }
+                {
+                    const ImVec2 q[4] = { proj(-hw, -hh), proj(hw, -hh), proj(hw, hh), proj(-hw, hh) };
+                    const int sv = (int)(255.0f * (1.0f - 0.10f * std::fabs(sn)));
+                    ui::CardEdge(dl, q, ImVec2(away, thick * 0.36f), IM_COL32(sv, sv, sv, (int)(245 * a)));
+                }
                 // The face — or, past a quarter turn, the sleeve the duel uses
                 // for card backs (read left to right from behind, so its u runs
                 // the other way). The side turning away darkens slightly.
                 ImTextureID side = tex;
                 if (back) {
                     int bw = 0, bh = 0;
-                    const ImTextureID bt = textures::GetUIScaled(settings::CardBackTexture(), (int)ch, &bw, &bh);
+                    const ImTextureID bt = textures::GetUICrisp(settings::CardBackTexture(), ch, &bw, &bh);
                     if (bt && bw > 0 && bh > 0) side = bt;
                 }
                 auto su = [&](float u) { return back ? 1.0f - u : u; };
@@ -1591,14 +1599,13 @@ void ScreenMainMenu::Render(App& app) {
         // 2048px file. Textures here have no mip chain, so the GPU shrinking
         // the full image 2-4x itself reads only four source texels per screen
         // pixel and skips the rest: that is what left the wordmark's diagonals
-        // and curves stair-stepped. GetUIScaled box-filters every source texel
-        // into the copy (64px height buckets, built off the render thread) and
+        // and curves stair-stepped. GetUICrisp weighs every source texel
+        // into the copy (one for each size, built off the render thread) and
         // hands back the full image until it is ready, or when the logo is
         // drawn near full size and no copy is needed.
-        const int want_h = (int)std::ceil(tex_h);
-        if (ImTextureID t = textures::GetUIScaled("logo", want_h)) logo_tex = t;
+        if (ImTextureID t = textures::GetUICrisp("logo", tex_h)) logo_tex = t;
         if (logo_glow)
-            if (ImTextureID t = textures::GetUIScaled("logo_glow", want_h)) logo_glow = t;
+            if (ImTextureID t = textures::GetUICrisp("logo_glow", tex_h)) logo_glow = t;
 
         if (logo_glow) {
             // The bloom is split in two on purpose. The art bakes in only a

@@ -89,7 +89,7 @@ void DrawCard(ImDrawList* dl, int t, ImVec2 a, ImVec2 b, float alpha, float lit)
     const ImVec2 p(cx - w * 0.5f, cy - h * 0.5f), q(cx + w * 0.5f, cy + h * 0.5f);
 
     int tw = 0, th = 0;
-    ImTextureID tex = (t >= 0 && t < 3) ? textures::GetUI(kArt[t], &tw, &th) : 0;
+    ImTextureID tex = (t >= 0 && t < 3) ? textures::GetUICrisp(kArt[t], h, &tw, &th) : 0;
     dl->AddRectFilled(p, q, theme::U32(theme::HEX_BLACK, 0.45f * alpha), S(5.0f));
     if (tex) {
         dl->AddImage(tex, p, q, ImVec2(0, 0), ImVec2(1, 1),
@@ -464,9 +464,9 @@ Input Render(const State& s, int me, int my_side, bool tag, uint32_t arrived_ms,
         L.hw = cw * 0.5f; L.hh = chh * 0.5f;
         L.mid_x = cx;
         ImTextureID faces[3];
-        for (int i = 0; i < 3; ++i) faces[i] = textures::GetUI(kArt[i]);
+        for (int i = 0; i < 3; ++i) faces[i] = textures::GetUICrisp(kArt[i], chh);
         const char* back_name = settings::CardBackTexture();
-        ImTextureID back = back_name ? textures::GetUI(back_name) : 0;
+        ImTextureID back = back_name ? textures::GetUICrisp(back_name, chh) : 0;
         const uint32_t seed = 0x6B41u ^ (uint32_t)(s.round * 977 + t0 * 31 + t1 * 7);
         clash::Draw(dl, L, t0, t1, seed, sec, back, faces);
 

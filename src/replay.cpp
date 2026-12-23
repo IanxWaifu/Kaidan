@@ -572,15 +572,15 @@ bool BufferStartsStep(const std::string& hex, size_t first_byte) {
     return false;
 }
 
-// Cards destroyed together are one action, though each has a line of its own.
-bool IsDestruction(const std::string& hex) {
+// Cards that go together (destroyed at once, or sent off a Deck) are one action, though each has a line of its own.
+int RunKind(const std::string& hex) {
     std::vector<uint8_t> b;
     for (size_t i = 4; i + 1 < hex.size(); i += 2) {             // past the prompt serial
         const int hi = HexNib(hex[i]), lo = HexNib(hex[i + 1]);
-        if (hi < 0 || lo < 0) return false;
+        if (hi < 0 || lo < 0) return 0;
         b.push_back((uint8_t)((hi << 4) | lo));
     }
-    return engine::IsDestruction(b.data(), (uint32_t)b.size());
+    return engine::RunKind(b.data(), (uint32_t)b.size());
 }
 
 // Build the step table. The first action does not open a second step: whatever
@@ -589,11 +589,13 @@ bool IsDestruction(const std::string& hex) {
 void BuildSteps(Player& p) {
     p.steps.clear();
     p.steps.push_back(0);
-    bool seen = false, in_run = false;
+    bool seen = false;
+    int  in_run = 0;
     for (size_t i = 0; i < p.recs.size(); ++i) {
         const Rec& r = p.recs[i];
         if (r.state) continue;
-        const bool run = IsDestruction(r.text), joins = run && in_run;
+        const int  run = RunKind(r.text);
+        const bool joins = run && run == in_run;
         in_run = run;
         if (joins || !BufferStartsStep(r.text)) continue;
         if (seen) p.steps.push_back(i);

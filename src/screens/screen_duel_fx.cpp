@@ -259,6 +259,62 @@ static void FxStreak(ImDrawList* dl, const ImVec2& uv, float x, float y,
     for (int i = 0; i < 12; ++i) dl->PrimWriteIdx((ImDrawIdx)(b + ix[i]));
 }
 
+// Every speck and thrown spark is one piece of a picture of light (assets/ui/fx/spark.png,
+// tools/fx-plan/bake_spark.py): smooth at any size, and four corners each. (ax,ay) runs
+// from its middle to its head, (px,py) from its middle to its side.
+static void FxGlow(ImDrawList* dl, float x, float y, float ax, float ay, float px, float py, float u0, ImU32 col) {
+    static const float v1 = 255.5f / 288.0f, v0 = 0.5f / 288.0f;
+    const float ul = u0 + 0.5f / 512.0f, ur = u0 + 255.5f / 512.0f;
+    dl->PrimReserve(6, 4);
+    dl->PrimQuadUV(ImVec2(x - ax - px, y - ay - py), ImVec2(x + ax - px, y + ay - py), ImVec2(x + ax + px, y + ay + py), ImVec2(x - ax + px, y - ay + py),
+                   ImVec2(ul, v0), ImVec2(ur, v0), ImVec2(ur, v1), ImVec2(ul, v1), col);
+}
+static inline void FxGlowDot(ImDrawList* dl, float x, float y, float r, ImU32 col) { FxGlow(dl, x, y, r, 0.0f, 0.0f, r, 0.0f, col); }
+static inline void FxGlowStreak(ImDrawList* dl, float x, float y, float dx, float dy, float len, float wid, ImU32 col) {
+    const float w = wid * 4.3f, half = std::max(len * 1.0625f, w * 2.0f), mx = x - dx * half * 0.6f, my = y - dy * half * 0.6f;     // its head lies 4/5 along the picture; never so short that the head is squashed flat
+    FxGlow(dl, mx, my, dx * half, dy * half, -dy * w, dx * w, 0.5f, col);
+}
+// A flake of card: an uneven chip turning over in the air, so it is broad one moment and
+// a sliver the next, and takes the light as it turns.
+static void FxFlake(ImDrawList* dl, const ImVec2& uv, float x, float y, float r, float seed, float ang, ImU32 col, float a) {
+    const int n = 4 + ((int)(seed * 7.0f) & 1);
+    const float turn = std::cos(ang * 1.3f + seed * 3.0f), flat = 0.22f + 0.78f * std::fabs(turn), lit = 0.62f + 0.48f * std::fabs(turn);
+    const float cs = std::cos(ang), sn = std::sin(ang);
+    auto ch = [&](int s) { return (ImU32)std::min(255.0f, (float)((col >> s) & 0xFF) * lit); };
+    const ImU32 c = IM_COL32(ch(IM_COL32_R_SHIFT), ch(IM_COL32_G_SHIFT), ch(IM_COL32_B_SHIFT), (int)(255.0f * a)), rim = c & ~IM_COL32_A_MASK;
+    dl->PrimReserve(n * 9, 1 + n * 2);
+    const unsigned int b = dl->_VtxCurrentIdx;
+    dl->PrimWriteVtx(ImVec2(x, y), uv, c);
+    for (int i = 0; i < n; ++i) {
+        const float an = 6.2831853f * ((float)i + 0.35f * std::sin(seed * 5.0f + (float)i * 2.3f)) / (float)n, d = r * (0.78f + 0.30f * std::sin(seed * 9.0f + (float)i * 4.1f));
+        const float lx = std::cos(an) * d, ly = std::sin(an) * d * flat, l = std::sqrt(lx * lx + ly * ly) + 0.01f, out = (l + 0.9f) / l;
+        dl->PrimWriteVtx(ImVec2(x + lx * cs - ly * sn, y + lx * sn + ly * cs), uv, c);
+        dl->PrimWriteVtx(ImVec2(x + (lx * cs - ly * sn) * out, y + (lx * sn + ly * cs) * out), uv, rim);
+    }
+    for (int i = 0; i < n; ++i) {
+        const unsigned int u = b + 1 + (unsigned)i * 2, v = b + 1 + (unsigned)((i + 1) % n) * 2, t[9] = { b, u, v, u, u + 1, v + 1, u, v + 1, v };
+        for (unsigned int k : t) dl->PrimWriteIdx((ImDrawIdx)k);
+    }
+}
+// The summon's ground ring: a band of light running out over the mat, soft to both sides.
+template <class At>
+static void FxGroundRing(ImDrawList* dl, float r, float half, ImU32 col, float a, At at) {
+    static const float x[7] = { -1.0f, -0.62f, -0.28f, 0.0f, 0.28f, 0.62f, 1.0f }, k[7] = { 0.0f, 0.20f, 0.70f, 1.0f, 0.70f, 0.20f, 0.0f };
+    const int N = 72;
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve(N * 36, N * 7);
+    const unsigned int b = dl->_VtxCurrentIdx;
+    for (int i = 0; i < N; ++i) {
+        const float an = (float)i * (6.2831853f / N), cs = std::cos(an), sn = std::sin(an);
+        for (int j = 0; j < 7; ++j) dl->PrimWriteVtx(at(cs, sn, r + half * x[j]), uv, FxAlpha(col, a * k[j]));
+    }
+    for (int i = 0; i < N; ++i)
+        for (int j = 0; j < 6; ++j) {
+            const unsigned int p = b + (unsigned)(i * 7 + j), m = b + (unsigned)(((i + 1) % N) * 7 + j), t[6] = { p, p + 1, m + 1, p, m + 1, m };
+            for (unsigned int e : t) dl->PrimWriteIdx((ImDrawIdx)e);
+        }
+}
+
 // Advance and paint the whole pool. `dt` arrives already frozen (0) while the
 // entry curtain is up; it is clamped here so a hitch cannot fling everything
 // off the screen in one step.
@@ -280,29 +336,25 @@ static void FxTick(ImDrawList* dl, float dt) {
         const float eo = 1.0f - (1.0f - u) * (1.0f - u);
         const float gr = 0.70f + 0.85f * eo;
         const float fd = (1.0f - u) * (1.0f - u);
-        if (rg.onq) {
-            // A circle on the mat, walked round in the zone's own (u,v) and put
-            // through the quad: it foreshortens and leans exactly as the zone
-            // does. rx is its radius in zone widths; v is scaled by the card's
-            // aspect so equal steps in u and v are equal distances on the table.
-            ImVec2 pts[36];
-            const float ru = rg.rx * gr, rv = ru * (560.0f / 816.0f);
-            for (int k = 0; k < 36; ++k) {
-                const float an = (float)k * (6.2831853f / 36.0f);
-                pts[k] = FxQuadUV(rg.q, 0.5f + std::cos(an) * ru, 0.5f + std::sin(an) * rv);
-            }
-            dl->AddPolyline(pts, 36, FxAlpha(rg.col, 0.16f * fd), ImDrawFlags_Closed, S(5.0f));
-            dl->AddPolyline(pts, 36, FxAlpha(rg.col, 0.62f * fd), ImDrawFlags_Closed,
-                            S(0.8f) + S(1.6f) * (1.0f - u));
-            ++i;
-            continue;
-        }
-        const ImVec2 c(rg.x, rg.y), rad(rg.rx * gr, rg.ry * gr);
-        dl->AddEllipse(c, rad, FxAlpha(rg.col, 0.16f * fd), 0.0f, 36, S(5.0f));
-        dl->AddEllipse(c, rad, FxAlpha(rg.col, 0.62f * fd), 0.0f, 36, S(0.8f) + S(1.6f) * (1.0f - u));
+        // On the mat it is walked round in the zone's own (u,v) and put through the quad, so it
+        // foreshortens and leans as the zone does; rx is then in zone widths, and v is scaled by
+        // the card's aspect so equal steps are equal distances on the table.
+        const float a = fd * (u < 0.12f ? u / 0.12f : 1.0f), wide = rg.rx * (0.10f + 0.10f * eo);
+        zonefx::Additive(dl, true);
+        for (int L = 0; L < 2; ++L)
+            FxGroundRing(dl, rg.rx * gr, wide * (L ? 0.38f : 1.0f), rg.col, a * (L ? 0.42f : 0.26f), [&](float cs, float sn, float r) {
+                return rg.onq ? FxQuadUV(rg.q, 0.5f + cs * r, 0.5f + sn * r * (560.0f / 816.0f)) : ImVec2(rg.x + cs * r, rg.y + sn * r); });
+        zonefx::Additive(dl, false);
         ++i;
     }
 
+    // What is solid (flakes, dust, smoke) is laid down first, and what is light added over it.
+    const ImTextureID pic = textures::GetUI("fx/spark");
+    const ImVec2 puv = pic ? ImVec2(0.5f, 281.0f / 288.0f) : uv;
+    struct Lit { float x, y, dx, dy, len, r; ImU32 glow, core; };
+    static Lit lit[kFxCap];
+    int lits = 0;
+    if (pic) dl->PushTexture(pic);
     for (int i = 0; i < g_fxn; ) {
         FxP& p = g_fxp[i];
         p.age += dt;
@@ -356,16 +408,16 @@ static void FxTick(ImDrawList* dl, float dt) {
         const float rad = p.r0 + (p.r1 - p.r0) * u;
 
         if (p.flags & kFxShard) {
-            const float ang = p.phase + p.age * ((p.flags & kFxHome) ? 5.0f : 6.0f + p.turb);
-            const float cs = std::cos(ang) * rad, sn = std::sin(ang) * rad;
-            dl->AddTriangleFilled(ImVec2(p.x + cs, p.y + sn),
-                                  ImVec2(p.x - sn * 0.7f, p.y + cs * 0.7f),
-                                  ImVec2(p.x - cs * 0.6f + sn * 0.5f, p.y - sn * 0.6f - cs * 0.5f),
-                                  FxAlpha(col, a));
+            FxFlake(dl, puv, p.x, p.y, rad, p.phase, p.phase + p.age * ((p.flags & kFxHome) ? 5.0f : 6.0f + p.turb), col, std::min(1.0f, a));
             continue;
         }
-        if (p.flags & kFxDust) { FxDot(dl, uv, p.x, p.y, rad * 1.5f, FxAlpha(col, a)); continue; }
-        if (p.flags & kFxSoft) { FxSoft(dl, p.x, p.y, rad, FxAlpha(col, a)); continue; }
+        if (p.flags & (kFxDust | kFxSoft)) {
+            const bool soft = (p.flags & kFxSoft) != 0;
+            if (pic)       FxGlowDot(dl, p.x, p.y, rad * (soft ? 1.15f : 3.2f), FxAlpha(col, a));
+            else if (soft) FxSoft(dl, p.x, p.y, rad, FxAlpha(col, a));
+            else           FxDot(dl, uv, p.x, p.y, rad * 1.5f, FxAlpha(col, a));
+            continue;
+        }
         const float sp2 = mvx * mvx + mvy * mvy;
         if ((p.flags & kFxStreak) || sp2 > fast * fast) {
             const float sp = std::sqrt(sp2);
@@ -374,14 +426,33 @@ static void FxTick(ImDrawList* dl, float dt) {
                 if (len < rad * 2.5f) len = rad * 2.5f;
                 if (len > max_len)    len = max_len;
                 const float dx = mvx / sp, dy = mvy / sp;
-                FxStreak(dl, uv, p.x, p.y, dx, dy, len,        rad * 2.6f, FxAlpha(col, a * 0.40f));
-                FxStreak(dl, uv, p.x, p.y, dx, dy, len * 0.7f, rad * 1.1f, FxAlpha(p.c0, a));
+                lit[lits++] = Lit{ p.x, p.y, dx, dy, len, rad, FxAlpha(col, a * 0.46f), FxAlpha(p.c0, a) };
                 continue;
             }
         }
-        FxDot(dl, uv, p.x, p.y, rad * 3.6f, FxAlpha(col, a * 0.42f));   // glow
-        FxDot(dl, uv, p.x, p.y, rad * 1.5f, FxAlpha(FxMix(col, p.c0, 0.5f), a));   // core
+        lit[lits++] = Lit{ p.x, p.y, 0.0f, 0.0f, 0.0f, rad, FxAlpha(col, a * 0.46f), FxAlpha(FxMix(col, p.c0, 0.5f), a) };
     }
+    if (lits) {
+        zonefx::Additive(dl, true);
+        for (int i = 0; i < lits; ++i) {
+            const Lit& l = lit[i];
+            if (l.len > 0.0f && pic) {
+                FxGlowStreak(dl, l.x, l.y, l.dx, l.dy, l.len * 1.7f,  l.r * 2.6f, l.glow);
+                FxGlowStreak(dl, l.x, l.y, l.dx, l.dy, l.len * 1.35f, l.r * 0.95f, l.core);
+            } else if (l.len > 0.0f) {
+                FxStreak(dl, uv, l.x, l.y, l.dx, l.dy, l.len,        l.r * 2.6f, l.glow);
+                FxStreak(dl, uv, l.x, l.y, l.dx, l.dy, l.len * 0.7f, l.r * 1.1f, l.core);
+            } else if (pic) {
+                FxGlowDot(dl, l.x, l.y, l.r * 8.4f, l.glow);
+                FxGlowDot(dl, l.x, l.y, l.r * 3.0f, l.core);
+            } else {
+                FxDot(dl, uv, l.x, l.y, l.r * 3.6f, l.glow);
+                FxDot(dl, uv, l.x, l.y, l.r * 1.5f, l.core);
+            }
+        }
+        zonefx::Additive(dl, false);
+    }
+    if (pic) dl->PopTexture();
 }
 
 // A point on the border of the box (cx,cy,hw,hh), and the outward direction
@@ -452,7 +523,7 @@ static inline ImU32 XCol(float r, float g, float b, float a) {
     auto c = [](float x) { return (int)(x < 0.0f ? 0.0f : (x > 255.0f ? 255.0f : x)); };
     return IM_COL32(c(r), c(g), c(b), c(a * 255.0f));
 }
-static const int kXU = 34, kXV = 48, kXN = (kXU + 1) * (kXV + 1);
+static const int kXU = 60, kXV = 86, kXN = (kXU + 1) * (kXV + 1);
 static const int kFU = 72, kFV = 104, kFN = (kFU + 1) * (kFV + 1);      // for a card taking shape slowly, where a coarse one would show
 // The grid's numbers never change while a card goes, so they are worked out once.
 static void XFieldGrid(XMode m, uint32_t seed, float bu, float bv, float* f) {
@@ -494,6 +565,31 @@ static void XEmit(ImDrawList* dl, const ImVec2* P, const ImU32* col, bool textur
             dl->PrimWriteIdx((ImDrawIdx)a); dl->PrimWriteIdx((ImDrawIdx)b); dl->PrimWriteIdx((ImDrawIdx)e);
             dl->PrimWriteIdx((ImDrawIdx)a); dl->PrimWriteIdx((ImDrawIdx)e); dl->PrimWriteIdx((ImDrawIdx)d);
         }
+    // Round what is left of the card's own border, a pixel that fades out: a bare mesh has a
+    // stepped edge wherever it does not run straight along the screen.
+    int ns = 0;
+    auto side = [&](int s, int n, bool count) {                // n = which piece of that side; k,m on the border, ki,mi one row in
+        const int W = XU + 1, c = s == 0 ? n : s == 1 ? (XV - 1) * XU + n : s == 2 ? n * XU : n * XU + XU - 1;
+        if (!cell[c]) return;
+        if (count) { ++ns; return; }
+        const int k = s == 0 ? n : s == 1 ? XV * W + n : s == 2 ? n * W : n * W + XU, m = k + (s < 2 ? 1 : W), in = s == 0 ? W : s == 1 ? -W : s == 2 ? 1 : -1;
+        const unsigned int b = dl->_VtxCurrentIdx;
+        for (const int at : { k, m }) {
+            float dx = P[at].x - P[at + in].x, dy = P[at].y - P[at + in].y; const float l = std::sqrt(dx * dx + dy * dy);
+            if (l > 0.01f) { dx *= 1.15f / l; dy *= 1.15f / l; } else dx = dy = 0.0f;
+            float u = (float)(at % W) / XU, v = (float)(at / W) / XV;
+            if (flip) { u = 1.0f - u; v = 1.0f - v; }
+            const ImVec2 uv = textured ? ImVec2(u, v) : white;
+            dl->PrimWriteVtx(P[at], uv, col[at]);
+            dl->PrimWriteVtx(ImVec2(P[at].x + dx, P[at].y + dy), uv, col[at] & ~IM_COL32_A_MASK);
+        }
+        dl->PrimWriteIdx((ImDrawIdx)b); dl->PrimWriteIdx((ImDrawIdx)(b + 1)); dl->PrimWriteIdx((ImDrawIdx)(b + 3));
+        dl->PrimWriteIdx((ImDrawIdx)b); dl->PrimWriteIdx((ImDrawIdx)(b + 3)); dl->PrimWriteIdx((ImDrawIdx)(b + 2));
+    };
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int s = 0; s < 4; ++s) for (int n = 0; n < (s < 2 ? XU : XV); ++n) side(s, n, pass == 0);
+        if (pass == 0) { if (!ns) return; dl->PrimReserve(ns * 6, ns * 4); }
+    }
 }
 // P = where each grid point is on screen. gone / glow (both optional) are a
 // further fade and a cold light per point, for a card being pulled out of shape.
@@ -507,7 +603,7 @@ static void XMesh(ImDrawList* dl, ImTextureID tex, const ImVec2* P, bool flip, X
         for (int k = 0; k < XN; ++k) {
             const float x = f[k] - front;
             if (x <= 0.0f) { col[k] = 0; continue; }
-            const float a = XSmooth(0.0f, m == XMode::Ash ? 0.11f : m == XMode::Mist ? 0.34f : m == XMode::Astral ? 0.24f : 0.045f, x) * alpha * (gone ? 1.0f - gone[k] : 1.0f);
+            const float a = XSmooth(0.0f, m == XMode::Ash ? 0.11f : m == XMode::Mist ? 0.34f : m == XMode::Astral ? 0.24f : m == XMode::Form ? 0.17f : 0.062f, x) * alpha * (gone ? 1.0f - gone[k] : 1.0f);
             if (m == XMode::Form) {
                 // Smoke first, colour behind it.
                 const float s = XSmooth(0.0f, 0.34f, x);
@@ -552,7 +648,7 @@ static void XMesh(ImDrawList* dl, ImTextureID tex, const ImVec2* P, bool flip, X
         float g = (x < -0.05f || d > 2.2f) ? 0.0f : std::exp(-d * d * 2.6f) * alpha;
         if (g > 0.004f) {
             const int i = k % (XU + 1), j = k / (XU + 1);
-            g *= 0.40f + 0.90f * XNoise((float)i * 0.42f * kXU / XU, (float)j * 0.42f * kXV / XV + front * 9.0f, seed + 31u);
+            g *= 0.40f + 0.90f * XNoise((float)i * 14.28f / XU, (float)j * 20.16f / XV + front * 9.0f, seed + 31u);
         }
         if (m == XMode::Banish) {
             const float e = (g * 0.70f + (glow && x > 0.0f ? glow[k] : 0.0f)) * keep;
@@ -584,7 +680,7 @@ static void XMesh(ImDrawList* dl, ImTextureID tex, const ImVec2* P, bool flip, X
 // ── A skirt of light or dust around a card ───────────────────────────────────
 // Rings that follow the card's border outward, with round corners. `sub` extra
 // points go along each side for anything that varies along it.
-struct SkirtPt { ImVec2 p, n; };
+struct SkirtPt { ImVec2 p, n, in; };       // on the border, the way out of it there, and the way in
 static const int kSkirtSub = 7, kSkirtMax = 4 * (6 + kSkirtSub);
 static int SkirtPath(const ImVec2 q[4], int sub, SkirtPt* o) {
     sub = std::min(sub, kSkirtSub);
@@ -610,13 +706,17 @@ static int SkirtPath(const ImVec2 q[4], int sub, SkirtPt* o) {
     int n = 0;
     for (int e = 0; e < 4; ++e) {
         const ImVec2 &a = q[e], &b = q[(e + 1) & 3];
+        const int e2 = ((e + 1) & 3) * 6;
+        const ImVec2 i0 = out(e * 6 + 2), i1 = out(e * 6 + 3), in((i0.x + i1.x) * 0.72f, (i0.y + i1.y) * 0.72f);
+        const ImVec2 j0 = out(e2 + 2), j1 = out(e2 + 3), next((j0.x + j1.x) * 0.72f, (j0.y + j1.y) * 0.72f);
         for (int i = 0; i < 6; ++i)
-            o[n++] = SkirtPt{ ImVec2(a.x + (cx - a.x) * 0.03f, a.y + (cy - a.y) * 0.03f), out(e * 6 + i) };
+            o[n++] = SkirtPt{ ImVec2(a.x + (cx - a.x) * 0.03f, a.y + (cy - a.y) * 0.03f), out(e * 6 + i), in };
         const ImVec2 side = out(e * 6 + 5);
         for (int i = 1; i <= sub; ++i) {
             const float t = (float)i / (sub + 1);
             const ImVec2 p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
-            o[n++] = SkirtPt{ ImVec2(p.x + (cx - p.x) * 0.03f, p.y + (cy - p.y) * 0.03f), side };
+            // Inward it draws together from corner to corner: straight in, two sides would cross at each corner.
+            o[n++] = SkirtPt{ ImVec2(p.x + (cx - p.x) * 0.03f, p.y + (cy - p.y) * 0.03f), side, ImVec2(in.x + (next.x - in.x) * t, in.y + (next.y - in.y) * t) };
         }
     }
     return n;
@@ -632,8 +732,10 @@ static void Skirt(ImDrawList* dl, const ImVec2 q[4], int sub, const float* r, co
     const unsigned int b = dl->_VtxCurrentIdx;
     for (int i = 0; i < n; ++i) {
         const float k = mod(i, n);
-        for (int j = 0; j < rings; ++j)
-            dl->PrimWriteVtx(ImVec2(pt[i].p.x + pt[i].n.x * r[j], pt[i].p.y + pt[i].n.y * r[j]), white, FxAlpha(c, a[j] * k));
+        for (int j = 0; j < rings; ++j) {
+            const ImVec2& d = r[j] < 0.0f ? pt[i].in : pt[i].n;          // inward, a corner has one way to go: a fan would fold over itself
+            dl->PrimWriteVtx(ImVec2(pt[i].p.x + d.x * r[j], pt[i].p.y + d.y * r[j]), white, FxAlpha(c, a[j] * k));
+        }
     }
     for (int i = 0; i < n; ++i)
         for (int j = 0; j + 1 < rings; ++j) {
@@ -666,6 +768,7 @@ static constexpr float kTearShut = 0.16f, kTearWait = 0.05f;
 // The rift over the banished pile: two torn lips with somewhere else between
 // them. It snaps open past its size and settles, and shuts sideways first, down
 // to a line of light.
+static void Band(ImDrawList* dl, const ImVec2* p, const float* hw, const float* al, int n, const float c[3]);
 static void DrawTear(ImDrawList* dl, const XTear& tr) {
     ImVec2 q[4];
     if (!DuelZoneQuadNear(tr.x, tr.y, q, nullptr, nullptr)) {
@@ -679,16 +782,16 @@ static void DrawTear(ImDrawList* dl, const XTear& tr) {
     const float out = 1.0f - XSmooth(tr.hold, tr.hold + kTearShut, tr.t);
     if (in <= 0.01f || out <= 0.0f) return;
     const float wide = in * out * out, tall = (0.40f + 0.60f * std::min(1.0f, in)) * (0.45f + 0.55f * out);
-    const int N = 24, R = 4;
+    const int N = 64, R = 8;
     float lo[N + 1], hi[N + 1], vv[N + 1], en[N + 1];
     for (int i = 0; i <= N; ++i) {
         const float t = (float)i / N;
-        en[i] = std::pow(std::sin(t * 3.14159265f), 0.75f);
+        en[i] = std::pow(std::max(0.0f, std::sin(t * 3.14159265f)), 0.75f);      // at its far end the sine comes out a hair below nothing
         vv[i] = 0.5f + (t - 0.5f) * 0.66f * tall;
         const float c = 0.5f + (t - 0.5f) * 0.07f + 0.035f * std::sin(t * 7.0f + (float)(tr.seed & 7u));
         // Each lip is torn on its own, big bites with small teeth over them.
         auto lip = [&](int s) {
-            const float n = 0.55f + 0.65f * XNoise(t * 5.0f, (float)s * 9.0f + tr.t * 1.6f, tr.seed) + 0.34f * (XHash(i, s, tr.seed) - 0.5f);
+            const float n = 0.55f + 0.65f * XNoise(t * 5.0f, (float)s * 9.0f + tr.t * 1.6f, tr.seed) + 0.34f * (XNoise(t * 22.0f, (float)s * 3.0f, tr.seed + 2u) - 0.5f);
             return 0.118f * n * en[i] * wide;
         };
         lo[i] = c - lip(3); hi[i] = c + lip(9);
@@ -715,23 +818,24 @@ static void DrawTear(ImDrawList* dl, const XTear& tr) {
     // threads that reach out and snap back.
     zonefx::Additive(dl, true);
     const float lit = std::min(1.0f, in) * (0.35f + 0.65f * out);
-    static const float kr[4] = { -0.050f, 0.0f, 0.020f, 0.105f };
-    static const float ka[4] = { 0.0f, 0.95f, 0.42f, 0.0f };
-    dl->PrimReserve(2 * N * 3 * 6, 2 * (N + 1) * 4);
+    static const int   G = 9;
+    static const float kr[G] = { -0.055f, -0.026f, -0.010f, 0.0f, 0.010f, 0.026f, 0.054f, 0.098f, 0.165f };
+    static const float ka[G] = { 0.0f, 0.10f, 0.42f, 0.95f, 0.60f, 0.32f, 0.13f, 0.035f, 0.0f };
+    static const float kh[G] = { 0.0f, 0.1f, 0.6f, 1.0f, 0.6f, 0.2f, 0.0f, 0.0f, 0.0f };
+    dl->PrimReserve(2 * N * (G - 1) * 6, 2 * (N + 1) * G);
     b = dl->_VtxCurrentIdx;
     for (int s = 0; s < 2; ++s)
         for (int i = 0; i <= N; ++i) {
-            const float f = 0.62f + 0.55f * XNoise((float)i * 0.8f + tr.t * 11.0f, (float)s * 5.0f, tr.seed + 9u);
-            for (int j = 0; j < 4; ++j) {
-                const float u = s ? hi[i] + kr[j] * en[i] : lo[i] - kr[j] * en[i];
-                const float hot = j == 1 ? 1.0f : 0.0f;
+            const float f = 0.62f + 0.55f * XNoise((float)i * 19.2f / N + tr.t * 11.0f, (float)s * 5.0f, tr.seed + 9u);
+            for (int j = 0; j < G; ++j) {
+                const float u = s ? hi[i] + kr[j] * en[i] : lo[i] - kr[j] * en[i], hot = kh[j];
                 dl->PrimWriteVtx(FxQuadUV(q, u, vv[i]), white, XCol(96.0f + 96.0f * hot, 98.0f + 104.0f * hot, 232.0f + 20.0f * hot, ka[j] * f * lit * (0.25f + 0.75f * en[i])));
             }
         }
     for (int s = 0; s < 2; ++s)
         for (int i = 0; i < N; ++i)
-            for (int j = 0; j < 3; ++j) {
-                const unsigned int k = b + (unsigned)(s * (N + 1) * 4 + i * 4 + j), m = k + 4;
+            for (int j = 0; j + 1 < G; ++j) {
+                const unsigned int k = b + (unsigned)(s * (N + 1) * G + i * G + j), m = k + G;
                 dl->PrimWriteIdx((ImDrawIdx)k); dl->PrimWriteIdx((ImDrawIdx)(k + 1)); dl->PrimWriteIdx((ImDrawIdx)(m + 1));
                 dl->PrimWriteIdx((ImDrawIdx)k); dl->PrimWriteIdx((ImDrawIdx)(m + 1)); dl->PrimWriteIdx((ImDrawIdx)m);
             }
@@ -739,7 +843,7 @@ static void DrawTear(ImDrawList* dl, const XTear& tr) {
     for (int k = 0; k < 3; ++k) {
         const uint32_t hs = tr.seed + (uint32_t)(beat + k * 7) * 131u;
         if (XHash(k, 1, hs) < 0.45f) continue;
-        const int   i0 = 4 + (int)(XHash(k, 2, hs) * (float)(N - 8));
+        const int   i0 = 10 + (int)(XHash(k, 2, hs) * (float)(N - 20));
         const float dir = XHash(k, 3, hs) < 0.5f ? -1.0f : 1.0f;
         ImVec2 p[5];
         float u = dir > 0.0f ? hi[i0] : lo[i0], v = vv[i0];
@@ -748,13 +852,21 @@ static void DrawTear(ImDrawList* dl, const XTear& tr) {
             u += dir * (0.030f + 0.045f * XHash(k, 10 + s, hs));
             v += (XHash(k, 20 + s, hs) - 0.5f) * 0.10f;
         }
-        for (int s = 0; s < 4; ++s)
-            dl->AddLine(p[s], p[s + 1], XCol(168.0f, 172.0f, 250.0f, 0.70f * lit * (1.0f - 0.22f * (float)s)), S(1.0f));
+        const float cw = std::fabs(q[1].x - q[0].x), thw[5] = { cw * 0.020f, cw * 0.017f, cw * 0.013f, cw * 0.010f, cw * 0.007f }, tal[5] = { 0.80f * lit, 0.68f * lit, 0.48f * lit, 0.24f * lit, 0.0f };
+        static const float pale[3] = { 178.0f, 180.0f, 252.0f };
+        Band(dl, p, thw, tal, 5, pale);
     }
     // Shut: what is left is a line of light, gone a moment later.
     const float seam = 4.0f * out * (1.0f - out);
-    if (seam > 0.02f)
-        dl->AddLine(FxQuadUV(q, 0.5f - 0.02f, vv[1]), FxQuadUV(q, 0.5f + 0.02f, vv[N - 1]), XCol(206.0f, 208.0f, 255.0f, seam), S(1.6f));
+    if (seam > 0.02f) {
+        ImVec2 p[7]; float hw[7], al[7];
+        for (int i = 0; i < 7; ++i) {
+            const float w = (float)i / 6.0f, m = std::sin(w * 3.14159265f);
+            p[i] = FxQuadUV(q, 0.48f + 0.04f * w, vv[1] + (vv[N - 1] - vv[1]) * w); hw[i] = S(1.0f) + S(2.6f) * m; al[i] = seam * m;
+        }
+        static const float pale[3] = { 206.0f, 208.0f, 255.0f };
+        Band(dl, p, hw, al, 7, pale);
+    }
     zonefx::Additive(dl, false);
 }
 
@@ -763,32 +875,23 @@ struct XTrail { uint32_t key; int n; float w; int stamp; int look; ImVec2 p[26];
 static std::vector<XTrail> g_trails;
 static constexpr float kTrailLife = 0.30f;
 static void DrawTrail(ImDrawList* dl, const XTrail& t) {
-    if (t.n < 2) return;
-    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    if (t.n < 3) return;
+    static const float kC[3][2][3] = { { { 226, 150, 62 }, { 255, 226, 160 } }, { { 142, 44, 46 }, { 214, 150, 104 } }, { { 120, 148, 182 }, { 226, 238, 250 } } };
+    static const float kA[3][2] = { { 0.34f, 0.32f }, { 0.28f, 0.17f }, { 0.32f, 0.27f } };
+    const int look = t.look < 0 || t.look > 2 ? 0 : t.look;
+    float at[26], hw[26], al[26];
+    at[0] = 0.0f;
+    for (int i = 1; i < t.n; ++i) at[i] = at[i - 1] + std::sqrt((t.p[i].x - t.p[i - 1].x) * (t.p[i].x - t.p[i - 1].x) + (t.p[i].y - t.p[i - 1].y) * (t.p[i].y - t.p[i - 1].y));
+    if (at[t.n - 1] < 1.0f) return;
     zonefx::Additive(dl, true);
     for (int L = 0; L < 2; ++L) {                    // a wide faint sheet, a narrow bright spine
-        dl->PrimReserve((t.n - 1) * 12, t.n * 3);
-        const unsigned int b = dl->_VtxCurrentIdx;
         for (int i = 0; i < t.n; ++i) {
-            const ImVec2 &a = t.p[std::max(0, i - 1)], &c = t.p[std::min(t.n - 1, i + 1)];
-            float dx = c.x - a.x, dy = c.y - a.y;
-            const float l = std::sqrt(dx * dx + dy * dy);
-            if (l > 0.01f) { dx /= l; dy /= l; }
-            const float k = std::max(0.0f, 1.0f - t.age[i] / kTrailLife);
-            const float hw = t.w * (L ? 0.10f : 0.44f) * (0.25f + 0.75f * k), al = (L ? 0.34f : 0.34f) * k * k;
-            const ImU32 c0 = t.look == 2 ? (L ? XCol(226, 238, 250, al * 0.80f) : XCol(120, 148, 182, al * 0.95f))
-                                    : t.look ? (L ? XCol(214, 150, 104, al * 0.55f) : XCol(142, 44, 46, al * 0.80f))
-                                    : (L ? XCol(255, 226, 160, al) : XCol(226, 150, 62, al)), c1 = c0 & ~IM_COL32_A_MASK;
-            dl->PrimWriteVtx(ImVec2(t.p[i].x - dy * hw, t.p[i].y + dx * hw), white, c1);
-            dl->PrimWriteVtx(t.p[i], white, c0);
-            dl->PrimWriteVtx(ImVec2(t.p[i].x + dy * hw, t.p[i].y - dx * hw), white, c1);
+            // It thins out to nothing behind, however short a way it has come.
+            const float k = std::max(0.0f, 1.0f - t.age[i] / kTrailLife), s = at[i] / at[t.n - 1], in = XSmooth(0.0f, 0.62f, s);
+            hw[i] = t.w * (L ? 0.13f : 0.50f) * (0.20f + 0.80f * k) * (0.30f + 0.70f * in);
+            al[i] = kA[look][L] * k * k * in * (1.0f - 0.7f * XSmooth(0.90f, 1.0f, s));
         }
-        for (int i = 0; i + 1 < t.n; ++i)
-            for (int s = 0; s < 2; ++s) {
-                const unsigned int k = b + (unsigned)(i * 3 + s), m = k + 3;
-                dl->PrimWriteIdx((ImDrawIdx)k); dl->PrimWriteIdx((ImDrawIdx)(k + 1)); dl->PrimWriteIdx((ImDrawIdx)(m + 1));
-                dl->PrimWriteIdx((ImDrawIdx)k); dl->PrimWriteIdx((ImDrawIdx)(m + 1)); dl->PrimWriteIdx((ImDrawIdx)m);
-            }
+        Band(dl, t.p, hw, al, t.n, kC[look][L]);
     }
     zonefx::Additive(dl, false);
 }
@@ -802,16 +905,11 @@ static void AgeTrail(XTrail& t, float dt) {
 // border, thinning as it goes.
 struct XWave { ImVec2 q[4]; float t, dur, reach, a; uint32_t seed; };
 static std::vector<XWave> g_waves;
+namespace dfx { static void SideSmoke(ImDrawList* dl, const ImVec2 q[4], float w, float t, float reach, float rise, float al, ImU32 c, uint32_t seed); }
 static void DrawWave(ImDrawList* dl, const XWave& w) {
-    const float u = w.t / w.dur, eo = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
-    const float far_ = w.reach * (0.22f + 0.78f * eo), fd = (1.0f - u) * (1.0f - u) * w.a;
-    const float r[5] = { far_ * 0.10f * eo, far_ * 0.42f, far_ * 0.70f, far_ * 0.88f, far_ };
-    const float a[5] = { 0.04f * fd, 0.34f * fd, 0.80f * fd, 0.34f * fd, 0.0f };
-    Skirt(dl, w.q, 6, r, a, 5, IM_COL32(214, 184, 142, 255), [&](int i, int n) {
-        const float t = 6.2831853f * (float)i / n;     // round the border, so the noise meets itself
-        const float k = XNoise(4.0f + 3.4f * std::cos(t), 4.0f + 3.4f * std::sin(t) + u * 1.6f, w.seed);
-        return 0.06f + 1.70f * k * k * k;
-    });
+    const float u = w.t / w.dur, wd = std::max(1.0f, std::min(std::fabs(w.q[1].x - w.q[0].x), std::fabs(w.q[3].y - w.q[0].y))), far_ = w.reach / wd;
+    dfx::SideSmoke(dl, w.q, wd, u, far_ * 1.25f, 0.10f + 0.16f * far_, 0.62f * w.a, IM_COL32(150, 132, 112, 255), w.seed);
+    dfx::SideSmoke(dl, w.q, wd, std::min(1.0f, u * 1.2f), far_ * 0.75f, 0.08f + 0.10f * far_, 0.58f * w.a, IM_COL32(214, 192, 160, 255), w.seed + 19u);
 }
 
 // ── Material: a card that melts into light ───────────────────────────────────
@@ -899,6 +997,28 @@ static void Veil(ImDrawList* dl, const ImVec2* p, int n, float half, float r, fl
         }
 }
 
+// A band of light along p, soft to both sides: hw = how far to each, al = how strong, at every point.
+static void Band(ImDrawList* dl, const ImVec2* p, const float* hw, const float* al, int n, const float c[3]) {
+    static const float across[9] = { -1.0f, -0.70f, -0.42f, -0.18f, 0.0f, 0.18f, 0.42f, 0.70f, 1.0f };
+    static const float lit[9]    = { 0.0f, 0.12f, 0.45f, 0.87f, 1.0f, 0.87f, 0.45f, 0.12f, 0.0f };
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve((n - 1) * 48, n * 9);
+    const unsigned int v0 = dl->_VtxCurrentIdx;
+    for (int i = 0; i < n; ++i) {
+        const ImVec2 &a = p[std::max(0, i - 1)], &b = p[std::min(n - 1, i + 1)];
+        float dx = b.x - a.x, dy = b.y - a.y;
+        const float l = std::sqrt(dx * dx + dy * dy);
+        if (l > 0.001f) { dx /= l; dy /= l; }
+        for (int j = 0; j < 9; ++j) dl->PrimWriteVtx(ImVec2(p[i].x - dy * hw[i] * across[j], p[i].y + dx * hw[i] * across[j]), uv, XCol(c[0], c[1], c[2], std::min(1.0f, al[i]) * lit[j]));
+    }
+    for (int i = 0; i + 1 < n; ++i)
+        for (int j = 0; j < 8; ++j) {
+            const unsigned int k = v0 + (unsigned)(i * 9 + j), m = k + 9;
+            const unsigned int t[6] = { k, k + 1, m + 1, k, m + 1, m };
+            for (unsigned int e : t) dl->PrimWriteIdx((ImDrawIdx)e);
+        }
+}
+
 static inline void Bloom(ImDrawList* dl, float x, float y, float rad, const float c[3], float al, float tall = 1.0f) {
     Bloom(dl, x, y, rad, c[0], c[1], c[2], al, tall);
 }
@@ -932,9 +1052,12 @@ static void Star(ImDrawList* dl, float x, float y, float r, float al, bool cross
     Bloom(dl, x, y, r * 2.6f, 214.0f, 222.0f, 255.0f, 0.75f * al);
     Bloom(dl, x, y, r * 1.1f, 255.0f, 255.0f, 255.0f, al);
     if (!cross) return;
-    const float l = r * 4.6f * al;
-    dl->AddLine(ImVec2(x - l, y), ImVec2(x + l, y), XCol(226.0f, 232.0f, 255.0f, 0.55f * al), S(0.7f));
-    dl->AddLine(ImVec2(x, y - l), ImVec2(x, y + l), XCol(226.0f, 232.0f, 255.0f, 0.55f * al), S(0.7f));
+    // Its cross thins to nothing at each tip.
+    const float l = r * 6.0f * al;
+    const ImVec2 h[5] = { ImVec2(x - l, y), ImVec2(x - l * 0.4f, y), ImVec2(x, y), ImVec2(x + l * 0.4f, y), ImVec2(x + l, y) }, v[5] = { ImVec2(x, y - l), ImVec2(x, y - l * 0.4f), ImVec2(x, y), ImVec2(x, y + l * 0.4f), ImVec2(x, y + l) };
+    const float hw[5] = { S(0.5f), S(0.8f), S(1.1f), S(0.8f), S(0.5f) }, a[5] = { 0.0f, 0.30f * al, 0.62f * al, 0.30f * al, 0.0f }, c[3] = { 226.0f, 232.0f, 255.0f };
+    Band(dl, h, hw, a, 5, c);
+    Band(dl, v, hw, a, 5, c);
 }
 
 // An Xyz material: a ball of night sky. Black, with a galaxy turning in it and a
@@ -1183,7 +1306,7 @@ bool EquipPending(uint32_t key) {
 
 void StartMoment(Moment kind, uint32_t key, float dur, bool mine, uint32_t code) {
     // Stronger and weaker are one light, and so are the two turns: the newest wins.
-    auto group = [](Moment k) { return k == Moment::Weaker ? Moment::Stronger : k == Moment::Strike ? Moment::Defend : k; };
+    auto group = [](Moment k) { return k >= Moment::CastMonster ? Moment::CastMonster : k == Moment::Weaker ? Moment::Stronger : k == Moment::Strike ? Moment::Defend : k; };
     auto same = [&](const XMoment& m) { return m.key == key && group(m.kind) == group(kind); };
     g_moments.erase(std::remove_if(g_moments.begin(), g_moments.end(), same), g_moments.end());
     if (g_moments.size() >= 24) g_moments.erase(g_moments.begin());
@@ -1191,7 +1314,7 @@ void StartMoment(Moment kind, uint32_t key, float dur, bool mine, uint32_t code)
     m.kind = kind; m.key = key; m.seed = key * 2654435761u + (uint32_t)kind * 97u + 11u; m.t = 0.0f; m.frame = -1; m.mine = mine; m.code = code;
     m.dur = kind == Moment::Negate ? 1.05f : kind == Moment::Target ? kLockOut : kind == Moment::Defend ? 0.95f : kind == Moment::Strike ? 0.62f
           : kind == Moment::Taken ? 0.80f : kind == Moment::Set ? 0.50f : kind == Moment::Ambush ? 0.95f : kind == Moment::Manifest ? 0.85f
-          : kind == Moment::Astral || kind == Moment::AstralUnder ? 1.00f : std::min(1.30f, std::max(0.80f, dur));
+          : kind == Moment::Astral || kind == Moment::AstralUnder ? 1.00f : kind >= Moment::CastMonster ? 0.98f : std::min(1.30f, std::max(0.80f, dur));
     if (kind == Moment::AstralUnder) m.t = -std::max(0.0f, dur);       // here dur is how long until it starts
     g_moments.push_back(m);
 }
@@ -1565,13 +1688,42 @@ TurnPose TurnAt(bool defend, float u) {
     }
     return p;
 }
+// The middle of a soft shape whose edge is a Skirt: a Skirt starts 3% in from the border, so
+// this ends exactly there, with no fringe of its own. Any overlap would show as a line.
+static void SkirtFill(ImDrawList* dl, const ImVec2 q[4], ImU32 col) {
+    const float cx = (q[0].x + q[1].x + q[2].x + q[3].x) * 0.25f, cy = (q[0].y + q[1].y + q[2].y + q[3].y) * 0.25f;
+    ImVec2 s[4];
+    for (int i = 0; i < 4; ++i) s[i] = ImVec2(q[i].x + (cx - q[i].x) * 0.03f, q[i].y + (cy - q[i].y) * 0.03f);
+    const ImDrawListFlags was = dl->Flags;
+    dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+    dl->AddQuadFilled(s[0], s[1], s[2], s[3], col);
+    dl->Flags = was;
+}
+// The shadow of a card held off the table: `q` moved by (ox,oy), its edge `g` soft.
+void DropShadow(ImDrawList* dl, const ImVec2 q[4], float ox, float oy, float g, float al) {
+    if (al < 0.004f) return;
+    g = std::max(g, 1.0f);
+    const float cx = (q[0].x + q[1].x + q[2].x + q[3].x) * 0.25f, cy = (q[0].y + q[1].y + q[2].y + q[3].y) * 0.25f;
+    ImVec2 s[4];
+    for (int i = 0; i < 4; ++i) {                              // drawn in by half the softness, so it is no bigger than the card
+        const float dx = q[i].x - cx, dy = q[i].y - cy, l = std::max(1.0f, std::sqrt(dx * dx + dy * dy)), k = 1.0f - std::min(0.5f, g * 0.62f / l);
+        s[i] = ImVec2(cx + dx * k + ox, cy + dy * k + oy);
+    }
+    const float r[6] = { 0.0f, g * 0.25f, g * 0.55f, g * 0.90f, g * 1.30f, g * 1.75f }, a[6] = { al, 0.80f * al, 0.48f * al, 0.20f * al, 0.05f * al, 0.0f };
+    SkirtFill(dl, s, XCol(0.0f, 0.0f, 0.0f, al));
+    Skirt(dl, s, 1, r, a, 6, IM_COL32(0, 0, 0, 255), OneAll);
+}
+void DropShadow(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx, float ox, float oy, float g, float al) {
+    const ImVec2 q[4] = { mn, ImVec2(mx.x, mn.y), mx, ImVec2(mn.x, mx.y) };
+    DropShadow(dl, q, ox, oy, g, al);
+}
 void LiftShadow(ImDrawList* dl, const ImVec2 q[4], float lift) {
     if (lift < 0.5f) return;
     ImVec2 s[4];
     for (int i = 0; i < 4; ++i) s[i] = ImVec2(q[i].x + lift * 0.18f, q[i].y + lift);
     const float g = lift * 0.95f, k = std::min(1.0f, lift / 7.0f);
     const float r[5] = { 0.0f, g * 0.30f, g * 0.62f, g, g * 1.5f }, a[5] = { 0.46f * k, 0.34f * k, 0.17f * k, 0.05f * k, 0.0f };
-    dl->AddQuadFilled(s[0], s[1], s[2], s[3], XCol(0.0f, 0.0f, 0.0f, 0.46f * k));
+    SkirtFill(dl, s, XCol(0.0f, 0.0f, 0.0f, 0.46f * k));
     Skirt(dl, s, 1, r, a, 5, IM_COL32(0, 0, 0, 255), OneAll);
 }
 
@@ -2029,8 +2181,8 @@ static void DrawWard(ImDrawList* dl, XWard& w) {
     if (skin[0] == 0.0f)
         for (int i = 0; i <= 256; ++i) {
             const float m = (float)i / 256.0f;
-            edge[i] = (0.13f + 0.92f * std::pow(1.0f - m, 1.2f)) * 0.74f * XSmooth(0.0f, 0.06f, m);
-            skin[i] = (0.22f * std::pow(1.0f - m, 2.2f) + 0.02f) * XSmooth(0.0f, 0.10f, m) + 1e-6f;
+            edge[i] = (0.13f + 0.92f * std::pow(1.0f - m, 1.2f)) * 0.78f * XSmooth(0.0f, 0.20f, m);      // lets go over the last pixels of its outline, or that goes round in steps
+            skin[i] = (0.24f * std::pow(1.0f - m, 2.2f) + 0.02f) * XSmooth(0.0f, 0.26f, m) + 1e-6f;
         }
     const int NU = g.nu, NV = g.nv, shell = (NU + 1) * (NV + 1), kFoot = 7, plates = shell + (NU + 1) * kFoot;
     const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
@@ -2093,7 +2245,7 @@ static void DrawWard(ImDrawList* dl, XWard& w) {
                 if (blow > 0.0f) {
                     const float far = from_blow(x, y, z), e = (far - ring) / (far > ring ? 0.10f : 0.26f);
                     k = std::exp(-e * e) * blow;
-                    a += 0.10f * k * XSmooth(0.0f, 0.10f, m);
+                    a += 0.10f * k * XSmooth(0.0f, 0.26f, m);
                 }
                 a *= up * stay;
                 P[at] = place(x * A, y * B, z * H);
@@ -2163,7 +2315,7 @@ static void DrawWard(ImDrawList* dl, XWard& w) {
                 float nx, ny, nz;
                 const float m = facing(p.nx, p.ny, p.z, nx, ny, nz), o = out * side;
                 float a = al[r] * edge[(int)(m * 256.0f)] * sided(nx, ny) * glass;
-                if (lit > 0.0f || hit > 0.0f) a += (al[r] * (0.62f * lit + 0.78f * hit) + (r ? 0.07f * lit + 0.12f * hit : 0.0f)) * here * XSmooth(0.0f, 0.10f, m);
+                if (lit > 0.0f || hit > 0.0f) a += (al[r] * (0.62f * lit + 0.78f * hit) + (r ? 0.07f * lit + 0.12f * hit : 0.0f)) * here * XSmooth(0.0f, 0.20f, m);
                 P[plates + e.first + k] = place(p.x * A + nx * o, p.y * B + ny * o, std::max(0.0f, p.z * H + nz * o));
                 L[plates + e.first + k] = XCol(c[r].r, c[r].g, c[r].b, std::min(0.92f, a));
                 any |= a > 0.004f;
@@ -2330,43 +2482,60 @@ static void Pool(ImDrawList* dl, const ImVec2 q[4], float reach, const float c[3
 
 // ── Turned face-up ───────────────────────────────────────────────────────────
 static const float kGoldDeep[3] = { 206.0f, 116.0f, 22.0f }, kGoldMid[3] = { 255.0f, 188.0f, 84.0f }, kGoldPale[3] = { 255.0f, 236.0f, 194.0f };
-static constexpr float kFlipOff = 0.06f, kFlipFlat = 0.68f;     // leaves the table / is flat again above it
+static constexpr float kFlipOff = 0.05f, kFlipFlat = 0.75f;     // leaves the table / is flat again above it
+// How far round it is, 0..pi. An even turn: the edge-on moment must be seen, not skipped.
+static float FlipTurn(const FlipView& v) {
+    if (v.turn >= 0.0f) return std::min(1.0f, v.turn) * 3.14159265f;
+    const float s = std::min(1.0f, std::max(0.0f, (v.u - kFlipOff) / (kFlipFlat - kFlipOff)));
+    return (0.72f * s * s * (3.0f - 2.0f * s) + 0.28f * s * s * s * (s * (6.0f * s - 15.0f) + 10.0f)) * 3.14159265f;
+}
+float QuadTilt(const ImVec2 q[4]) {
+    const float w = (std::fabs(q[1].x - q[0].x) + std::fabs(q[2].x - q[3].x)) * 0.5f, h = (std::fabs(q[3].y - q[0].y) + std::fabs(q[2].y - q[1].y)) * 0.5f;
+    return w > 1.0f ? std::min(1.0f, std::max(0.45f, h / (w * 1.457f))) : 1.0f;
+}
 bool FlipUnder(ImDrawList* dl, const FlipView& v, ImVec2 out[4]) {
     const ImVec2* q = v.q;
+    const bool quiet = v.turn >= 0.0f;
     const ImVec2 c = FxQuadUV(q, 0.5f, 0.5f);
     const ImVec2 W((q[1].x - q[0].x + q[2].x - q[3].x) * 0.5f, (q[1].y - q[0].y + q[2].y - q[3].y) * 0.5f);
     const float side = std::sqrt(W.x * W.x + W.y * W.y / (v.tilt * v.tilt)), up = std::sqrt(std::max(0.0f, 1.0f - v.tilt * v.tilt));
-    const float s = std::min(1.0f, std::max(0.0f, (v.u - kFlipOff) / (kFlipFlat - kFlipOff)));
-    const float turn = s * s * s * (s * (6.0f * s - 15.0f) + 10.0f) * 3.14159265f;
-    const bool front = turn > 1.5707963f;
-    const float an = front ? turn - 3.14159265f : turn, cs = std::max(0.02f, std::cos(an)), sn = std::sin(an), stand = std::fabs(sn);
+    const float turn = FlipTurn(v);
+    const bool over = turn > 1.5707963f;                       // past upright; which face shows is another matter (below)
+    const float cs = std::cos(turn), sn = std::sin(turn), stand = std::fabs(sn);
     // It swings up on one side and over: its low side stays near the table, and at the end it drops.
-    const float air = side * 0.13f * XSmooth(kFlipOff, 0.30f, v.u) * (1.0f - XSmooth(kFlipFlat - 0.03f, kFlipLand, v.u) * XSmooth(kFlipFlat - 0.03f, kFlipLand, v.u));
+    const float set = XSmooth(kFlipFlat - 0.04f, kFlipLand, v.u);
+    const float air = side * (quiet ? v.air : 0.12f * XSmooth(0.0f, 0.30f, v.u) * (1.0f - set * set));
     const float mid = air + side * 0.5f * stand;
-    const float after = v.u - kFlipLand, give = after > 0.0f ? -0.030f * std::sin(std::min(1.0f, after / 0.13f) * 3.14159265f) : 0.0f;
+    const float after = quiet ? 0.0f : v.u - kFlipLand, give = after > 0.0f ? -0.022f * std::sin(std::min(1.0f, after / 0.16f) * 3.14159265f) : 0.0f;
     for (int k = 0; k < 4; ++k) {
         const float su = (k == 1 || k == 2) ? 1.0f : -1.0f;
-        const float z = mid + su * sn * side * 0.5f, big = (1.0f + give) * (1.0f + (0.13f + 0.12f * v.tilt) * z / side);
+        const float z = mid + su * sn * side * 0.5f, big = (1.0f + give) * (1.0f + (0.15f + 0.13f * v.tilt) * z / side);
         const ImVec2 m((q[k].x + q[k ^ 1].x) * 0.5f, (q[k].y + q[k ^ 1].y) * 0.5f);               // the middle of its own top or bottom edge
         const ImVec2 p(m.x + (q[k].x - m.x) * cs, m.y + (q[k].y - m.y) * cs);
         out[k] = ImVec2(c.x + (p.x - c.x) * big, c.y + (p.y - c.y) * big - z * up);
     }
+    // Seen at a slant it is not edge-on when it stands upright: the face that shows is the
+    // one turned to the viewer, which is the way round its corners run on the screen.
+    auto way = [](const ImVec2* p) { return (p[2].x - p[0].x) * (p[3].y - p[1].y) - (p[2].y - p[0].y) * (p[3].x - p[1].x); };
+    const bool front = way(out) * way(q) < 0.0f;
+    if (front) { std::swap(out[0], out[1]); std::swap(out[3], out[2]); }
+    if (quiet) { if (v.alpha > 0.5f) LiftShadow(dl, q, side * (0.55f * v.air + 0.09f * stand)); return front; }
     // Its shadow lies under it, thrown off to the side as it stands up.
-    LiftShadow(dl, q, side * 0.10f * XSmooth(kFlipOff, 0.22f, v.u) * (1.0f - XSmooth(0.60f, kFlipLand, v.u)));
+    LiftShadow(dl, q, side * (0.06f * XSmooth(0.0f, 0.22f, v.u) * (1.0f - set) + 0.07f * stand));
     // The light it was lying on. It gets out wherever the card has come away from the
     // table, so it follows the raised side round.
-    const float lit = XSmooth(kFlipOff, 0.26f, v.u) * (1.0f - XSmooth(kFlipFlat - 0.06f, 0.96f, v.u));
+    const float lit = XSmooth(kFlipOff, 0.32f, v.u) * (1.0f - XSmooth(kFlipFlat - 0.16f, 0.97f, v.u));
     if (lit > 0.004f) {
-        const float open = front ? 1.0f - XSmooth(0.0f, 1.0f, 1.0f - stand) * 0.35f : 1.0f, t = (float)ImGui::GetTime();
-        const float to = front ? -1.0f : 1.0f, lean = to * (0.35f + 0.65f * stand);
+        const float open = over ? 1.0f - XSmooth(0.0f, 1.0f, 1.0f - stand) * 0.35f : 1.0f, t = (float)ImGui::GetTime();
+        const float to = over ? -1.0f : 1.0f, lean = to * (0.35f + 0.65f * stand);
         const float sq = std::min(1.0f, std::max(0.35f, v.tilt));
         const ImVec2 o(c.x + W.x * 0.20f * lean, c.y + W.y * 0.20f * lean);
         zonefx::Additive(dl, true);
-        Pool(dl, q, side * 0.85f, kGoldDeep, 0.62f * lit, 0.45f * lean);
-        Pool(dl, q, side * 0.38f, kGoldMid, 0.30f * lit * open, 0.55f * lean);
-        Bloom(dl, o.x, o.y, side * 1.30f, kGoldDeep, 0.40f * lit, sq);
-        Bloom(dl, o.x, o.y, side * 0.80f, kGoldMid, 0.24f * lit, sq);
-        Bloom(dl, o.x, o.y, side * 0.40f, kGoldPale, 0.36f * lit * stand, sq);
+        Pool(dl, q, side * 0.85f, kGoldDeep, 0.46f * lit, 0.45f * lean);
+        Pool(dl, q, side * 0.38f, kGoldMid, 0.17f * lit * open, 0.55f * lean);
+        Bloom(dl, o.x, o.y, side * 1.30f, kGoldDeep, 0.28f * lit, sq);
+        Bloom(dl, o.x, o.y, side * 0.80f, kGoldMid, 0.13f * lit, sq);
+        Bloom(dl, o.x, o.y, side * 0.40f, kGoldPale, 0.13f * lit * stand, sq);
         // Broad soft shafts fanning out through the gap.
         const float wl = std::max(0.01f, std::sqrt(W.x * W.x + W.y * W.y)), ax = W.x / wl * to, ay = W.y / wl * to;
         const ImVec2 H((q[3].x - q[0].x) * 0.5f, (q[3].y - q[0].y) * 0.5f);
@@ -2378,46 +2547,56 @@ bool FlipUnder(ImDrawList* dl, const FlipView& v, ImVec2 out[4]) {
                 const float d = 1.0f - (float)j / 7.0f, fan = f * (0.62f + 0.75f * d) + sway * d;
                 p[j] = ImVec2(c.x + ax * (side * 0.10f + len * d) + H.x * fan, c.y + ay * (side * 0.10f + len * d) + H.y * fan - side * 0.22f * up * d * stand);
             }
-            Veil(dl, p, 8, side * 0.22f, i & 1 ? kGoldMid : kGoldPale, (i & 1 ? 0.30f : 0.20f) * lit * (0.25f + 0.75f * stand) * (0.7f + 0.3f * std::sin(t * 2.3f + (float)i)));
+            Veil(dl, p, 8, side * 0.22f, i & 1 ? kGoldMid : kGoldPale, (i & 1 ? 0.21f : 0.13f) * lit * (0.25f + 0.75f * stand) * (0.7f + 0.3f * std::sin(t * 2.3f + (float)i)), 0.36f);
         }
         // And round the card itself, which stands dark against it.
-        if (stand > 0.05f) Aura(dl, out, side * 0.42f, kGoldMid, 0.80f * lit * stand, t * 1.4f, v.seed + 9u, OneAll);
+        if (stand > 0.05f) Aura(dl, out, side * 0.42f, kGoldMid, 0.52f * lit * stand, t * 1.4f, v.seed + 9u, OneAll);
         zonefx::Additive(dl, false);
     }
     return front;
 }
 void FlipCard(ImDrawList* dl, ImTextureID tex, const FlipView& v, const ImVec2 out[4], bool front, bool flip180, ImTextureID under, float back_a) {
-    static ImVec2 P[kXN]; static ImU32 col[kXN];
-    const float s = std::min(1.0f, std::max(0.0f, (v.u - kFlipOff) / (kFlipFlat - kFlipOff)));
-    const float turn = s * s * s * (s * (6.0f * s - 15.0f) + 10.0f) * 3.14159265f, stand = std::sin(turn);
+    static constexpr int NU = 14, NV = 20, NN = (NU + 1) * (NV + 1);          // flat: enough for the corners' perspective and the soft light
+    static ImVec2 P[NN]; static ImU32 col[NN];
+    static const ImVec2 up[4] = { ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1) }, down[4] = { ImVec2(1, 1), ImVec2(0, 1), ImVec2(0, 0), ImVec2(1, 0) };
+    const bool quiet = v.turn >= 0.0f;
+    const float turn = FlipTurn(v), stand = std::sin(turn);
     // Going up it turns away from the lamp and darkens; coming over it faces the light.
-    const float dim = front ? 1.0f - 0.30f * stand : 1.0f - 0.62f * stand;
-    const float warm = front ? 1.0f - XSmooth(kFlipFlat - 0.10f, 0.98f, v.u) : 0.0f;
-    for (int j = 0; j <= kXV; ++j)
-        for (int i = 0; i <= kXU; ++i) {
-            const int k = j * (kXU + 1) + i;
-            P[k] = FxQuadUV(out, (float)i / kXU, (float)j / kXV);
-            col[k] = XCol(255.0f * dim, 255.0f * (dim - 0.05f * stand), 255.0f * (dim - 0.10f * stand), 1.0f);
-        }
-    if (!front && under && v.u < 0.24f) {                      // your own Set card, seen through its back until it moves
-        const float a = back_a + (1.0f - back_a) * XSmooth(0.0f, 0.24f, v.u);
-        dl->PushTexture(under); XEmit(dl, P, col, true, flip180); dl->PopTexture();
-        for (ImU32& c : col) c = FxAlpha(c, a);
-        flip180 = false;
+    const float dim = 1.0f - (front ? 0.34f : 0.46f) * stand, warmth = quiet ? 0.0f : 1.0f;
+    const float warm = front && !quiet ? 1.0f - XSmooth(kFlipFlat - 0.10f, 0.98f, v.u) : 0.0f;
+    const ImU32 face = XCol(255.0f * dim, 255.0f * (dim - 0.05f * stand * warmth), 255.0f * (dim - 0.10f * stand * warmth), v.alpha);
+    for (int j = 0; j <= NV; ++j)
+        for (int i = 0; i <= NU; ++i) P[j * (NU + 1) + i] = FxQuadUV(out, (float)i / NU, (float)j / NV);
+    // Its own thickness. The far face lies straight behind the near one: under it while it
+    // is flat, beside it as it stands, so edge-on it is a sheet of card and never a line.
+    const ImVec2 W((v.q[1].x - v.q[0].x + v.q[2].x - v.q[3].x) * 0.5f, (v.q[1].y - v.q[0].y + v.q[2].y - v.q[3].y) * 0.5f);
+    const ImVec2 H((v.q[3].x - v.q[0].x + v.q[2].x - v.q[1].x) * 0.5f, (v.q[3].y - v.q[0].y + v.q[2].y - v.q[1].y) * 0.5f);
+    const float wl = std::max(1.0f, std::sqrt(W.x * W.x + W.y * W.y)), thick = ui::CardThick(std::max(wl, std::sqrt(H.x * H.x + H.y * H.y))) * (1.0f + 0.7f * stand);
+    const float away = (front ? -1.0f : 1.0f) * thick;
+    ui::CardEdge(dl, out, ImVec2(W.x / wl * stand * away, W.y / wl * stand * away + std::cos(turn) * away), face);
+    const float solid = quiet ? XSmooth(0.0f, 0.45f, stand) : XSmooth(0.0f, 0.24f, v.u);
+    if (!front && under && solid < 1.0f) {                     // your own Set card, seen through its back while it lies there
+        const float a = back_a + (1.0f - back_a) * solid;
+        for (ImU32& c : col) c = face;
+        dl->PushTexture(under); XEmit<NU, NV>(dl, P, col, true, flip180); dl->PopTexture();
+        for (ImU32& c : col) c = FxAlpha(face, a);
     }
-    if (tex) { dl->PushTexture(tex); XEmit(dl, P, col, true, front && flip180); dl->PopTexture(); }
-    else     dl->AddQuadFilled(out[0], out[1], out[2], out[3], IM_COL32(26, 18, 38, 255));
-    if (warm <= 0.004f && stand <= 0.02f) return;
+    else for (ImU32& c : col) c = face;
+    if (tex) {
+        dl->PushTexture(tex); XEmit<NU, NV>(dl, P, col, true, front && flip180); dl->PopTexture();
+        ui::CardRim(dl, tex, out, front && flip180 ? down : up, face);
+    }
+    else dl->AddQuadFilled(out[0], out[1], out[2], out[3], IM_COL32(26, 18, 38, 255));
+    if (quiet || (warm <= 0.004f && stand <= 0.02f)) return;
     // What the light leaves on it: along the side nearest the table, and fading off its face.
     zonefx::Additive(dl, true);
-    for (int j = 0; j <= kXV; ++j)
-        for (int i = 0; i <= kXU; ++i) {
-            const int k = j * (kXU + 1) + i;
-            const float x = (float)i / kXU, low = front ? x : 1.0f - x;       // 1 = the side still down
-            const float a = 0.34f * warm * (0.45f + 0.55f * (1.0f - low)) + 0.55f * stand * std::exp(-low * 5.0f) * (front ? 1.0f : 0.45f);
-            col[k] = a < 0.004f ? 0 : XCol(255.0f, 204.0f, 118.0f, a);
+    for (int j = 0; j <= NV; ++j)
+        for (int i = 0; i <= NU; ++i) {
+            const float x = (float)i / NU, low = front ? x : 1.0f - x;       // 1 = the side still down
+            const float a = 0.22f * warm * (0.45f + 0.55f * (1.0f - low)) + 0.34f * stand * std::exp(-low * 5.0f) * (front ? 1.0f : 0.45f);
+            col[j * (NU + 1) + i] = a < 0.004f ? 0 : XCol(255.0f, 204.0f, 118.0f, a);
         }
-    XEmit(dl, P, col, false, false);
+    XEmit<NU, NV>(dl, P, col, false, false);
     zonefx::Additive(dl, false);
 }
 
@@ -2482,7 +2661,7 @@ void RiseUp(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, fl
             const int k = j * (kXU + 1) + i;
             ImVec2 p = FxQuadUV(q, (float)i / kXU, (float)j / kXV);
             p.y += off;
-            const float d = (line - p.y) / h + 0.05f * (XNoise((float)i * 0.30f, s * 5.0f, seed) - 0.5f) * (1.0f - s), a = XSmooth(0.0f, 0.13f, d + (s >= 0.94f ? (s - 0.94f) * 6.0f : 0.0f));
+            const float d = (line - p.y) / h + 0.05f * (XNoise((float)i * 10.2f / kXU, s * 5.0f, seed) - 0.5f) * (1.0f - s), a = XSmooth(0.0f, 0.13f, d + (s >= 0.94f ? (s - 0.94f) * 6.0f : 0.0f));
             P[k] = p;
             col[k] = a < 0.004f ? 0 : XCol(255.0f - 104.0f * cold, 255.0f - 80.0f * cold, 255.0f - 48.0f * cold, a);
             const float g = a * (std::exp(-std::max(0.0f, d) * 5.5f) * 0.62f * (1.0f - XSmooth(0.80f, 1.0f, s)) + 0.10f * cold);
@@ -2725,7 +2904,7 @@ void StandUnder(ImDrawList* dl, uint32_t key, const ImVec2 rest[4], const ImVec2
         ImVec2 sh[4];
         for (int i = 0; i < 4; ++i) sh[i] = ImVec2(now[i].x, now[i].y + side * 0.030f * up);
         const float sr[5] = { 0.0f, side * 0.018f, side * 0.040f, side * 0.066f, side * 0.10f }, sa[5] = { 0.62f * up, 0.46f * up, 0.24f * up, 0.08f * up, 0.0f };
-        dl->AddQuadFilled(sh[0], sh[1], sh[2], sh[3], IM_COL32(3, 3, 8, (int)(255.0f * std::min(1.0f, 0.62f * up))));
+        SkirtFill(dl, sh, IM_COL32(3, 3, 8, (int)(255.0f * std::min(1.0f, 0.62f * up))));
         Skirt(dl, sh, 2, sr, sa, 5, IM_COL32(3, 3, 8, 255), OneAll);
         return;
     }
@@ -3246,7 +3425,85 @@ static void ArrowGlow(ImDrawList* dl, const ImVec2 q[4], int design, int ix, boo
                 const float* h = pass ? kLinkPale : kLinkMid;
                 return XCol(h[0], h[1], h[2], std::min(1.0f, k * f * (pass ? 0.62f : soft ? 1.6f : 0.55f))); });
 }
-bool LinksOn() { return !g_links.empty(); }
+// ── Co-linked ────────────────────────────────────────────────────────────────
+// Two arrows that point at each other, and the current between them: two strands that
+// wind round one another, and light running along them both ways.
+struct XCo { CoEnd a, b; ImVec2 qa[4], qb[4]; int fa, fb, told; float k, t; };
+static std::vector<XCo> g_co;
+static constexpr float kCoWait = 0.34f, kCoMeet = 0.44f;       // it lets the arrows light first; how long the two halves take to meet
+bool LinksOn() { return !g_links.empty() || !g_co.empty(); }
+void CoLinkSee(const CoEnd& a, const CoEnd& b, bool quiet) {
+    XCo* c = nullptr;
+    for (XCo& e : g_co) if (e.a.key == a.key && e.b.key == b.key) c = &e;
+    if (!c) {
+        if (g_co.size() >= 24) return;
+        g_co.push_back({}); c = &g_co.back();
+        c->fa = c->fb = -9; c->t = -kCoWait;
+    }
+    c->a = a; c->b = b; c->told = ImGui::GetFrameCount();
+    if (quiet) { c->k = 1.0f; c->t = 9.0f; }
+}
+static void DrawCo(ImDrawList* dl, float dt) {
+    const int frame = ImGui::GetFrameCount();
+    const float now = (float)ImGui::GetTime();
+    for (size_t n = 0; n < g_co.size(); ) {
+        XCo& c = g_co[n];
+        const bool on = c.told == frame && c.fa == frame && c.fb == frame;
+        if (on) { c.t += dt; if (c.t > 0.0f) c.k = std::min(1.0f, c.k + dt / 0.30f); }
+        else if ((c.k -= dt / 0.32f) <= 0.0f) { c.k = 0.0f; c.t = -kCoWait; }
+        if (c.k <= 0.0f && c.told != frame) { g_co.erase(g_co.begin() + (long)n); continue; }
+        ++n;
+        if (c.k <= 0.0f || c.t <= 0.0f || c.fa < 0 || c.fb < 0) continue;
+        auto tip = [&](const CoEnd& e, const ImVec2 q[4]) {
+            const float u = kArrow[e.design][e.arrow][0][0], v = kArrow[e.design][e.arrow][0][1];
+            return e.flip ? FxQuadUV(q, 1.0f - u, 1.0f - v) : FxQuadUV(q, u, v); };
+        const ImVec2 pa = tip(c.a, c.qa), pb = tip(c.b, c.qb), d(pb.x - pa.x, pb.y - pa.y);
+        const float w = 0.5f * (QuadShort(c.qa) + QuadShort(c.qb)), len = std::sqrt(d.x * d.x + d.y * d.y);
+        if (w < 6.0f || len < 2.0f) continue;
+        const float lie = std::min(1.0f, std::max(0.35f, std::fabs(FxQuadUV(c.qa, 0.5f, 1.0f).y - FxQuadUV(c.qa, 0.5f, 0.0f).y) / (w * 1.457f)));
+        const ImVec2 side(-d.y / len, d.x / len * lie);        // across it, on the table
+        const float k = XSmooth(0.0f, 1.0f, c.k), form = XSmooth(0.0f, kCoMeet, c.t), reach = std::min(form, on ? 1.0f : k);
+        const float meet = c.t < 1.6f ? std::exp(-(c.t - kCoMeet) * (c.t - kCoMeet) * (c.t < kCoMeet ? 90.0f : 14.0f)) : 0.0f;
+        const float turns = std::min(1.5f, std::max(0.50f, len / (w * 0.95f))), breath = 0.90f + 0.10f * std::sin(now * 1.5f + (float)(c.a.key & 31));
+        auto shown = [&](float s) { return XSmooth(0.0f, 0.12f, reach * 0.63f - std::min(s, 1.0f - s)); };       // the halves reach out to each other, and are drawn back
+        auto open  = [&](float s) { return XSmooth(0.0f, 0.24f, s) * XSmooth(0.0f, 0.24f, 1.0f - s); };
+        auto at = [&](float s, int j) {
+            const float o = w * 0.052f * open(s) * std::sin(6.2831853f * (s * turns - now * 0.22f) + (j ? 3.14159265f : 0.0f));
+            return ImVec2(pa.x + d.x * s + side.x * o, pa.y + d.y * s + side.y * o); };
+        zonefx::Additive(dl, true);
+        constexpr int N = 33;
+        ImVec2 p[N]; float hw[N], al[N];
+        for (int i = 0; i < N; ++i) {
+            const float s = (float)i / (N - 1), o = open(s);
+            p[i] = ImVec2(pa.x + d.x * s, pa.y + d.y * s); hw[i] = w * (0.085f + 0.075f * o); al[i] = (0.34f * breath + 0.40f * meet) * k * shown(s) * (0.15f + 0.85f * o);
+        }
+        Band(dl, p, hw, al, N, kLinkDeep);
+        for (int j = 0; j < 2; ++j) {
+            for (int i = 0; i < N; ++i) {
+                const float s = (float)i / (N - 1), o = open(s);
+                p[i] = at(s, j); hw[i] = w * (0.026f + 0.020f * o); al[i] = (0.50f * breath + 0.45f * meet) * k * shown(s) * (0.35f + 0.65f * o);
+            }
+            Band(dl, p, hw, al, N, kLinkMid);
+            // The light that runs along it, one way on each.
+            const float go = now / 1.7f + (float)j * 0.5f + (float)(c.b.key & 7) * 0.13f, head = (go - std::floor(go)) * 1.44f;
+            for (int i = 0; i < N; ++i) {
+                float s = std::min(1.0f, std::max(0.0f, head - 0.44f * (1.0f - (float)i / (N - 1))));
+                const float f = (float)i / (N - 1), dim = f * f * (1.0f - XSmooth(0.80f, 1.0f, f)) * 1.35f;
+                if (j) s = 1.0f - s;
+                p[i] = at(s, j); hw[i] = w * (0.020f + 0.028f * f); al[i] = 0.72f * k * shown(s) * dim * XSmooth(0.0f, 0.10f, s) * XSmooth(0.0f, 0.10f, 1.0f - s);
+            }
+            Band(dl, p, hw, al, N, kLinkPale);
+        }
+        if (meet > 0.02f && on) {                              // the two halves meeting
+            const ImVec2 m(pa.x + d.x * 0.5f, pa.y + d.y * 0.5f);
+            Bloom(dl, m.x, m.y, w * (0.30f + 0.22f * XSmooth(0.0f, 0.5f, c.t - kCoMeet)), kLinkMid, 0.55f * meet, lie);
+            Bloom(dl, m.x, m.y, w * 0.15f, kLinkPale, 0.60f * meet, lie);
+        }
+        ArrowGlow(dl, c.qa, c.a.design, c.a.arrow, c.a.flip, (0.46f * breath + 0.55f * meet) * k, true);
+        ArrowGlow(dl, c.qb, c.b.design, c.b.arrow, c.b.flip, (0.46f * breath + 0.55f * meet) * k, true);
+        zonefx::Additive(dl, false);
+    }
+}
 
 // The arrows a card has right now, drawn over the ones printed on it
 // (tools/fx-plan/bake_link_marks.py): one that is off is covered by an unlit one, one it
@@ -3334,9 +3591,14 @@ static void MarksStep(float dt) {
 }
 void LinkSee(uint32_t key, const ImVec2 q[4]) {
     for (XLink& l : g_links) if (l.v.key == key) { for (int i = 0; i < 4; ++i) l.q[i] = q[i]; l.frame = ImGui::GetFrameCount(); }
+    for (XCo& c : g_co) {
+        if (c.a.key == key) { for (int i = 0; i < 4; ++i) c.qa[i] = q[i]; c.fa = ImGui::GetFrameCount(); }
+        if (c.b.key == key) { for (int i = 0; i < 4; ++i) c.qb[i] = q[i]; c.fb = ImGui::GetFrameCount(); }
+    }
 }
 void DrawLinks(ImDrawList* dl, float dt) {
     MarksStep(dt);
+    DrawCo(dl, dt);
     const int frame = ImGui::GetFrameCount();
     for (size_t li = 0; li < g_links.size(); ) {
         XLink& l = g_links[li];
@@ -3376,6 +3638,7 @@ void DrawLinks(ImDrawList* dl, float dt) {
     }
 }
 
+static float QuakeFront(float s) { return s <= 0.0f ? 0.0f : 7.6f * (1.0f - std::exp(-s * 1.75f)); }      // how far the last blow's wave has gone, in card heights
 // ── A blow in the attacker's Attribute ───────────────────────────────────────
 // Over the cards, what it does to the target; on the table under them, the mark it leaves.
 struct XBlow { float x, y, ux, uy, r, p, t, tilt; int a; uint32_t seed; bool mark; };
@@ -3595,6 +3858,28 @@ static void DrawMark(ImDrawList* dl, const XBlow& b) {
              [&](float a, float r) { const float g = std::exp(-r * r * 3.4f) * (1.0f - r * r) * in * (1.0f - XSmooth(0.05f, 0.75f, u)) * (0.80f + 0.35f * Round(a, 1.5f, r - b.t * 0.3f, b.seed)); return XCol(c.deep[0], c.deep[1], c.deep[2], std::min(0.8f, 0.62f * g)); });
     zonefx::Additive(dl, false);
 }
+void Dusk(ImDrawList* dl, float k, ImVec2 a, ImVec2 b, float r, float tilt, ImVec2 mn, ImVec2 mx, float soft_left) {
+    if (k < 0.004f || r < 1.0f) return;
+    const int NX = 56, NY = 34;
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    const float dx = b.x - a.x, dy = (b.y - a.y) / tilt, l2 = std::max(1.0f, dx * dx + dy * dy);
+    dl->PrimReserve(NX * NY * 6, (NX + 1) * (NY + 1));
+    const unsigned int v0 = dl->_VtxCurrentIdx;
+    for (int j = 0; j <= NY; ++j)
+        for (int i = 0; i <= NX; ++i) {
+            const ImVec2 p(mn.x + (mx.x - mn.x) * (float)i / NX, mn.y + (mx.y - mn.y) * (float)j / NY);
+            const float px = p.x - a.x, py = (p.y - a.y) / tilt, s = std::min(1.0f, std::max(0.0f, (px * dx + py * dy) / l2));
+            const float ex = px - dx * s, ey = py - dy * s, d = std::sqrt(ex * ex + ey * ey) / r;
+            const float dark = 0.80f * XSmooth(0.55f, 2.70f, d) * k * XSmooth(0.0f, soft_left, p.x - mn.x);
+            dl->PrimWriteVtx(p, uv, XCol(5.0f, 2.0f, 6.0f, dark));
+        }
+    for (int j = 0; j < NY; ++j)
+        for (int i = 0; i < NX; ++i) {
+            const unsigned int p = v0 + (unsigned)(j * (NX + 1) + i), m = p + NX + 1;
+            const unsigned int t[6] = { p, p + 1, m + 1, p, m + 1, m };
+            for (unsigned int e : t) dl->PrimWriteIdx((ImDrawIdx)e);
+        }
+}
 void DrawBlows(ImDrawList* dl, float dt) {
     for (size_t i = 0; i < g_blows.size(); ) {
         g_blows[i].t += dt;
@@ -3602,6 +3887,237 @@ void DrawBlows(ImDrawList* dl, float dt) {
         DrawBlow(dl, g_blows[i++]);
     }
 }
+// ── The Arrow attack style ───────────────────────────────────────────────────
+// Its picture (assets/ui/fx/attack_spear.png, tools/fx-plan/bake_attack_spear.py): the
+// stream over the head over the heat in the head.
+void Spear(ImDrawList* dl, const SpearView& v) {
+    const float dx = v.b.x - v.a.x, dy = v.b.y - v.a.y, dist = std::max(1.0f, std::sqrt(dx * dx + dy * dy));
+    const float al = std::min(1.0f, std::max(0.0f, v.al)), hot = std::min(1.0f, std::max(0.0f, v.hot));
+    if (al < 0.01f || v.tip <= v.tail + 0.002f) return;
+    const float px = -dy / dist, py = dx / dist, stand = std::sqrt(std::max(0.0f, 1.0f - v.tilt * v.tilt)), rise = v.h * 0.30f * stand;
+    auto at = [&](float u, bool ground) {                      // over the table, or its shadow on it
+        const float c = std::min(1.0f, std::max(0.0f, u)), arc = 4.0f * c * (1.0f - c);
+        ImVec2 p(v.a.x + dx * u + px * v.bow * arc, v.a.y + dy * u + py * v.bow * arc);
+        if (!ground) p.y -= rise * arc + v.h * 0.05f * stand;
+        return p; };
+    const float grown = std::min(1.0f, (v.tip - v.tail) * dist / (v.h * 0.60f)), hl = v.h * 0.74f * (0.45f + 0.55f * grown);
+    const ImVec2 tip = at(v.tip, false);
+    // The head lies along the way it is going there.
+    const float ub = v.tip - hl * 0.86f / dist;
+    const ImVec2 q0 = at(ub, false);
+    float hx = tip.x - q0.x, hy = tip.y - q0.y; const float ln = std::max(0.01f, std::sqrt(hx * hx + hy * hy)); hx /= ln; hy /= ln;
+    // ── The stream ──
+    const int N = 48;
+    const float ue = v.tip - hl * 0.52f / dist;                // it runs in under the head
+    ImVec2 P[N + 1], G[N + 1]; float S01[N + 1], HW[N + 1], AL[N + 1], wide[N + 1], soft[N + 1];
+    float run = 0.0f;
+    const bool body = ue > v.tail + 0.004f;
+    const float hw = v.h * 0.108f;
+    if (body) {
+        for (int i = 0; i <= N; ++i) {
+            const float f = (float)i / N, u = v.tail + (ue - v.tail) * f;
+            P[i] = at(u, false); G[i] = at(u, true);
+            if (i) { const float ex = P[i].x - P[i - 1].x, ey = P[i].y - P[i - 1].y; run += std::sqrt(ex * ex + ey * ey); }
+            S01[i] = run;
+            HW[i] = hw * (0.22f + 0.78f * XSmooth(0.0f, 0.62f, f)) * (1.0f - 0.30f * XSmooth(0.80f, 1.0f, f));
+            AL[i] = al * XSmooth(0.0f, 0.20f, f); wide[i] = HW[i] * 2.3f; soft[i] = AL[i];
+        }
+        float dark[N + 1], dw[N + 1]; static const float black[3] = { 0.0f, 0.0f, 0.0f };
+        for (int i = 0; i <= N; ++i) { dw[i] = HW[i] * 1.9f; dark[i] = 0.46f * AL[i]; G[i].y += v.h * 0.02f; }
+        Band(dl, G, dw, dark, N + 1, black);
+    }
+    const ImVec2 hs = at(v.tip - hl * 0.45f / dist, true);
+    Bloom(dl, hs.x, hs.y + v.h * 0.03f, hl * 0.62f, 0.0f, 0.0f, 0.0f, 0.55f * al * grown, 0.70f);
+    static const float kDeep[3] = { 150.0f, 12.0f, 30.0f }, kMid[3] = { 236.0f, 52.0f, 48.0f }, kGold[3] = { 255.0f, 202.0f, 122.0f };
+    if (body) {
+        zonefx::Additive(dl, true);
+        for (int i = 0; i <= N; ++i) soft[i] = AL[i] * (0.40f + 0.25f * hot);
+        Band(dl, P, wide, soft, N + 1, kDeep);
+        zonefx::Additive(dl, false);
+    }
+    const ImTextureID str = body ? textures::GetUIScaled("fx/attack_spear", (int)(hw * 2.0f * 4.0f)) : (ImTextureID)0;
+    if (str) {
+        // The picture repeats every so often along it, and streams toward the head.
+        const float tile = v.h * 1.70f, now = (float)std::fmod(ImGui::GetTime() * (0.85 + 0.9 * hot), 1000.0);
+        const int A = 6;
+        for (int pass = 0; pass < 2; ++pass) {                 // what it is made of, then the light in it
+            if (pass) zonefx::Additive(dl, true);
+            dl->PushTexture(str);
+            const float shift = pass ? now * 1.55f + 0.37f : now;
+            auto row = [&](float s, float cell) {              // one line across it, s along it
+                int i = 0; while (i < N - 1 && S01[i + 1] < s) ++i;
+                const float f = std::min(1.0f, std::max(0.0f, (s - S01[i]) / std::max(0.001f, S01[i + 1] - S01[i])));
+                const int i0 = std::max(0, i - 1), i1 = std::min(N, i + 2);
+                float tx = P[i1].x - P[i0].x, ty = P[i1].y - P[i0].y; const float l = std::max(0.01f, std::sqrt(tx * tx + ty * ty)); tx /= l; ty /= l;
+                const ImVec2 c(P[i].x + (P[i + 1].x - P[i].x) * f, P[i].y + (P[i + 1].y - P[i].y) * f);
+                const float w = HW[i] + (HW[i + 1] - HW[i]) * f, a = AL[i] + (AL[i + 1] - AL[i]) * f, x = (32.0f + 960.0f * std::min(1.0f, std::max(0.0f, s / tile - shift - cell))) / 1024.0f;
+                const float to = s / std::max(1.0f, run), beat = 0.5f + 0.5f * std::sin((to * 5.0f - now * 4.4f));      // it pulses toward the head
+                for (int j = 0; j <= A; ++j) {
+                    const float o = ((float)j / A) * 2.0f - 1.0f, mid = 1.0f - o * o;
+                    const float heat = std::min(1.0f, (0.18f + 0.62f * to * to + 0.35f * hot) * mid + 0.22f * beat * mid);
+                    const ImU32 col = pass ? XCol(kMid[0] + (kGold[0] - kMid[0]) * heat, kMid[1] + (kGold[1] - kMid[1]) * heat, kMid[2] + (kGold[2] - kMid[2]) * heat, std::min(1.0f, a * (0.62f + 0.40f * heat)))
+                                           : XCol(150.0f + 40.0f * heat, 14.0f + 26.0f * heat, 26.0f + 10.0f * heat, a * 0.92f);
+                    dl->PrimWriteVtx(ImVec2(c.x - ty * w * o, c.y + tx * w * o), ImVec2(x, 0.002f + 0.246f * ((float)j / A)), col);
+                }
+            };
+            // Cut where the picture starts over, so that no piece of it spans the join.
+            float s = 0.0f; const float step = std::max(3.0f, run / (float)N);
+            for (int guard = 0; s < run - 0.01f && guard < 400; ++guard) {
+                const float cell = std::floor((s + 0.02f) / tile - shift), next = (cell + 1.0f + shift) * tile, e = std::min(run, std::min(s + step, next));
+                dl->PrimReserve(A * 6, (A + 1) * 2);
+                const unsigned int b = dl->_VtxCurrentIdx;
+                row(s, cell); row(e, cell);
+                for (int j = 0; j < A; ++j) { const unsigned int k = b + (unsigned)j, m = k + A + 1; const unsigned int t[6] = { k, k + 1, m + 1, k, m + 1, m }; for (unsigned int x : t) dl->PrimWriteIdx((ImDrawIdx)x); }
+                s = std::max(e, s + 0.02f);
+            }
+            dl->PopTexture();
+            if (pass) zonefx::Additive(dl, false);
+        }
+    }
+    // ── The head ──
+    const ImVec2 hc(tip.x - hx * hl * 0.5f, tip.y - hy * hl * 0.5f);
+    zonefx::Additive(dl, true);
+    Bloom(dl, hc.x + hx * hl * 0.10f, hc.y + hy * hl * 0.10f, hl * 0.92f, kDeep, (0.62f + 0.38f * hot) * al * grown);
+    zonefx::Additive(dl, false);
+    const float side = (hx < 0.0f ? 1.0f : -1.0f) * hl * 0.25f;     // its lit face is the upper one
+    const float sx = -hy * side * 1.0f, sy = hx * side;             // from its middle to the top of the picture
+    const ImVec2 h[4] = { ImVec2(hc.x - hx * hl * 0.5f + sx, hc.y - hy * hl * 0.5f + sy), ImVec2(hc.x + hx * hl * 0.5f + sx, hc.y + hy * hl * 0.5f + sy),
+                          ImVec2(hc.x + hx * hl * 0.5f - sx, hc.y + hy * hl * 0.5f - sy), ImVec2(hc.x - hx * hl * 0.5f - sx, hc.y - hy * hl * 0.5f - sy) };
+    if (const ImTextureID pic = textures::GetUIScaled("fx/attack_spear", (int)(hl * 1.05f))) {
+        auto part = [&](float v0, float v1, ImU32 c) { dl->AddImageQuad(pic, h[0], h[1], h[2], h[3], ImVec2(0.001f, v0), ImVec2(0.999f, v0), ImVec2(0.999f, v1), ImVec2(0.001f, v1), c); };
+        part(0.2520f, 0.7480f, XCol(255.0f, 255.0f, 255.0f, al * std::min(1.0f, grown * 1.4f)));
+        zonefx::Additive(dl, true);
+        const float beat = 0.5f + 0.5f * std::sin((float)ImGui::GetTime() * 4.4f - 5.0f);
+        part(0.7520f, 0.9980f, XCol(255.0f, 118.0f + 80.0f * hot, 62.0f + 90.0f * hot, al * grown * std::min(1.0f, 0.22f + 0.22f * beat + 0.65f * hot)));
+        zonefx::Additive(dl, false);
+    } else dl->AddTriangleFilled(tip, h[0], h[3], XCol(170.0f, 20.0f, 36.0f, al));
+}
+
+// ── The blow that ends the duel ──────────────────────────────────────────────
+// Where it lands the table breaks: a picture of it (assets/ui/fx/fracture.png, made by
+// tools/fx-plan/bake_fracture.py) that splits outward in an instant, the attacker's light
+// standing in the cracks. The view is drawn in on it, everything on the table is thrown by
+// the wave that goes out from it (Quake), and dust rolls out after that.
+struct XFinal { float x, y, r, tilt, t; int a; uint32_t seed; };
+static XFinal g_final = { 0, 0, 0, 1, -1.0f, -1, 0 };
+static float  g_lean = 0.0f;                                   // the view leaning in as it draws back
+static ImVec2 g_lean_at;
+static constexpr float kFinalDur = 4.2f;
+static const float kBlowDeep[3] = { 150.0f, 26.0f, 20.0f }, kBlowMid[3] = { 255.0f, 132.0f, 70.0f }, kBlowPale[3] = { 255.0f, 236.0f, 206.0f };
+void FinalLean(float k, float x, float y) { g_lean = k; if (k > 0.0f) g_lean_at = ImVec2(x, y); }
+void FinalBlow(float x, float y, float card_h, float tilt, uint32_t attr) {
+    g_final = XFinal{ x, y, card_h, tilt, 0.0f, AttrIx(attr), (uint32_t)(SummonRand01() * 1.0e6f) };
+}
+void FinalStop() { g_final.t = -1.0f; g_lean = 0.0f; }
+float FinalAge() { return g_final.t; }
+static void FinalLook(const float*& deep, const float*& mid, const float*& pale) {
+    const bool own = g_final.a >= 0;
+    deep = own ? kAttr[g_final.a].deep : kBlowDeep; mid = own ? kAttr[g_final.a].mid : kBlowMid; pale = own ? kAttr[g_final.a].pale : kBlowPale;
+}
+// On the table: the break, then the light in it.
+static void DrawFinalMat(ImDrawList* dl) {
+    const XFinal& f = g_final;
+    if (f.t < 0.0f) return;
+    const float R = f.r * 2.30f, out = 1.0f - XSmooth(kFinalDur - 0.9f, kFinalDur, f.t);
+    const float front = 1.14f * (1.0f - std::exp(-(f.t + 0.022f) * 21.0f));       // out in one go, from the instant it lands
+    const ImTextureID tex = textures::GetUIScaled("fx/fracture", (int)(R * 2.0f));
+    if (!tex) return;
+    const float *deep, *mid, *pale; FinalLook(deep, mid, pale);
+    const int SP_ = 72, RN = 22;
+    const float heat = 0.92f * std::exp(-f.t * 1.55f) + 0.20f * (0.85f + 0.15f * std::sin(f.t * 2.6f));
+    for (int pass = 0; pass < 3; ++pass) {                     // the break, the light in it, and the white heart of that
+        if (pass == 1) zonefx::Additive(dl, true);
+        dl->PushTexture(tex);
+        dl->PrimReserve(SP_ * RN * 6, SP_ * (RN + 1));
+        const unsigned int b = dl->_VtxCurrentIdx;
+        for (int i = 0; i < SP_; ++i) {
+            const float a = 6.2831853f * (float)i / SP_, ca = std::cos(a), sa = std::sin(a);
+            for (int k = 0; k <= RN; ++k) {
+                const float r = (float)k / RN, seen = 1.0f - XSmooth(front - 0.10f, front + 0.01f, r);
+                ImU32 c;
+                if (pass == 0)      c = XCol(255.0f, 255.0f, 255.0f, out * seen);
+                else if (pass == 1) { const float m = std::min(1.0f, heat); c = XCol(deep[0] + (mid[0] - deep[0]) * m, deep[1] + (mid[1] - deep[1]) * m, deep[2] + (mid[2] - deep[2]) * m, std::min(1.0f, 1.15f * heat) * out * seen); }
+                else                c = XCol(pale[0], pale[1], pale[2], std::min(1.0f, 0.95f * std::exp(-f.t * 3.4f) * (1.0f - 0.8f * r)) * seen);
+                // Slabs lifted by it: the nearer the middle, the further.
+                const float up = f.r * 0.030f * std::exp(-r * 4.0f) * std::exp(-f.t * 5.0f);
+                dl->PrimWriteVtx(ImVec2(f.x + ca * r * R, f.y + sa * r * R * f.tilt - up), ImVec2((0.5f + 0.4995f * ca * r) * 0.5f + (pass ? 0.5f : 0.0f), 0.5f + 0.4995f * sa * r), c);
+            }
+        }
+        for (int i = 0; i < SP_; ++i)
+            for (int k = 0; k < RN; ++k) {
+                const unsigned int p = b + (unsigned)(i * (RN + 1) + k), n = b + (unsigned)(((i + 1) % SP_) * (RN + 1) + k);
+                const unsigned int t[6] = { p, p + 1, n + 1, p, n + 1, n };
+                for (unsigned int e : t) dl->PrimWriteIdx((ImDrawIdx)e);
+            }
+        dl->PopTexture();
+    }
+    Bloom(dl, f.x, f.y, R * 0.62f, deep, 0.75f * std::min(1.0f, heat) * out, f.tilt);
+    zonefx::Additive(dl, false);
+}
+// Over the cards: the flash of it, and the dust it drives out along the table.
+void DrawFinal(ImDrawList* dl, float dt) {
+    XFinal& f = g_final;
+    if (f.t < 0.0f) return;
+    f.t += dt;
+    if (f.t >= kFinalDur) { f.t = -1.0f; return; }
+    const float *deep, *mid, *pale; FinalLook(deep, mid, pale);
+    const float s = f.t, u = s / 1.15f;
+    if (u > 0.0f && u < 1.0f) {
+        const float eo = 1.0f - std::pow(1.0f - u, 3.2f), sq = 0.35f + 0.65f * f.tilt;
+        for (int layer = 0; layer < 2; ++layer) {
+            const float rad = f.r * (0.45f + (layer ? 1.55f : 2.05f) * eo), al = XSmooth(0.0f, 0.05f, s) * std::pow(1.0f - u, 1.7f) * (layer ? 0.62f : 0.46f);
+            const uint32_t sd = f.seed + 31u * (uint32_t)layer;
+            Disc(dl, 112, 16, [&](float a, float r) {
+                    const float k = rad * (0.10f + 0.90f * r) * (0.80f + 0.40f * Round(a, 2.4f, 0.25f * f.t, sd)), up = f.r * (layer ? 0.26f : 0.12f) * eo * std::sin(r * 3.14159265f) * (0.5f + 0.9f * Round(a, 3.1f, f.t * 0.5f, sd + 3u));
+                    return ImVec2(f.x + std::cos(a) * k, f.y + std::sin(a) * k * sq - up); },
+                 [&](float a, float r) {
+                    const float n = 0.60f * Round(a, 4.2f, r * 2.1f - f.t * 1.3f, sd + 7u) + 0.40f * Round(a, 10.0f, r * 4.6f - f.t * 1.9f, sd + 8u);
+                    const float body = XSmooth(0.05f + 0.55f * eo, 0.62f + 0.22f * eo, r) * (1.0f - XSmooth(0.74f, 1.0f, r)) * XSmooth(0.26f, 0.74f, n), lit = std::exp(-s * 5.0f) * 0.55f;
+                    return XCol(92.0f + 70.0f * n + (mid[0] - 92.0f) * lit, 86.0f + 66.0f * n + (mid[1] - 86.0f) * lit, 88.0f + 66.0f * n + (mid[2] - 88.0f) * lit, std::min(0.9f, al * body * 1.7f)); });
+        }
+    }
+    zonefx::Additive(dl, true);
+    const float hit = std::exp(-f.t * 7.5f), grow = 1.0f - std::exp(-f.t * 14.0f);           // brightest as it lands, and only ever less after
+    Bloom(dl, f.x, f.y, f.r * (2.6f + 1.4f * grow), deep, hit, 0.40f + 0.60f * f.tilt);
+    Bloom(dl, f.x, f.y, f.r * (1.15f + 0.40f * grow), mid, 0.85f * hit, 0.55f + 0.45f * f.tilt);
+    Bloom(dl, f.x, f.y, f.r * 0.46f, pale, 0.95f * hit * hit);
+    // The crest of the wave: a soft swell of light going out over the table with it.
+    const float w = QuakeFront(s), wl = s > 0.0f ? std::exp(-s * 5.5f) : 0.0f;
+    if (wl > 0.02f)
+        Disc(dl, 96, 12, [&](float a, float r) { const float k = std::max(0.0f, w * f.r + f.r * 0.80f * (r * 2.0f - 1.2f)); return ImVec2(f.x + std::cos(a) * k, f.y + std::sin(a) * k * f.tilt); },
+             [&](float a, float r) { const float e = (r - 0.60f) / (r < 0.60f ? 0.36f : 0.22f), g = std::exp(-e * e * 1.6f) * XSmooth(0.0f, 0.12f, r) * (1.0f - XSmooth(0.70f, 1.0f, r)) * wl * (0.60f + 0.6f * Round(a, 2.0f, 0.0f, f.seed)); return XCol(0.5f * (deep[0] + mid[0]), 0.5f * (deep[1] + mid[1]), 0.5f * (deep[2] + mid[2]), 0.36f * std::min(1.0f, g)); });
+    zonefx::Additive(dl, false);
+}
+// Moves what has just been drawn: the view leaning in on the blow, and the wave under the
+// table lifting everything it passes. Only the picture moves; clicks still go by the board.
+// Left of `left` is not the board's own, so nothing moves there.
+void Quake(ImVector<ImDrawVert>& v, int from, float left, float soft, int lock0, int lock1) {
+    const XFinal& f = g_final;
+    const bool on = f.t >= 0.0f && f.t < 1.6f;
+    if (!on && g_lean < 0.002f) return;
+    const ImVec2 at = on ? ImVec2(f.x, f.y) : g_lean_at;
+    const float s = f.t;
+    // One punch in, straight from how far it had leaned, and one long way back out.
+    const float zoom = on ? 0.075f * XSmooth(-0.03f, 0.022f, f.t) * std::exp(-s * 3.4f) : 0.032f * g_lean;
+    const float w = QuakeFront(s) * f.r, amp = on && s > 0.0f ? f.r * 0.150f * std::exp(-s * 3.6f) : 0.0f, wide = f.r * 0.52f;
+    for (int i = from; i < v.Size; ++i) {
+        if (i >= lock0 && i < lock1) continue;                 // what struck stays exactly where it is
+        ImVec2& p = v[i].pos;
+        const float in = XSmooth(left, left + soft, p.x);
+        if (in <= 0.0f) continue;
+        const float dx = p.x - at.x, dy = p.y - at.y;
+        float ox = dx * zoom, oy = dy * zoom;
+        if (amp > 0.3f) {
+            const float ty = dy / f.tilt, d = std::sqrt(dx * dx + ty * ty), e = (d - w) / wide;
+            if (e > -3.0f && e < 3.0f) {
+                const float g = std::exp(-e * e) * amp, l = std::max(1.0f, d);
+                ox += dx / l * g * 0.75f * std::cos(e * 1.9f); oy += ty / l * f.tilt * g * 0.75f * std::cos(e * 1.9f) - g * 0.85f * std::cos(e * 2.3f);
+            }
+        }
+        p.x += ox * in; p.y += oy * in;
+    }
+}
+
 // ── Many destroyed at once ───────────────────────────────────────────────────
 // One wave rolls out over the table, and each of them goes as it passes.
 struct XRoll { float x, y, t, reach, tilt; uint32_t seed; };
@@ -3650,6 +4166,7 @@ static void DrawRolls(ImDrawList* dl, float dt) {
 
 // What lies on the table under every card.
 void DrawMat(ImDrawList* dl, float dt) {
+    DrawFinalMat(dl);
     for (const XBlow& b : g_blows) DrawMark(dl, b);
     DrawTethers(dl, dt);
     DrawRolls(dl, dt);
@@ -3726,6 +4243,7 @@ static void DrawAmbush(ImDrawList* dl, XMoment& m, const ImVec2& c, float w, flo
     }
     (void)c; (void)h;
 }
+static void CastPose(const XMoment& m, float& scale, float& drop);
 static void LookPose(const XMoment& m, float& scale, float& drop) {
     const float t = m.t;
     if (m.kind == Moment::Ambush) {                            // it gathers itself, lunges, and lands
@@ -3733,7 +4251,8 @@ static void LookPose(const XMoment& m, float& scale, float& drop) {
         const float s = t - kAmbushHit, hit = s < 0.0f ? 0.0f : std::exp(-s * 13.0f) * std::cos(s * 21.0f) * XSmooth(0.0f, 0.02f, s);
         scale *= 1.0f - 0.045f * crouch + 0.13f * out - 0.045f * hit;
         drop  += (m.mine ? 1.0f : -1.0f) * (0.022f * crouch - 0.105f * out);
-    } else if (m.kind == Moment::Manifest)
+    } else if (m.kind >= Moment::CastMonster) CastPose(m, scale, drop);
+    else if (m.kind == Moment::Manifest)
         scale *= 1.0f - 0.022f * XSmooth(0.0f, 0.05f, t) * (1.0f - XSmooth(0.08f, 0.36f, t));
     else if (m.kind == Moment::Astral)
         scale *= 1.0f - 0.026f * XSmooth(0.0f, 0.05f, t) * (1.0f - XSmooth(0.08f, 0.38f, t));
@@ -3741,6 +4260,40 @@ static void LookPose(const XMoment& m, float& scale, float& drop) {
         const float k = XSmooth(0.0f, 0.22f, t) * (1.0f - XSmooth(0.34f, 0.60f, t));
         scale *= 1.0f + 0.030f * k; drop -= 0.030f * k;
     }
+}
+// ── A card's effect is activated ─────────────────────────────────────────────
+struct CastTone { float deep[3], mid[3], pale[3]; };
+static const CastTone kSpellTone = { { 8.0f, 92.0f, 82.0f }, { 44.0f, 190.0f, 158.0f }, { 208.0f, 255.0f, 240.0f } };
+static const CastTone kTrapTone  = { { 96.0f, 8.0f, 66.0f }, { 214.0f, 50.0f, 140.0f }, { 255.0f, 212.0f, 234.0f } };
+static const CastTone kGoldTone  = { { 146.0f, 84.0f, 16.0f }, { 232.0f, 168.0f, 72.0f }, { 255.0f, 238.0f, 204.0f } };
+static const CastTone& ToneOf(Moment kind) { return kind == Moment::CastSpell ? kSpellTone : kind == Moment::CastTrap ? kTrapTone : kGoldTone; }
+static constexpr float kBeat1 = 0.05f, kBeat2 = 0.31f;         // it beats twice
+static float Beat(float t, float at, float len) { return t < at ? 0.0f : XSmooth(0.0f, 0.07f, t - at) * (1.0f - XSmooth(0.07f, len, t - at)); }
+static void CastPose(const XMoment& m, float& scale, float& drop) {
+    const float t = m.t;
+    const float k = 0.034f * Beat(t, kBeat1, 0.24f) + 0.066f * Beat(t, kBeat2, 0.46f);
+    scale *= 1.0f + k; drop -= 0.30f * k;
+}
+static void DrawCast(ImDrawList* dl, const XMoment& m, const ImVec2& c, float w, float h) {
+    const CastTone& k = ToneOf(m.kind);
+    const float t = m.t, sq = std::min(1.0f, std::max(0.35f, h / (w * 1.46f)));
+    const float sw = std::min(w, h * 1.05f);
+    const float b1 = Beat(t, kBeat1, 0.26f), b2 = Beat(t, kBeat2, 0.50f), out = 1.0f - XSmooth(m.dur - 0.40f, m.dur, t);
+    const float lit = XSmooth(0.0f, 0.14f, t) * out, b = std::min(1.0f, 0.55f * b1 + b2);
+    zonefx::Additive(dl, true);
+    Pool(dl, m.q, sw * 0.72f, k.deep, (0.40f + 0.46f * b) * lit);
+    Bloom(dl, c.x, c.y, sw * (0.95f + 0.40f * b), k.mid[0], k.mid[1], k.mid[2], 0.20f * b, sq);
+    Aura(dl, m.q, sw * (0.62f + 0.62f * b), k.mid, (0.55f + 0.60f * b) * lit, t * 1.5f, m.seed, OneAll);
+    Aura(dl, m.q, sw * (0.24f + 0.24f * b), k.pale, (0.16f + 0.52f * b) * lit, t * 1.9f, m.seed + 7u, OneAll);
+    // From its heart outward, each time.
+    for (int i = 0; i < 2; ++i) {
+        const float s = t - (i ? kBeat2 : kBeat1), big = i ? 1.0f : 0.55f;
+        if (s <= 0.0f) continue;
+        const float f = XSmooth(0.0f, 0.06f, s) * std::exp(-s * 6.5f) * big, wide = 9.0f * std::exp(-s * 7.0f) + 1.6f;
+        if (f > 0.006f) FaceWash(dl, m.q, 12, 18, [&](float x, float y) { const float u = x - 0.5f, v = (y - 0.42f) * 1.25f; return XCol(k.pale[0], k.pale[1], k.pale[2], 0.30f * f * std::exp(-(u * u + v * v) * wide)); });
+        Swell(dl, m.q, s / (i ? 0.62f : 0.44f), sw * (i ? 0.66f : 0.34f), sw * (i ? 0.075f : 0.050f), k.mid, i ? 1.00f : 0.55f, m.seed + (uint32_t)i * 11u);
+    }
+    zonefx::Additive(dl, false);
 }
 static const float kMistMid[3] = { 128.0f, 196.0f, 178.0f }, kMistPale[3] = { 222.0f, 242.0f, 234.0f };
 // A bank of mist lying over a place on the table: k = how much of it, open = how wide,
@@ -3916,6 +4469,11 @@ static void AstralArt(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool f
     const ImVec2 a = flip ? ImVec2(1, 1) : ImVec2(0, 0), b = flip ? ImVec2(0, 1) : ImVec2(1, 0), d = flip ? ImVec2(0, 0) : ImVec2(1, 1), e = flip ? ImVec2(1, 0) : ImVec2(0, 1);
     dl->AddImageQuad(tex, q[0], q[1], q[2], q[3], a, b, d, e, XCol(255.0f, 255.0f, 255.0f, al));
 }
+// The same as a card on its own, with its edge.
+static void XFace(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip) {
+    static const ImVec2 up[4] = { ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1) }, down[4] = { ImVec2(1, 1), ImVec2(0, 1), ImVec2(0, 0), ImVec2(1, 0) };
+    if (tex) ui::CardFace(dl, tex, q, flip ? down : up);
+}
 static float NightTurn() { return (float)std::fmod(ImGui::GetTime() * 0.9, 6.2831853 * 100.0); }
 void AstralGo(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float u, float dx, float dy, uint32_t seed) {
     const float w = QuadShort(q), gone = XSmooth(0.0f, 0.42f, u), away = gone * std::pow(1.0f - std::min(1.0f, u), 0.7f);
@@ -3929,8 +4487,8 @@ void AstralGo(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, 
     AstralNight(dl, q, gone > 0.0f ? 1.0f : 0.0f, NightTurn(), seed);
     AstralArt(dl, tex, q, flip180, 1.0f - gone);
 }
-void AstralForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], const ImVec2 bed[4], bool flip180, float t, uint32_t seed) {
-    t = std::min(1.0f, std::max(0.0f, t));
+// The order in which a card comes out of the night, and goes back into it.
+static const float* AstralField() {
     static float f[kFN]; static bool made = false;
     if (!made) {                                               // from its middle out, along the arms
         made = true;
@@ -3940,6 +4498,16 @@ void AstralForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], const ImVec2
                 f[j * (kFU + 1) + i] = 0.70f * (1.0f - r / 0.884f) + 0.12f * XSmooth(0.0f, 0.16f, r) * (0.5f + 0.5f * std::cos(2.0f * a)) + 0.18f * XNoise(std::cos(a) * r * 9.0f + 20.0f, std::sin(a) * r * 9.0f + 20.0f, 77u);
             }
     }
+    return f;
+}
+static void AstralFace(ImDrawList* dl, ImTextureID tex, const ImVec2 p[4], bool flip180, float front, uint32_t seed, float al = 1.0f) {
+    static ImVec2 P[kFN];
+    for (int j = 0; j <= kFV; ++j)
+        for (int i = 0; i <= kFU; ++i) P[j * (kFU + 1) + i] = FxQuadUV(p, (float)i / kFU, (float)j / kFV);
+    XMesh<kFU, kFV>(dl, tex, P, flip180, XMode::Astral, front, AstralField(), seed, 0.0f, al);
+}
+void AstralForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], const ImVec2 bed[4], bool flip180, float t, uint32_t seed) {
+    t = std::min(1.0f, std::max(0.0f, t));
     const float w = QuadShort(q), up = XSmooth(0.0f, 0.26f, t) * (1.0f - XSmooth(0.80f, 1.0f, t));
     AstralSky(dl, bed, XSmooth(0.0f, 0.18f, t) * (1.0f - 0.45f * XSmooth(0.80f, 1.0f, t)), 0.30f + 0.75f * XSmooth(0.0f, 0.36f, t) - 0.45f * XSmooth(0.70f, 1.0f, t), 1.6f * t + 3.4f * t * t, seed);
     // It hangs over that a moment, and comes down as it is whole.
@@ -3954,10 +4522,52 @@ void AstralForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], const ImVec2
     Skirt(dl, sh, 2, hr, ha, 5, IM_COL32(2, 1, 8, 255), OneAll);
     const float front = 1.04f - 1.42f * XSmooth(0.16f, 0.94f, t);
     if (t < 0.98f) AstralNight(dl, p, 1.0f, NightTurn() + 2.2f * t * t, seed);
-    static ImVec2 P[kFN];
-    for (int j = 0; j <= kFV; ++j)
-        for (int i = 0; i <= kFU; ++i) P[j * (kFU + 1) + i] = FxQuadUV(p, (float)i / kFU, (float)j / kFV);
-    XMesh<kFU, kFV>(dl, tex, P, flip180, XMode::Astral, front, f, seed, 0.0f, 1.0f);
+    AstralFace(dl, tex, p, flip180, front, seed);
+}
+// Two that are connected change places. The night opens under them; the one on top goes
+// back into it and sinks away as the one below comes up past it, and out of it.
+void AstralSwap(ImDrawList* dl, ImTextureID was, ImTextureID now, const ImVec2 q[4], const ImVec2 bed[4], bool flip180, float t, uint32_t seed) {
+    t = std::min(1.0f, std::max(0.0f, t));
+    const float w = QuadShort(q), dir = flip180 ? -1.0f : 1.0f;
+    const ImVec2 c = FxQuadUV(q, 0.5f, 0.5f), c2 = FxQuadUV(bed, 0.5f, 0.5f), down((FxQuadUV(bed, 0.5f, 1.0f).x - c2.x) * dir, (FxQuadUV(bed, 0.5f, 1.0f).y - c2.y) * dir);
+    // One of them: how large, how far toward its owner (in half cards), how high off the table, how far turned.
+    auto place = [&](float size, float off, float high, float turn, ImVec2 p[4]) {
+        const ImVec2 ex((q[1].x - q[0].x + q[2].x - q[3].x) * 0.25f, (q[1].y - q[0].y + q[2].y - q[3].y) * 0.25f), ey((q[3].x - q[0].x + q[2].x - q[1].x) * 0.25f, (q[3].y - q[0].y + q[2].y - q[1].y) * 0.25f);
+        const float cs = std::cos(turn), sn = std::sin(turn);
+        for (int i = 0; i < 4; ++i) {
+            const float x = i == 1 || i == 2 ? 1.0f : -1.0f, y = i >= 2 ? 1.457f : -1.457f, rx = x * cs - y * sn, ry = (x * sn + y * cs) / 1.457f;
+            // Lying straight, its own corners; turned, the nearest thing to them.
+            const ImVec2 own(q[i].x - c.x - (ex.x * x + ey.x * y / 1.457f), q[i].y - c.y - (ex.y * x + ey.y * y / 1.457f));
+            p[i] = ImVec2(c.x + (ex.x * rx + ey.x * ry + own.x) * size + down.x * off, c.y + (ex.y * rx + ey.y * ry + own.y) * size + down.y * off - w * high);
+        }
+    };
+    const float sky = XSmooth(0.0f, 0.15f, t) * (1.0f - 0.45f * XSmooth(0.84f, 1.0f, t)), wide = 0.30f + 0.80f * XSmooth(0.0f, 0.34f, t) - 0.50f * XSmooth(0.74f, 1.0f, t), spin = 1.6f * t + 3.4f * t * t;
+    AstralSky(dl, bed, sky, wide, spin, seed);
+    const float hr[5] = { 0.0f, w * 0.030f, w * 0.062f, w * 0.094f, w * 0.120f }, ha[5] = { 0.50f, 0.34f, 0.16f, 0.05f, 0.0f };
+    ImVec2 p[4];
+    const float sink = XSmooth(0.16f, 0.62f, t), up = XSmooth(0.0f, 0.13f, t) * (1.0f - XSmooth(0.16f, 0.34f, t));
+    if (t < 0.62f) {
+        place(1.0f + 0.045f * up - 0.52f * sink, 0.50f * std::sin(sink * 2.2f), 0.045f * up, 0.42f * sink * sink * dir, p);
+        const float al = 1.0f - XSmooth(0.44f, 0.62f, t);
+        if (t < 0.24f) Skirt(dl, bed, 2, hr, ha, 5, IM_COL32(2, 1, 8, (int)(255.0f * (1.0f - XSmooth(0.10f, 0.24f, t)))), OneAll);
+        if (t > 0.03f) AstralNight(dl, p, al, NightTurn() + 1.8f * sink, seed);
+        const float front = -0.38f + 1.42f * XSmooth(0.03f, 0.40f, t);
+        if (front < 1.02f) AstralFace(dl, was, p, flip180, front, seed, al);
+        // The deeper it goes, the more of the night lies over it.
+        AstralSky(dl, bed, 0.62f * sink * (1.0f - XSmooth(0.50f, 0.62f, t)), wide, spin + 0.5f, seed + 3u);
+    }
+    if (t <= 0.30f) return;
+    const float rise = XSmooth(0.30f, 0.74f, t), land = XSmooth(0.82f, 1.0f, t), high = XSmooth(0.55f, 0.78f, t) * (1.0f - land * land);
+    place(0.46f + 0.54f * rise + 0.070f * high, -0.50f * std::sin((1.0f - rise) * 2.2f), 0.055f * high, -0.42f * (1.0f - rise) * (1.0f - rise) * dir, p);
+    zonefx::Additive(dl, true);                                // the light that comes up with it
+    const float glow = XSmooth(0.30f, 0.50f, t) * (1.0f - XSmooth(0.62f, 0.90f, t));
+    const ImVec2 m = FxQuadUV(p, 0.5f, 0.5f);
+    Bloom(dl, m.x, m.y, w * 0.92f, 104.0f, 74.0f, 240.0f, 0.42f * glow, 1.25f);
+    zonefx::Additive(dl, false);
+    if (rise > 0.75f) Skirt(dl, bed, 2, hr, ha, 5, IM_COL32(2, 1, 8, (int)(255.0f * XSmooth(0.75f, 1.0f, rise))), OneAll);
+    const float in = XSmooth(0.30f, 0.44f, t);
+    if (t < 0.985f) AstralNight(dl, p, in, NightTurn() + 2.2f * t * t, seed + 7u);
+    AstralFace(dl, now, p, flip180, 1.04f - 1.42f * XSmooth(0.48f, 0.93f, t), seed, in);
 }
 static void DrawAstral(ImDrawList* dl, const XMoment& m, float w) {
     if (m.t < 0.0f || m.kind != Moment::Astral) return;        // it is down: what was left of the night goes out from it
@@ -3966,6 +4576,100 @@ static void DrawAstral(ImDrawList* dl, const XMoment& m, float w) {
     FaceWash(dl, m.q, 14, 20, [&](float x, float y) { const float a = x - 0.5f, b = (y - 0.5f) * 1.457f; return XCol(196.0f, 176.0f, 255.0f, 0.60f * k * std::exp(-(a * a + b * b) * 5.0f)); });
     Swell(dl, m.q, (u - 0.02f) / 0.60f, w * 0.30f, w * 0.060f, kAstralMid, 0.34f, m.seed);
     zonefx::Additive(dl, false);
+}
+
+// ── Rank-Up ──────────────────────────────────────────────────────────────────
+// One Xyz Monster becoming another. It rises off the table with its materials standing
+// under it in tiers; light climbs them one by one until the monster at the top is white
+// hot; it cools from the bottom up and is the new one; and the whole pile comes down as one.
+static const float kRankDeep[3] = { 196.0f, 104.0f, 26.0f }, kRankMid[3] = { 255.0f, 184.0f, 82.0f }, kRankPale[3] = { 255.0f, 240.0f, 208.0f };
+static constexpr float kRankSwap = 0.455f, kRankLand = 0.820f;
+void RankUp(ImDrawList* dl, const RankView& v) {
+    const float u = std::min(1.0f, std::max(0.0f, v.u));
+    const bool now = u >= kRankSwap;
+    const ImVec2 mid = FxQuadUV(v.q, 0.5f, 0.5f);
+    const float w = QuadShort(v.q), h = std::max(1.0f, std::fabs(FxQuadUV(v.q, 0.5f, 1.0f).y - mid.y) * 2.0f);
+    const float stand = std::sqrt(std::max(0.0f, 1.0f - v.tilt * v.tilt)), nearer = 0.35f + 0.65f * v.tilt, flat = 1.0f - std::min(1.0f, stand / 0.55f);     // seen from above, height shows as size and as an offset
+    // Which tier each lies on. The old one goes in under the new, the rest make room.
+    const float in = XSmooth(kRankSwap - 0.02f, kRankSwap + 0.16f, u), tiers = std::max(1.0f, (float)(v.pages - 1) + in);
+    const float gap = std::min(0.27f, 0.84f / tiers), base = 0.08f;
+    const float f0 = std::max(0.0f, (u - 0.695f) / (kRankLand - 0.695f)), fall = f0 >= 1.0f ? 0.0f : 1.0f - f0 * f0;
+    const float open = XSmooth(0.01f, 0.20f, u), top = (base + gap * tiers) * open * fall;
+    const float peak = std::exp(-(u - kRankSwap) * (u - kRankSwap) * 900.0f);
+    auto tier = [&](const ImVec2 q[4], float i, ImVec2 out[4]) {   // i = 0 the monster; the one coming down presses those below it together
+        const float own = (base + gap * (tiers - i)) * XSmooth(0.01f + 0.012f * (tiers - i), 0.20f, u) + 0.010f * open * fall * std::sin(u * 9.0f + i * 1.7f), z = i <= 0.0f ? top : std::min(own, top);
+        const float f = 1.0f + z * nearer / 4.6f * (1.0f + 0.9f * flat) + (i <= 0.0f ? 0.050f * peak : 0.0f), rest = 0.065f * i / tiers, apart = (0.012f + 0.070f * flat) * std::min(1.0f, 4.0f / tiers) * i * open * fall;
+        for (int k = 0; k < 4; ++k) out[k] = ImVec2(mid.x + (q[k].x - mid.x) * f, mid.y + (q[k].y - mid.y) * f + h * (rest + apart) - z * w * stand);
+    };
+    ImVec2 head[4]; tier(v.turn_q ? v.turn_q : v.q, 0.0f, head);
+    const ImVec2 hc = FxQuadUV(head, 0.5f, 0.5f);
+    const float glow = XSmooth(0.16f, 0.42f, u) * (1.0f - XSmooth(0.50f, 0.80f, u));
+    // The dark it draws round it, and its shadow.
+    Bloom(dl, mid.x, mid.y, w * 1.25f, 6.0f, 3.0f, 10.0f, 0.62f * open * (1.0f - XSmooth(0.70f, 0.90f, u)), 0.55f + 0.60f * v.tilt);
+    LiftShadow(dl, v.q, w * (0.42f * top + 0.05f * open * fall));
+    zonefx::Additive(dl, true);
+    Bloom(dl, hc.x, hc.y, w * (1.05f + 0.35f * peak), kRankDeep, 0.55f * glow + 0.30f * peak, 1.30f);
+    zonefx::Additive(dl, false);
+    // Where the light has climbed to: past the lowest at the start, at the monster by the swap.
+    const float climb = tiers + 0.8f - (tiers + 1.0f) * XSmooth(0.13f, 0.42f, u);
+    auto page = [&](ImTextureID tex, float i, float hot) {
+        ImVec2 q[4]; tier(v.q, i, q);
+        const float e = (climb - i) / 0.62f, lit = std::min(1.0f, (std::exp(-e * e) * XSmooth(0.10f, 0.18f, u) + (climb < i ? 0.22f : 0.0f) * (1.0f - XSmooth(0.55f, 0.78f, u))) * (now ? 0.7f : 1.0f) + hot);
+        if (open * fall > 0.02f) DropShadow(dl, q, 0.0f, w * 0.030f * open, w * 0.10f, 0.55f * open);
+        zonefx::Additive(dl, true);
+        Aura(dl, q, w * (0.20f + 0.16f * lit), kRankMid, 0.85f * lit, u * 1.6f + i, v.seed + (uint32_t)(i * 3.0f), OneAll);
+        zonefx::Additive(dl, false);
+        XFace(dl, tex, q, v.flip180);
+        zonefx::Additive(dl, true);
+        if (lit > 0.02f) FaceWash(dl, q, 10, 14, [&](float x, float y) { const float ed = std::max(std::fabs(x - 0.5f), std::fabs(y - 0.5f)) * 2.0f; return XCol(255.0f, 176.0f, 78.0f, lit * (0.20f + 0.45f * ed * ed * ed)); });
+        zonefx::Additive(dl, false);
+        ImVec2 r[4]; for (int k = 0; k < 4; ++k) r[k] = q[k];
+        dl->AddPolyline(r, 4, XCol(212.0f + 43.0f * lit, 175.0f + 50.0f * lit, 90.0f + 80.0f * lit, 0.75f), ImDrawFlags_Closed, S(1.3f));
+    };
+    int at = v.pages - 1;
+    for (int k = v.pages - 1; k >= 0; --k) {
+        if (k == v.old) continue;
+        page(v.page[k], (float)at + in, 0.0f);
+        --at;
+    }
+    if (now) page(v.was, in, 1.0f - XSmooth(kRankSwap, kRankSwap + 0.18f, u));
+    // The monster itself.
+    if (open * fall > 0.02f) DropShadow(dl, head, 0.0f, w * 0.035f * open, w * 0.11f, 0.60f * open);
+    zonefx::Additive(dl, true);
+    Aura(dl, head, w * (0.30f + 0.24f * glow), kRankDeep, 1.05f * std::max(glow, peak), u * 1.6f, v.seed, OneAll);
+    zonefx::Additive(dl, false);
+    XFace(dl, now ? v.now : v.was, head, v.flip180);
+    const float a = now ? XSmooth(kRankSwap + 0.01f, 0.700f, u) : XSmooth(0.315f, kRankSwap - 0.012f, u);
+    if ((a > 0.0f && a < 1.0f) || std::fabs(u - kRankSwap) < 0.03f) {
+        // Molten from its foot to its head, its picture still standing in the gold; at the
+        // brightest it is the new one's; then it sets the same way. past = how far the front is by.
+        const float front = 1.44f * a - 0.22f;
+        auto past = [&](float x, float y) { return front - ((1.0f - y) + 0.20f * (0.62f * XNoise(x * 6.0f, y * 8.7f - u * 3.0f, v.seed) + 0.38f * XNoise(x * 17.0f, y * 24.0f, v.seed + 3u)) - 0.10f); };
+        auto molten = [&](float x, float y) { const float p = past(x, y); return now ? 1.0f - XSmooth(-0.04f, 0.16f, p) : XSmooth(-0.12f, 0.06f, p); };
+        FaceWash(dl, head, 32, 46, [&](float x, float y) {     // the metal: deeper at its border, moving inside
+            const float ed = std::max(std::fabs(x - 0.5f), std::fabs(y - 0.5f)) * 2.0f, n = XNoise(x * 4.0f + u * 2.0f, y * 5.8f - u * 5.0f, v.seed + 5u), g = std::min(1.0f, 0.55f + 0.45f * n - 0.35f * ed * ed * ed + 0.5f * peak);
+            return XCol(150.0f + 84.0f * g, 62.0f + 78.0f * g, 14.0f + 32.0f * g, 0.80f * molten(x, y)); });
+        zonefx::Additive(dl, true);
+        FacePicture(dl, now ? v.now : v.was, head, 32, 46, [&](float x, float y, ImU32& c) { const float m = molten(x, y); c = XCol(255.0f, 214.0f, 140.0f, 0.62f * m); return v.flip180 ? ImVec2(1.0f - x, 1.0f - y) : ImVec2(x, y); });
+        FaceWash(dl, head, 32, 46, [&](float x, float y) {
+            const float p = past(x, y), e = (p - 0.05f) / (now ? (p > 0.05f ? 0.13f : 0.06f) : 0.08f), k = std::exp(-e * e) * XSmooth(0.0f, 0.06f, a) * (1.0f - XSmooth(0.90f, 1.0f, a)), f = 0.50f * peak * molten(x, y);
+            return XCol(255.0f, 120.0f + 70.0f * k + 90.0f * peak, 40.0f + 50.0f * k + 120.0f * peak, std::min(1.0f, 0.80f * k + f)); });
+        zonefx::Additive(dl, false);
+    }
+    zonefx::Additive(dl, true);
+    Bloom(dl, hc.x, hc.y, w * 0.80f, kRankPale, 0.34f * peak, 1.45f);
+    if (now) Swell(dl, head, (u - kRankSwap) / 0.24f, w * 0.44f, w * 0.070f, kRankMid, 0.55f, v.seed);
+    // It is down.
+    const float l = (u - kRankLand) / (1.0f - kRankLand);
+    if (l >= 0.0f) {
+        Bloom(dl, mid.x, mid.y, w * 1.10f, kRankDeep, 0.42f * (1.0f - l) * (1.0f - l), 0.55f + 0.60f * v.tilt);
+        Swell(dl, head, 0.10f + 0.90f * l, w * 0.40f, w * 0.070f, kRankMid, 0.62f, v.seed + 9u);
+    }
+    zonefx::Additive(dl, false);
+    if (l >= 0.0f) {
+        SideSmoke(dl, head, w, l, 0.36f, 0.20f, 0.50f, IM_COL32(150, 126, 100, 255), v.seed);
+        SideSmoke(dl, head, w, std::min(1.0f, l * 1.25f), 0.21f, 0.13f, 0.50f, IM_COL32(214, 188, 150, 255), v.seed + 19u);
+    }
 }
 
 // What lies between a card and the table: the strongest one's aura, and an Astral
@@ -4026,6 +4730,7 @@ void DrawMoments(ImDrawList* dl, float dt) {
             case Moment::Set:      break;                  // only how it lies: see Press
             case Moment::Ambush:   DrawAmbush(dl, m, c, w, h); break;
             case Moment::Manifest: DrawManifest(dl, m, QuadShort(m.q)); break;
+            case Moment::CastMonster: case Moment::CastSpell: case Moment::CastTrap: DrawCast(dl, m, c, w, h); break;
             case Moment::Astral: case Moment::AstralUnder: DrawAstral(dl, m, QuadShort(m.q)); break;
         }
     }
@@ -4076,6 +4781,10 @@ struct XKnock { uint32_t key; float dx, dy, t; };
 static std::vector<XClash> g_clashes;
 static std::vector<XKnock> g_knocks;
 static constexpr float kKnockDur = 0.55f;
+void Shove(uint32_t key, float dx, float dy) {
+    g_knocks.erase(std::remove_if(g_knocks.begin(), g_knocks.end(), [&](const XKnock& k) { return k.key == key; }), g_knocks.end());
+    g_knocks.push_back({ key, dx, dy, 0.0f });
+}
 void Clash(float x, float y, float ux, float uy, float card_h, float power, int won, uint32_t target, const ImVec2* q, uint32_t attr) {
     if (g_clashes.size() >= 4) g_clashes.erase(g_clashes.begin());
     g_clashes.push_back({ x, y, ux, uy, card_h, power, 0.0f, won, (uint32_t)(SummonRand01() * 1.0e6f), AttrIx(attr) });
@@ -4133,9 +4842,10 @@ void DrawClashes(ImDrawList* dl, float dt) {
             // It goes on through, a long soft blade of light.
             const float ln = c.r * (0.60f + 2.10f * c.p) * (0.30f + 0.70f * eo);
             ImVec2 p[12];
-            for (int k = 0; k < 12; ++k) { const float v = 1.0f - (float)k / 11.0f; p[k] = ImVec2(c.x + ux * ln * v, c.y + uy * ln * v); }
-            Veil(dl, p, 12, c.r * (0.30f + 0.22f * c.p) * (1.0f - 0.7f * u), deep, (0.22f + 0.46f * c.p) * fd);
-            Veil(dl, p, 12, c.r * (0.10f + 0.09f * c.p) * (1.0f - 0.8f * u), gold, (0.20f + 0.60f * c.p) * fd * fd);
+            const float tail = c.r * 0.34f / (ln + c.r * 0.34f);    // it has no edge where it starts, either
+            for (int k = 0; k < 12; ++k) { const float v = ln - (ln + c.r * 0.34f) * (float)k / 11.0f; p[k] = ImVec2(c.x + ux * v, c.y + uy * v); }
+            Veil(dl, p, 12, c.r * (0.30f + 0.22f * c.p) * (1.0f - 0.7f * u), deep, (0.22f + 0.46f * c.p) * fd, tail * 1.6f);
+            Veil(dl, p, 12, c.r * (0.10f + 0.09f * c.p) * (1.0f - 0.8f * u), gold, (0.20f + 0.60f * c.p) * fd * fd, tail * 1.6f);
             // And the air driven ahead of it.
             const float at = c.r * (0.10f + (0.55f + 1.25f * c.p) * eo), k = (0.12f + 0.46f * c.p) * std::pow(1.0f - u, 1.5f) * XSmooth(0.0f, 0.06f, u);
             Shell(dl, c.x + ux * at, c.y + uy * at, -ux, -uy, c.r * (0.42f + (0.34f + 0.46f * c.p) * eo), deep, gold, true, [&](float v, float, float body, bool rim) {
@@ -4200,15 +4910,15 @@ void DrawSpends(ImDrawList* dl, float dt) {
                     const float d = s.f[(size_t)at] - front;
                     if (d < 0.16f && d > -0.06f && past > 0.0f) { const float c = 1.0f - std::max(0.0f, d) / 0.16f; P[at].y -= wide * 0.050f * c * c; }
                 }
-            const float held = 1.0f - XSmooth(0.10f, 0.80f, u);
+            const float held = 1.0f - XSmooth(0.05f, 0.62f, u), reach = out * (1.0f - 0.85f * XSmooth(0.02f, 0.70f, u));   // drawn in with what is left of it
             if (held > 0.01f) {                                 // its shadow on the table
                 ImVec2 h[4];
                 for (int c = 0; c < 4; ++c) {
                     float x = (c == 1 || c == 2) ? 1.0f : 0.0f, y = c >= 2 ? 1.0f : 0.0f;
-                    if (s.su > 0.0f)      x = x > 0.5f ? 1.0f + out : 1.0f;
-                    else if (s.su < 0.0f) x = x > 0.5f ? 0.0f : -out;
-                    else if (s.sv > 0.0f) y = y > 0.5f ? 1.0f + out : 1.0f;
-                    else                  y = y > 0.5f ? 0.0f : -out;
+                    if (s.su > 0.0f)      x = x > 0.5f ? 1.0f + reach : 1.0f;
+                    else if (s.su < 0.0f) x = x > 0.5f ? 0.0f : -reach;
+                    else if (s.sv > 0.0f) y = y > 0.5f ? 1.0f + reach : 1.0f;
+                    else                  y = y > 0.5f ? 0.0f : -reach;
                     h[c] = FxQuadUV(s.q, x, y);
                 }
                 LiftShadow(dl, h, wide * 0.050f * held * k);
@@ -4371,7 +5081,9 @@ static void DrawOrb(ImDrawList* dl, XOrb& o, float dt) {
                 }
                 const ImVec2 to(o.c.x + a / l * rr * R * 1.6f, o.c.y + b / l * rr * R * 1.6f);
                 P[k] = ImVec2(at.x + (to.x - at.x) * e, at.y + (to.y - at.y) * e);
-                const float rim = 1.0f - XSmooth(0.02f, 0.34f, e) * XSmooth(0.25f, 1.0f, std::min(1.0f, l * 0.92f));
+                // Its outline goes first, softly, from the border inward.
+                const float melt = XSmooth(0.10f, 0.50f, u), hem = XSmooth(0.0f, 0.02f + 0.85f * melt, 1.0f - rr + (1.0f - melt) * 0.02f);
+                const float rim = hem * (1.0f - XSmooth(0.02f, 0.34f, e) * XSmooth(0.25f, 1.0f, std::min(1.0f, l * 0.92f)));
                 col[k] = XCol(tr, tg, tb, body * rim);
                 const float g = heat * (0.55f + 0.45f * (1.0f - rr)) * rim * (1.0f - XSmooth(0.70f, 1.0f, u));
                 hot[k] = XCol(lk.mid[0], lk.mid[1], lk.mid[2], (night ? 0.0f : 0.50f) * g);
@@ -4387,9 +5099,10 @@ static void DrawOrb(ImDrawList* dl, XOrb& o, float dt) {
             zonefx::Additive(dl, true);
             XEmit(dl, P, hot, false, false);
             const ImVec2 cq[4] = { P[0], P[kXU], P[kXN - 1], P[kXN - 1 - kXU] };
-            const float r[5] = { 0.0f, o.side * 0.05f, o.side * 0.12f, o.side * 0.22f, o.side * 0.36f };
-            const float a[5] = { 0.50f * edge, 0.30f * edge, 0.13f * edge, 0.04f * edge, 0.0f };
-            Skirt(dl, cq, 6, r, a, 5, rgb(lk.mid), [](int, int) { return 1.0f; });
+            // It reaches as far in as out: the border melts in it, and is never a line round it.
+            const float w = o.side * (1.0f - 0.45f * e), r[9] = { -w * 0.30f, -w * 0.17f, -w * 0.07f, 0.0f, w * 0.05f, w * 0.11f, w * 0.18f, w * 0.27f, w * 0.38f };
+            const float a[9] = { 0.0f, 0.11f * edge, 0.32f * edge, 0.42f * edge, 0.32f * edge, 0.16f * edge, 0.065f * edge, 0.018f * edge, 0.0f };
+            Skirt(dl, cq, 6, r, a, 9, rgb(lk.mid), [](int, int) { return 1.0f; });
             if (night)                                        // the stars come out on the card first
                 for (int i = 0; i < 12; ++i) {
                     const ImVec2 q = P[(int)(XHash(i, 11, o.seed) * 0.999f * (float)kXN)];
@@ -4428,7 +5141,7 @@ static void DrawOrb(ImDrawList* dl, XOrb& o, float dt) {
         // `off` = how far to one side of the path a strand lies at each point.
         auto strand = [&](auto off, float half, const float c[3], float al) {
             for (int i = 0; i < N; ++i) { const float s = off(i, (float)i / (N - 1)); p[i] = ImVec2(mid[i].x + nrm[i].x * s, mid[i].y + nrm[i].y * s); }
-            Veil(dl, p, N, half, c[0], c[1], c[2], al);
+            Veil(dl, p, N, half, c[0], c[1], c[2], al, 0.10f);       // its head is lost in the ball
         };
         const float keep = 1.0f - XSmooth(0.0f, 0.70f, gone);
         auto on = [](int, float) { return 0.0f; };
@@ -4679,7 +5392,7 @@ void DrawExits(ImDrawList* dl, float dt) {
         const bool ban = g.kind == Exit::Banish, ash = g.kind == Exit::Ash;
         const XMode m = ash ? XMode::Ash : ban ? XMode::Banish : XMode::Fire;
         // Banished, it only frays: the rift takes the card itself.
-        const float front = ash ? -0.12f + 1.16f * XSmooth(0.10f, 1.02f, u) : ban ? -0.10f + 0.62f * XSmooth(0.05f, 1.0f, u) : g.t < 0.0f ? -9.0f : -0.10f + 1.12f * (u * (0.70f + 0.30f * u));
+        const float front = ash ? -0.12f + 1.16f * XSmooth(0.10f, 1.02f, u) : ban ? -0.10f + 0.34f * XSmooth(0.05f, 1.0f, u) : g.t < 0.0f ? -9.0f : -0.10f + 1.12f * (u * (0.70f + 0.30f * u));
         const float eo = 1.0f - (1.0f - u) * (1.0f - u);
         ImVec2 q[4];
         for (int i = 0; i < 4; ++i) q[i] = ImVec2(g.q[i].x + g.dx * eo, g.q[i].y + g.dy * eo);
@@ -4719,8 +5432,10 @@ void DrawExits(ImDrawList* dl, float dt) {
                     const float z = XSmooth(0.70f, 1.0f, s);            // squeezed to the slit's own line at the end
                     P[k] = ImVec2(mid.x + jx + dx * e + (ux * al - uy * in * (1.0f - z)) * (1.0f - e) - uy * in * e * (1.0f - z) - dy * bow * b,
                                   mid.y + jy + dy * e + (uy * al + ux * in * (1.0f - z)) * (1.0f - e) + ux * in * e * (1.0f - z) + (cv - 0.5f) * slit * z + dx * bow * b);
-                    gone[k] = XSmooth(0.90f, 1.0f, s);
-                    glow[k] = 0.42f * XSmooth(0.45f, 0.98f, s);
+                    // Pulled long, its sides thin away to light instead of ending in a cut edge.
+                    const float thin = XSmooth(0.08f, 0.50f, s), side_ = 1.0f - XSmooth(0.0f, 0.46f * thin + 0.001f, XEdge(cu, cv));
+                    gone[k] = 1.0f - (1.0f - XSmooth(0.90f, 1.0f, s)) * (1.0f - thin * side_);
+                    glow[k] = 0.10f * thin + 0.40f * XSmooth(0.45f, 0.98f, s);
                 }
         } else {
             for (int j = 0; j <= kXV; ++j)
@@ -4730,7 +5445,7 @@ void DrawExits(ImDrawList* dl, float dt) {
                     if (ash) {                                 // it comes loose and is left behind
                         const float x = g.f[(size_t)k] - front;
                         if (x < 0.20f && x > -0.08f) {
-                            const float c = 1.0f - std::max(0.0f, x) / 0.20f, n = XNoise((float)i * 0.35f, (float)j * 0.35f, g.seed + 3u);
+                            const float c = 1.0f - std::max(0.0f, x) / 0.20f, n = XNoise((float)i * 11.9f / kXU, (float)j * 16.8f / kXV, g.seed + 3u);
                             const float gx = g.tx - g.q[0].x, gy = g.ty - g.q[0].y, l = std::sqrt(gx * gx + gy * gy) + 0.01f;
                             P[k].x -= gx / l * side * 0.16f * c * c * n;
                             P[k].y -= gy / l * side * 0.16f * c * c * n - side * 0.03f * c * c;
@@ -4742,7 +5457,7 @@ void DrawExits(ImDrawList* dl, float dt) {
                     if (x < 0.16f && x > -0.06f) {
                         const float c = 1.0f - std::max(0.0f, x) / 0.16f;
                         P[k].y -= side * 0.055f * c * c;
-                        P[k].x += side * 0.022f * c * c * std::sin(g.t * 17.0f + (float)j * 0.5f);
+                        P[k].x += side * 0.022f * c * c * std::sin(g.t * 17.0f + (float)j * 24.0f / kXV);
                     }
                 }
         }
@@ -4759,7 +5474,7 @@ void DrawExits(ImDrawList* dl, float dt) {
         // card at random and kept when the front has just reached them, so the
         // spray follows the burn line without having to trace it.
         if (g.back) continue;
-        const float rate = g.t < 0.0f ? 0.0f : ash ? 420.0f : ban ? 120.0f : 130.0f;
+        const float rate = g.t < 0.0f ? 0.0f : ash ? 420.0f : ban ? 80.0f : 130.0f;
         g.owed += rate * dt * settings::CardSpeedScale();
         int want = (int)g.owed; g.owed -= (float)want;
         const float left = g.dur - g.t;
@@ -4842,6 +5557,217 @@ void DrawExits(ImDrawList* dl, float dt) {
     }
 }
 
+// ── Light for the rest of the board ──────────────────────────────────────────
+void GlowDot(ImDrawList* dl, float x, float y, float r, ImU32 col) {
+    const ImTextureID pic = textures::GetUI("fx/spark");
+    if (!pic) { FxDot(dl, ImGui::GetFontTexUvWhitePixel(), x, y, r, col); return; }
+    dl->PushTexture(pic); FxGlowDot(dl, x, y, r, col); dl->PopTexture();
+}
+void GlowStreak(ImDrawList* dl, float x, float y, float dx, float dy, float len, float wid, ImU32 col) {
+    const ImTextureID pic = textures::GetUI("fx/spark");
+    if (!pic) { FxStreak(dl, ImGui::GetFontTexUvWhitePixel(), x, y, dx, dy, len, wid, col); return; }
+    dl->PushTexture(pic); FxGlowStreak(dl, x, y, dx, dy, len, wid, col); dl->PopTexture();
+}
+static inline void Rgb(ImU32 c, float o[3]) { o[0] = (float)((c >> IM_COL32_R_SHIFT) & 0xFF); o[1] = (float)((c >> IM_COL32_G_SHIFT) & 0xFF); o[2] = (float)((c >> IM_COL32_B_SHIFT) & 0xFF); }
+// A line of light, soft to both sides.
+void GlowLine(ImDrawList* dl, const ImVec2* p, int n, float hw, ImU32 col, float al) {
+    float w[64], a[64], c[3];
+    if (n < 2) return;
+    n = std::min(n, 64); Rgb(col, c);
+    for (int i = 0; i < n; ++i) { w[i] = hw; a[i] = al; }
+    Band(dl, p, w, a, n, c);
+}
+// Light standing on a card's border: `in` and `out` = how far it reaches each way.
+void GlowRim(ImDrawList* dl, const ImVec2 q[4], float in, float out, ImU32 col, float al) {
+    const float r[8] = { -in, -in * 0.45f, 0.0f, out * 0.12f, out * 0.28f, out * 0.50f, out * 0.75f, out }, a[8] = { 0.0f, 0.42f * al, al, 0.66f * al, 0.36f * al, 0.15f * al, 0.035f * al, 0.0f };
+    Skirt(dl, q, 6, r, a, 8, col | IM_COL32_A_MASK, OneAll);
+}
+// The mark on a monster under attack: four corners of light, each fading along its arms.
+void Reticle(ImDrawList* dl, const ImVec2 q[4], float al) {
+    if (al < 0.004f) return;
+    static const float hot[3] = { 255.0f, 206.0f, 190.0f }, red[3] = { 232.0f, 34.0f, 52.0f };
+    const float w = std::fabs(q[1].x - q[0].x);
+    zonefx::Additive(dl, true);
+    GlowRim(dl, q, w * 0.010f, w * 0.055f, IM_COL32(196, 22, 40, 255), 0.30f * al);
+    for (int k = 0; k < 4; ++k)
+        for (int s = 0; s < 2; ++s) {
+            const ImVec2 &c = q[k], &n = q[(k + (s ? 3 : 1)) & 3];
+            const float dx = n.x - c.x, dy = n.y - c.y;
+            for (int pass = 0; pass < 2; ++pass) {
+                ImVec2 p[8]; float hw[8], a[8];
+                for (int i = 0; i < 8; ++i) {
+                    const float f = (float)i / 7.0f, g = 1.0f - f;
+                    p[i] = ImVec2(c.x + dx * 0.32f * f, c.y + dy * 0.32f * f); hw[i] = w * (pass ? 0.011f : 0.040f) * (0.45f + 0.55f * g); a[i] = al * (pass ? 0.95f : 0.62f) * std::pow(g, 0.7f);
+                }
+                Band(dl, p, hw, a, 8, pass ? hot : red);
+            }
+        }
+    zonefx::Additive(dl, false);
+}
+// The card held up when an effect is activated: what stands behind it, and what lies over it.
+// One look for all of them, gold for a monster, in its own colour for a Spell or a Trap.
+static ImU32 PopFlash(Moment kind, float p) {
+    if (kind == Moment::CastMonster) return SummonFlashColor(p, 255);
+    const CastTone& k = ToneOf(kind);
+    const float f = XSmooth(0.0f, 0.85f, p);
+    return XCol(255.0f + (k.mid[0] - 255.0f) * f, 255.0f + (k.mid[1] - 255.0f) * f, 255.0f + (k.mid[2] - 255.0f) * f, 1.0f);
+}
+ImU32 PopRim(Moment kind) {
+    if (kind == Moment::CastMonster) return IM_COL32(216, 184, 92, 255);
+    const CastTone& k = ToneOf(kind);
+    return XCol(k.mid[0] + 0.25f * (k.pale[0] - k.mid[0]), k.mid[1] + 0.25f * (k.pale[1] - k.mid[1]), k.mid[2] + 0.25f * (k.pale[2] - k.mid[2]), 1.0f);
+}
+void PopUnder(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx, float t, float a, Moment kind) {
+    const ImVec2 q[4] = { mn, ImVec2(mx.x, mn.y), mx, ImVec2(mn.x, mx.y) };
+    const float w = mx.x - mn.x, h = mx.y - mn.y, cx = (mn.x + mx.x) * 0.5f;
+    LiftShadow(dl, q, w * 0.05f * a);
+    zonefx::Additive(dl, true);
+    GlowRim(dl, q, 0.0f, w * 0.17f, kind == Moment::CastMonster ? IM_COL32(216, 160, 74, 255) : PopFlash(kind, 1.0f), 0.42f * a);
+    const float p = t / 0.30f;
+    if (p < 1.0f) {
+        // Rays off its top and shoulders, up and outward, thinning to nothing.
+        const float bi = (1.0f - p) * (1.0f - p), grow = 0.42f + 0.58f * (1.0f - bi);
+        for (int i = 0; i < 17; ++i) {
+            const bool top = i < 11;
+            const float f = top ? (float)i / 10.0f : 0.10f + 0.13f * (float)((i - 11) / 2), sd = (i & 1) ? 1.0f : -1.0f;
+            const float x = top ? mn.x + w * f : (sd < 0.0f ? mn.x : mx.x), y = top ? mn.y + h * 0.012f : mn.y + h * f;
+            float dx = top ? (x - cx) * 0.62f : sd * w * 0.30f, dy = -h * (top ? 0.52f + 0.22f * XHash(i, 3, 5u) : 0.34f);
+            const float l = std::sqrt(dx * dx + dy * dy); dx /= l; dy /= l;
+            const float len = l * grow * (0.62f + 0.55f * XHash(i, 7, 11u));
+            GlowStreak(dl, x, y, -dx, -dy, len, w * 0.0085f, FxAlpha(PopFlash(kind, p), 0.62f * bi));
+            GlowStreak(dl, x, y, -dx, -dy, len * 0.55f, w * 0.0040f, FxAlpha(PopFlash(kind, p * 0.5f), 0.75f * bi));
+        }
+    }
+    zonefx::Additive(dl, false);
+}
+void PopOver(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx, float t, float a, Moment kind) {
+    const ImVec2 q[4] = { mn, ImVec2(mx.x, mn.y), mx, ImVec2(mn.x, mx.y) };
+    const float w = mx.x - mn.x, h = mx.y - mn.y, cx = (mn.x + mx.x) * 0.5f, cy = (mn.y + mx.y) * 0.5f, p = t / 0.30f;
+    zonefx::Additive(dl, true);
+    if (p < 1.0f) {
+        const float bi = (1.0f - p) * (1.0f - p);
+        float c[3]; Rgb(PopFlash(kind, p), c);
+        GlowRim(dl, q, w * 0.030f, w * 0.11f, PopFlash(kind, p), 0.85f * bi * a);
+        ImVec2 e[12]; float hw[12], al[12];                   // brightest along the top, where the rays leave it
+        for (int i = 0; i < 12; ++i) { const float f = (float)i / 11.0f; e[i] = ImVec2(mn.x - w * 0.05f + w * 1.10f * f, mn.y); hw[i] = w * 0.075f; al[i] = 0.62f * bi * a * std::sin(f * 3.14159265f); }
+        Band(dl, e, hw, al, 12, c);
+    }
+    // It peaks in a soft white bloom as the card settles.
+    float env = t < 0.13f ? t / 0.13f : t < 0.42f ? 1.0f - (t - 0.13f) / 0.29f : 0.0f;
+    env *= env;
+    if (env > 0.004f) { const float* g = ToneOf(kind).pale; Bloom(dl, cx, cy, h * 0.80f, g[0], g[1], g[2], 0.34f * env * a); Bloom(dl, cx, cy, h * 0.44f, 255.0f, 250.0f, 240.0f, 0.46f * env * a); }
+    zonefx::Additive(dl, false);
+}
+
+// ── The Field Spell's art on the mat ─────────────────────────────────────────
+void DrawSheets(ImDrawList* dl, const Sheet* s, int n, const ImVec2* at, const float* edge, float strength) {
+    static constexpr int NU = kSheetU, NV = kSheetV, W = NU + 1, MAX = 4;
+    static float grain[kSheetN], torn[kSheetN], cover[MAX][kSheetN], front[MAX][kSheetN];
+    static bool made = false;
+    if (!made) {
+        made = true;
+        for (int j = 0; j <= NV; ++j)
+            for (int i = 0; i <= NU; ++i) {
+                const float u = (float)i / NU * 1.235f, v = (float)j / NV;
+                grain[j * W + i] = 0.56f * XNoise(u * 3.1f, v * 3.1f, 401u) + 0.29f * XNoise(u * 7.3f, v * 7.3f, 402u) + 0.15f * XNoise(u * 15.0f, v * 15.0f, 403u);
+                torn[j * W + i]  = 0.44f * XNoise(u * 3.6f, v * 3.6f, 404u) + 0.29f * XNoise(u * 8.5f, v * 8.5f, 405u) + 0.18f * XNoise(u * 17.0f, v * 17.0f, 406u) + 0.09f * XNoise(u * 27.0f, v * 27.0f, 407u);      // what the fire eats along
+            }
+    }
+    if (n > MAX) { s += n - MAX; n = MAX; }
+    bool moving = false;
+    for (int l = 0; l < n; ++l) moving |= s[l].in < 1.0f || s[l].out > 0.0f;
+    // How far each has come over each point, or how much of it the fire has left. front: how near the edge of that is.
+    static constexpr float kSoft = 0.24f;
+    if (moving) for (int l = 0; l < n; ++l) {
+        const bool in = s[l].in < 1.0f, out = s[l].out > 0.0f;
+        if (!in && !out) continue;
+        const float fx = std::max(s[l].from.x, 1.0f - s[l].from.x) * 1.235f, fy = std::max(s[l].from.y, 1.0f - s[l].from.y), far_ = 1.0f / std::sqrt(fx * fx + fy * fy);
+        const float share = out ? 0.40f : 0.26f, u = out ? s[l].out : s[l].in;
+        const float go = out ? 0.02f + 1.08f * (0.80f * u + 0.20f * u * u) : (1.0f + kSoft) * (1.0f - std::pow(1.0f - u, 1.7f));
+        for (int j = 0; j <= NV; ++j) {
+            const float dy = (float)j / NV - s[l].from.y;
+            for (int i = 0; i <= NU; ++i) {
+                const float dx = ((float)i / NU - s[l].from.x) * 1.235f;
+                front[l][j * W + i] = go - ((1.0f - share) * std::sqrt(dx * dx + dy * dy) * far_ + share * (out ? torn : grain)[j * W + i]);
+            }
+        }
+        for (int k = 0; k < kSheetN; ++k) cover[l][k] = out ? 1.0f - XSmooth(-0.024f, 0.012f, front[l][k]) : XSmooth(0.0f, kSoft, front[l][k]);
+    }
+    const int step = moving ? 1 : 5, nu = NU / step, nv = NV / step;
+    static float lit[kSheetN];                                 // of the light along an edge: only where there is any is it drawn
+    auto grid = [&](auto vtx, bool sparse, const float* along) {        // along: each square is cut the way the edge in it runs, or it shows as teeth
+        dl->PrimReserve(nu * nv * 6, (nu + 1) * (nv + 1));
+        int unused = 0;
+        const unsigned int b = dl->_VtxCurrentIdx;
+        for (int j = 0; j <= NV; j += step)
+            for (int i = 0; i <= NU; i += step) vtx(j * W + i, (float)i / NU, (float)j / NV);
+        for (int j = 0; j < nv; ++j)
+            for (int i = 0; i < nu; ++i) {
+                if (sparse) { const float* e = lit + (j * W + i) * step; if (std::max(std::max(e[0], e[1]), std::max(e[W], e[W + 1])) < 0.004f) { unused += 6; continue; } }
+                const unsigned int k = b + (unsigned)(j * (nu + 1) + i), m = k + (unsigned)nu + 1;
+                const float* f = along ? along + j * W + i : nullptr;
+                if (f && std::fabs(f[1] - f[W]) < std::fabs(f[0] - f[W + 1])) {
+                    dl->PrimWriteIdx((ImDrawIdx)k); dl->PrimWriteIdx((ImDrawIdx)(k + 1)); dl->PrimWriteIdx((ImDrawIdx)m);
+                    dl->PrimWriteIdx((ImDrawIdx)(k + 1)); dl->PrimWriteIdx((ImDrawIdx)(m + 1)); dl->PrimWriteIdx((ImDrawIdx)m);
+                    continue;
+                }
+                dl->PrimWriteIdx((ImDrawIdx)k); dl->PrimWriteIdx((ImDrawIdx)(k + 1)); dl->PrimWriteIdx((ImDrawIdx)(m + 1));
+                dl->PrimWriteIdx((ImDrawIdx)k); dl->PrimWriteIdx((ImDrawIdx)(m + 1)); dl->PrimWriteIdx((ImDrawIdx)m);
+            }
+        if (unused) dl->PrimUnreserve(unused, 0);
+    };
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    zonefx::Additive(dl, true);
+    for (int l = 0; l < n; ++l) {
+        if (!s[l].art) continue;
+        const bool in = s[l].in < 1.0f, out = s[l].out > 0.0f;
+        // Light adds up, so each gives way by as much as those over it have come over it.
+        auto left = [&](int k) { float a = 1.0f; for (int o = l + 1; o < n; ++o) if (s[o].art) a *= 1.0f - (s[o].in < 1.0f || s[o].out > 0.0f ? cover[o][k] : 1.0f); return a; };
+        const float wane = in ? 1.0f - s[l].in * s[l].in * s[l].in : 0.0f;
+        dl->PushTexture(s[l].art);
+        grid([&](int k, float u, float v) {
+            float a = strength * left(k) * (in || out ? cover[l][k] : 1.0f);
+            if (in) { const float e = (front[l][k] - 0.55f * kSoft) / (0.50f * kSoft); if (e * e < 6.0f) a *= 1.0f + 0.75f * wane * std::exp(-e * e); }        // brightest where it is arriving
+            if (out) a *= 1.0f - 0.62f * XSmooth(-0.085f, -0.012f, front[l][k]);        // scorched just before it goes
+            dl->PrimWriteVtx(at[k], ImVec2(s[l].uv0.x + (s[l].uv1.x - s[l].uv0.x) * u, s[l].uv0.y + (s[l].uv1.y - s[l].uv0.y) * v), IM_COL32(255, 255, 255, (int)(255.0f * std::min(1.0f, a * edge[k]))));
+        }, false, in || out ? front[l] : nullptr);
+        dl->PopTexture();
+        if (!in && !out) continue;
+        const float k0 = std::min(1.0f, strength / 0.70f);
+        grid([&](int k, float, float) {
+            const float x = front[l][k];
+            float a = 0.0f, r = 255.0f, g = 214.0f, b = 158.0f;
+            if (in) { const float e = (x - 0.32f * kSoft) / (0.36f * kSoft); if (e * e < 6.0f) a = 0.13f * wane * std::exp(-e * e); }
+            else if (x > -0.10f && x < 0.19f) {                                             // the fire along its edge: embers behind, a hot lip, a dull glow ahead
+                const float hot = std::exp(-x * x / (0.0165f * 0.0165f)), e = x / (x < 0.0f ? 0.040f : 0.075f), glow = std::exp(-e * e);
+                a = (0.27f * glow + 0.52f * hot) * left(k) * (1.0f - XSmooth(0.86f, 1.0f, s[l].out)) * XSmooth(0.0f, 0.06f, s[l].out);
+                g = 54.0f + 112.0f * hot; b = 16.0f + 62.0f * hot; r = 206.0f + 49.0f * hot;
+            }
+            lit[k] = std::min(1.0f, a * k0 * edge[k]);
+            dl->PrimWriteVtx(at[k], white, XCol(r, g, b, lit[k]));
+        }, true, front[l]);
+    }
+    zonefx::Additive(dl, false);
+}
+
+// A card touching down: the light that jumps off its border and runs out over the table,
+// and the flash across its face. u = 0..1 of its life; kind 2 = a monster.
+void LandLight(ImDrawList* dl, const ImVec2 q[4], float u, int kind) {
+    if (u < 0.0f || u >= 1.0f) return;
+    static const float gold[3] = { 255.0f, 206.0f, 136.0f };
+    const float w = QuadShort(q), fd = (1.0f - u) * (1.0f - u), eo = 1.0f - fd, k = kind == 2 ? 1.0f : kind == 1 ? 0.66f : 0.50f;
+    const float flash = kind == 2 ? fd * fd : 0.0f, face = 0.10f * k * fd + 0.24f * flash;
+    const float o = w * (kind == 2 ? 0.060f : 0.035f) * eo;            // it lifts off the border as it goes
+    const float r[9] = { w * -0.030f, o * 0.3f, o + w * 0.014f, o + w * 0.034f, o + w * 0.062f, o + w * 0.10f, o + w * 0.15f, o + w * 0.21f, o + w * 0.30f };
+    const float a[9] = { 0.0f, 0.72f * k * fd, 0.62f * k * fd, 0.42f * k * fd, 0.25f * k * fd, 0.13f * k * fd, 0.055f * k * fd, 0.016f * k * fd, 0.0f };
+    zonefx::Additive(dl, true);
+    if (face > 0.004f)
+        FaceWash(dl, q, 16, 22, [&](float s, float t) { const float e = std::min(1.0f, XEdge(s, t)); return XCol(255.0f, 226.0f, 178.0f, face * (1.0f - 0.55f * e * (1.0f - flash))); });
+    Skirt(dl, q, 6, r, a, 9, IM_COL32(255, 216, 152, 255), [](int, int) { return 1.0f; });
+    if (kind >= 1) Swell(dl, q, u, w * (kind == 2 ? 0.30f : 0.20f), w * (kind == 2 ? 0.050f : 0.032f), gold, kind == 2 ? 0.44f : 0.34f, (uint32_t)(q[0].x * 3.0f));
+    zonefx::Additive(dl, false);
+}
+
 void Spent(const ImVec2 q[4]) {
     if (g_spent.size() >= 24) g_spent.erase(g_spent.begin());
     XSpent s; s.t = 0.0f;
@@ -4856,22 +5782,25 @@ void DrawSpent(ImDrawList* dl, float dt) {
         const float u = s.t / dur;
         if (u >= 1.0f) { g_spent.erase(g_spent.begin() + (long)i); continue; }
         ++i;
-        dl->AddQuadFilled(s.q[0], s.q[1], s.q[2], s.q[3], XCol(6.0f, 3.0f, 6.0f, 0.52f * (1.0f - XSmooth(0.35f, 1.0f, u))));
-        // The light runs in from the border and is out before the shape is.
-        const float in = 0.17f * XSmooth(0.0f, 0.85f, u), lit = XSmooth(0.0f, 0.10f, u) * (1.0f - XSmooth(0.16f, 0.80f, u));
+        // The dark it leaves, with no edge to it; and the last of its warmth, drawn in from the border and out.
+        const float dark = 0.50f * (1.0f - XSmooth(0.30f, 1.0f, u)), in = -0.05f + 0.62f * XSmooth(0.0f, 0.95f, u), lit = XSmooth(0.0f, 0.10f, u) * (1.0f - XSmooth(0.14f, 0.86f, u));
+        FaceWash(dl, s.q, 16, 22, [&](float a, float b) { return XCol(6.0f, 3.0f, 6.0f, dark * XSmooth(0.0f, 0.34f, XEdge(a, b))); });
         if (lit <= 0.01f) continue;
+        const float w = QuadShort(s.q), r[9] = { -w * 0.20f, -w * 0.12f, -w * 0.05f, 0.0f, w * 0.04f, w * 0.09f, w * 0.15f, w * 0.21f, w * 0.28f };
+        // As bright just inside the border as just outside it, or the border would show as a line.
+        const float f = lit * (1.0f - XSmooth(0.0f, 0.55f, u)), al[9] = { 0.0f, 0.07f * f, 0.21f * f, 0.27f * f, 0.21f * f, 0.11f * f, 0.045f * f, 0.012f * f, 0.0f };
+        const uint32_t seed = (uint32_t)(s.q[0].x * 7.0f);
         zonefx::Additive(dl, true);
-        for (int L = 0; L < 3; ++L) {
-            const float k = in + 0.024f * (float)L, kv = k * 0.686f;
-            const ImVec2 p[4] = { FxQuadUV(s.q, k, kv), FxQuadUV(s.q, 1.0f - k, kv), FxQuadUV(s.q, 1.0f - k, 1.0f - kv), FxQuadUV(s.q, k, 1.0f - kv) };
-            dl->AddPolyline(p, 4, L ? XCol(158.0f, 54.0f, 44.0f, lit * (L == 1 ? 0.42f : 0.18f)) : XCol(226.0f, 168.0f, 96.0f, lit * 0.80f), ImDrawFlags_Closed, S(L ? 2.6f : 1.3f));
-        }
+        Skirt(dl, s.q, 6, r, al, 9, IM_COL32(196, 92, 58, 255), [](int, int) { return 1.0f; });
+        FaceWash(dl, s.q, 26, 36, [&](float a, float b) {
+            const float e = XEdge(a, b), d = (e - in) / (0.26f + 0.34f * u), g = std::exp(-d * d) * lit * (1.0f - XSmooth(0.0f, 0.16f, u) * (1.0f - XSmooth(0.0f, 0.30f, e))) * (0.10f + 1.25f * XNoise(a * 3.4f, b * 4.6f + u * 1.6f, seed) * XNoise(a * 7.0f, b * 9.5f, seed + 3u) * 1.6f);
+            return g < 0.004f ? 0 : XCol(170.0f + 70.0f * g, 58.0f + 92.0f * g, 44.0f + 36.0f * g, 0.42f * std::min(1.0f, g)); });
         zonefx::Additive(dl, false);
     }
 }
 
 void ShardsTo(const ImVec2 q[4], float tx, float ty) {
-    for (int i = 0; i < 46; ++i) {
+    for (int i = 0; i < 34; ++i) {
         FxP* p = FxNew(); if (!p) return;
         const ImVec2 o = FxQuadUV(q, SummonRand01(), SummonRand01());
         const float dx = tx - o.x, dy = ty - o.y, d = std::sqrt(dx * dx + dy * dy);
@@ -4882,9 +5811,9 @@ void ShardsTo(const ImVec2 q[4], float tx, float ty) {
         p->turb = S(3.0f); p->flags = kFxHome | kFxShard;
         p->life = XCarry() * FxR(0.80f, 1.12f);
         p->r0 = FxR(S(1.8f), S(4.4f)); p->r1 = p->r0 * 0.55f; p->alpha = 0.92f;
-        const bool red = SummonRand01() < 0.25f;
-        p->c0 = red ? IM_COL32(204, 52, 48, 255) : IM_COL32(214, 206, 198, 255);
-        p->c1 = red ? IM_COL32(140, 28, 34, 255) : IM_COL32(150, 142, 142, 255);
+        const bool red = SummonRand01() < 0.18f;
+        p->c0 = red ? IM_COL32(176, 62, 54, 255) : IM_COL32(214, 206, 198, 255);
+        p->c1 = red ? IM_COL32(112, 34, 36, 255) : IM_COL32(150, 142, 142, 255);
         p->c2 = IM_COL32(74, 66, 72, 255);
     }
 }
@@ -5080,11 +6009,12 @@ void PoolGlow(ImDrawList* dl, const ImVec2 q[4], uint32_t attr, float seed, floa
 }
 
 static const float kJoltDur = 0.34f;
-void Jolt(float amp, float dx, float dy) {
+static bool g_jolt_once = false;
+void Jolt(float amp, float dx, float dy, bool once) {
     const float l = std::sqrt(dx * dx + dy * dy);
     if (l < 0.001f || amp <= 0.0f) return;
     if (g_jolt_t >= 0.0f && g_jolt_amp * (1.0f - g_jolt_t / kJoltDur) > amp) return;
-    g_jolt_t = 0.0f; g_jolt_amp = amp; g_jolt_dx = dx / l; g_jolt_dy = dy / l;
+    g_jolt_t = 0.0f; g_jolt_amp = amp; g_jolt_dx = dx / l; g_jolt_dy = dy / l; g_jolt_once = once;
 }
 ImVec2 JoltOffset(float dt) {
     if (g_jolt_t < 0.0f) return ImVec2(0, 0);
@@ -5093,6 +6023,7 @@ ImVec2 JoltOffset(float dt) {
     if (u >= 1.0f) { g_jolt_t = -1.0f; return ImVec2(0, 0); }
     // One knock and its rebounds, with a little sideways in it.
     const float env = (1.0f - u) * (1.0f - u);
+    if (g_jolt_once) return ImVec2(g_jolt_dx * g_jolt_amp * env * (1.0f - u), g_jolt_dy * g_jolt_amp * env * (1.0f - u));
     const float k = std::cos(u * 21.0f) * env * g_jolt_amp, s = std::sin(u * 29.0f) * env * g_jolt_amp * 0.35f;
     return ImVec2(std::floor(g_jolt_dx * k - g_jolt_dy * s + 0.5f), std::floor(g_jolt_dy * k + g_jolt_dx * s + 0.5f));
 }
@@ -5375,14 +6306,20 @@ void BreakCard(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180,
         const float d = 1.0f - part / 0.30f;
         dl->PrimReserve(12, 5);
         const unsigned int b = dl->_VtxCurrentIdx;
-        dl->PrimWriteVtx(cs, white, XCol(10.0f + 168.0f * heat, 5.0f + 34.0f * heat, 8.0f + 16.0f * heat, 0.96f * d));
+        dl->PrimWriteVtx(cs, white, XCol(12.0f + 26.0f * heat, 5.0f + 4.0f * heat, 8.0f + 3.0f * heat, 0.97f * d));
         for (int e = 0; e < 4; ++e) {
             const ImVec2 w = place(q[e]);
             dl->PrimWriteVtx(ImVec2(w.x + (cs.x - w.x) * 0.015f, w.y + (cs.y - w.y) * 0.015f), white,
-                             XCol(10.0f + 46.0f * heat, 5.0f + 5.0f * heat, 8.0f + 6.0f * heat, 0.96f * d));
+                             XCol(9.0f + 8.0f * heat, 4.0f, 7.0f, 0.97f * d));
         }
         for (int e = 0; e < 4; ++e) {
             dl->PrimWriteIdx((ImDrawIdx)b); dl->PrimWriteIdx((ImDrawIdx)(b + 1 + e)); dl->PrimWriteIdx((ImDrawIdx)(b + 1 + (e + 1) % 4));
+        }
+        if (heat > 0.01f) {
+            zonefx::Additive(dl, true);
+            Bloom(dl, cs.x, cs.y, side * 0.62f, 150.0f, 34.0f, 18.0f, 0.56f * heat * d);
+            Bloom(dl, cs.x, cs.y, side * 0.27f, 232.0f, 112.0f, 52.0f, 0.46f * heat * d);
+            zonefx::Additive(dl, false);
         }
     }
     if (part > 0.0f) {
@@ -5865,12 +6802,13 @@ void ScreenDuel::SpawnSummonBurstAt(float cx, float cy, float cwid, float chh,
     }
 }
 
-// The original centre-screen pop-up burst: the activation card's rect, warm gold.
-void ScreenDuel::SpawnSummonBurst() {
+// The original centre-screen pop-up burst: the activation card's rect, warm gold or in tint.
+void ScreenDuel::SpawnSummonBurst(ImU32 tint) {
     float chh = mat_h_ * 0.46f, cwid = chh * (560.0f / 816.0f);
     float cx = mat_x_ + mat_w_ * 0.5f, cy = mat_y_ + mat_h_ * 0.42f;
     g_fx_burst_ring = false;
-    SpawnSummonBurstAt(cx, cy, cwid, chh, 255.0f, 205.0f, 80.0f, true);
+    if (tint) SpawnSummonBurstAt(cx, cy, cwid, chh, (float)(tint & 255u), (float)((tint >> 8) & 255u), (float)((tint >> 16) & 255u), false);
+    else      SpawnSummonBurstAt(cx, cy, cwid, chh, 255.0f, 205.0f, 80.0f, true);
     g_fx_burst_ring = true;
 }
 
@@ -6151,7 +7089,7 @@ void ClearAll() {
     g_life.clear();
     g_bosses.clear();
     g_tethers.clear();
-    g_links.clear(); g_marks.clear();
+    g_links.clear(); g_marks.clear(); g_co.clear();
     g_blows.clear();
     g_rolls.clear();
     g_jolt_t = -1.0f;

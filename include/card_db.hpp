@@ -108,6 +108,9 @@ const std::vector<int>& CdbSources();
 // How many cards are currently loaded.
 int Count();
 
+// Which of these TYPE_* bits any loaded card has. Walks every card: keep the answer.
+uint32_t AnyTypes(uint32_t mask);
+
 // Look up a single card by passcode. Returns nullptr if not found.
 const Card* Find(uint32_t id);
 

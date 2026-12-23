@@ -326,6 +326,8 @@ void EngineSetNegated(int player, int location, int seq, bool negated);
 // seq). Kept separate from EngineSetSpellLive/EngineSetMonsterLive because it
 // must survive for FACE-DOWN cards, which those two deliberately blank out.
 void EngineSetActFlags(int player, int location, int seq, uint32_t flags);
+// What a face-up monster fights with, as the core gives it at the moment of battle.
+void EngineSetBattleStats(int player, int seq, int atk, int def);
 void EngineSetOwner(int player, int location, int seq, int owner);
 void EngineSetLinkMarks(int player, int location, int seq, int marks);
 void EngineSetCounters(int player, int location, int seq, const std::vector<std::pair<uint16_t, uint16_t>>& list);
