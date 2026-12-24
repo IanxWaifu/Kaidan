@@ -3398,15 +3398,23 @@ LUA_STATIC_FUNCTION(AnnounceRace) {
 		return 1;
 	});
 }
+// Kaidan: Duel.AnnounceAttribute(player, count, available), or with a range,
+// Duel.AnnounceAttribute(player, min, max, available). Returns every Attribute declared.
 LUA_STATIC_FUNCTION(AnnounceAttribute) {
 	check_action_permission(L);
 	check_param_count(L, 3);
+	const bool range = lua_gettop(L) >= 4;
 	auto playerid = lua_get<uint8_t>(L, 1);
-	auto available = lua_get<uint32_t>(L, 3);
+	auto min = lua_get<uint8_t>(L, 2);
+	auto max = range ? lua_get<uint8_t>(L, 3) : min;
+	auto available = lua_get<uint32_t>(L, range ? 4 : 3);
 	if(bit::has_invalid_bits(available, ATTRIBUTE_ALL))
 		lua_error(L, "Passed an invalid attribute.");
-	auto count = std::min(lua_get<uint8_t>(L, 2), bit::popcnt(available));
-	pduel->game_field->emplace_process<Processors::AnnounceAttribute>(playerid, count, available);
+	if(max < min)
+		lua_error(L, "The maximum is lower than the minimum.");
+	max = std::min(max, bit::popcnt(available));
+	min = std::min(min, max);
+	pduel->game_field->emplace_process<Processors::AnnounceAttribute>(playerid, min, max, available);
 	return yieldk({
 		lua_pushinteger(L, pduel->game_field->returns.at<int32_t>(0));
 		return 1;

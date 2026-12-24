@@ -441,7 +441,7 @@ bool      AttackWaits();
 uint32_t  AttackStoppedId();
 // How long the duel holds for these animations, in seconds (0 = no longer than usual):
 // an attacker thrown back, a change of control, an equip, a change of battle position.
-struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; float blow = 0; bool set_first = false; float show = 0; float mill = 0; };      // together: cards one effect destroys go at once; set_first: see AttackWaits; show: multiplies RevealTime and kConfirmTime (0 = no wait)
+struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; float blow = 0; bool set_first = false; float show = 0; float mill = 0; float unset = 0; };      // together: cards one effect destroys go at once; set_first: see AttackWaits; show: multiplies RevealTime and kConfirmTime (0 = no wait)
 void      SetAnimHolds(const AnimHolds& h);
 // Is this message buffer nothing but cards that go together as one event? 1: on the field and
 // destroyed by an effect. 2: sent off a Deck or Extra Deck to a pile. 0: neither.
@@ -834,16 +834,16 @@ uint8_t RevealLocation();
 // bumps when a new batch arrives; each entry carries the card's zone + passcode.
 // Cards turned up off a pile: each rises off it, turns over in the air above it and settles on
 // top; each is read before the next covers it, and they go back. How long that takes, in seconds.
-inline float RevealStep(int n) { return n <= 1 ? 0.0f : std::min(0.78f, 3.6f / (float)(n - 1)); }
-inline float RevealRead(int) { return 0.85f; }
-static constexpr float kRevealTurn = 0.56f, kRevealBack = 0.50f;
+inline float RevealStep(int n) { return n <= 1 ? 0.0f : std::min(0.66f, 3.0f / (float)(n - 1)); }
+inline float RevealRead(int) { return 0.42f; }
+static constexpr float kRevealTurn = 0.46f, kRevealBack = 0.38f;
 inline float RevealTime(int n) { return RevealStep(n) * (float)(n - 1) + kRevealTurn + RevealRead(n) + kRevealBack; }
 // Cards sent off a Deck: each turns over in the air on its way, the next close behind it.
 inline float MillStep(int n) { return n <= 1 ? 0.0f : std::min(0.16f, 1.5f / (float)(n - 1)); }
 static constexpr float kMillFly = 0.66f;
 inline float MillTime(int n) { return MillStep(n) * (float)(n - 1) + kMillFly + 0.10f; }
 static constexpr int   kRevealMax = 12;
-static constexpr float kConfirmTurn = 0.46f, kConfirmTime = 1.70f;        // a Set card shown and put back
+static constexpr float kConfirmTurn = 0.34f, kConfirmTime = 1.05f;        // a Set card shown and put back
 struct ConfirmReveal { uint8_t controller; uint8_t location; uint32_t sequence; uint32_t code; };
 uint32_t ConfirmRevealSerial();
 const std::vector<ConfirmReveal>& ConfirmReveals();
@@ -1052,6 +1052,7 @@ void     ChooseNumber(int index);
 // DARK=0x20,DIVINE=0x40); AnnounceAttribute() sends the chosen bitmask.
 bool     AwaitingAttribute();
 int      AttributeCount();
+int      AttributeMax();       // more than AttributeCount() when the script gives a range
 uint32_t AttributeAvailable();
 void     AnnounceAttribute(uint32_t mask);
 
@@ -1066,6 +1067,23 @@ void     AnnounceRace(uint64_t mask);
 // an illegal declaration) re-opens the prompt automatically.
 bool AwaitingDeclare();
 void DeclareCard(uint32_t code);
+// Whether the open prompt accepts that card's name: the core's own test, so a list
+// built from it never offers a name that would be refused.
+bool Declarable(uint32_t code);
+// True once the last answer was refused and the same prompt opened again.
+bool DeclareRefused();
+// The card whose effect is asking (0 = none known).
+uint32_t AskingCard();
+// Cards that have been shown to this side this duel, newest first: put face-up on the
+// field, in the Graveyard or face-up elsewhere, activated, or revealed. `seat` is who
+// held it. Never filled from a deck list, so it knows nothing a player could not.
+struct SeenCard { uint32_t code; uint8_t seat; };
+std::vector<SeenCard> SeenCards();
+// This player's own Main and Extra Deck, one of each, in deck order.
+std::vector<uint32_t> OwnDeckCards();
+// What was declared, by either side, since the last call.
+struct Declared { enum Kind { Type, Attribute, Name, Number, Level } kind; int seat; uint64_t value; };
+std::vector<Declared> TakeDeclared();
 
 // ── Card-order prompt (MSG_SORT_CARD) ────────────────────────────────────────
 // The core asks the player to set the order of a group of cards (e.g. cards put
@@ -1075,6 +1093,8 @@ void DeclareCard(uint32_t code);
 bool     AwaitingSort();
 int      SortCount();
 uint32_t SortCardCode(int i);
+uint32_t SortCardSequence(int i);          // where it lies now; in the Deck, higher is nearer the top
+bool     SortIsChain();                    // effects going on the chain, not cards of the Deck
 void     ChooseSortOrder(const std::vector<int>& order);
 
 // ── Coin / dice toss results (MSG_TOSS_COIN / MSG_TOSS_DICE) ──────────────────
@@ -1158,6 +1178,17 @@ int CardSelectedCount();
 // clicked here, or (incremental SELECT_UNSELECT) the ones the core reports as
 // already chosen. 0 when no selection is waiting.
 int CardPickedCount();
+// How far the picks are toward CardSelectMin(): cards, or for a Tribute the Tributes they
+// are worth (one card can count as two).
+int CardSelectProgress();
+// For a SELECT_SUM prompt, what the forced cards and the picks add up to so far.
+int CardSelectSumPicked();
+// True while the core takes the cards one at a time, asking again after each.
+bool CardSelectOneByOne();
+// The most cards the whole selection takes, where CardSelectMax() is 1 for each of those asks.
+int CardSelectWanted();
+// True for a Tribute pick, whose minimum is a number of Tributes.
+bool CardSelectIsTribute();
 // The material hold: after a summon-material pick is answered the core waits
 // about half a second, so the chosen cards are still seen lit before they
 // leave the field. While it lasts: how many were chosen, and whether a board

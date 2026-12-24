@@ -782,6 +782,7 @@ private:
     // creates an empty deck and switches to it, rather than the old flow of
     // clearing by hand and then Save As.
     bool newdeck_open_       = false;
+    bool newdeck_focus_      = false;         // just opened: the cursor goes to the name
     char newdeck_name_[64]   = "";
     // The searcher's stat-range block folds away; most searches never touch it.
     bool stats_open_         = false;
@@ -956,7 +957,11 @@ private:
     bool forced_dispatch_active_ = false;       // true while the queue is draining
     // Render the "activate this effect? Yes/No" and multi-option choice overlays.
     void RenderEffectChoices(App& app);
-    void RenderAnnounce(App& app);   // ANNOUNCE_* prompts + coin/dice toss display
+    void RenderAnnounce(App& app);   // coin/dice toss display + the declare and card-order prompts
+    void RenderSort();                       // cards to be put in order
+    bool RenderDeclare();                    // the open declare window; false when there is none
+    static bool DeclaredUp();                // that notice is still to be read: other banners wait
+    void RenderDeclared(ImDrawList* dl);     // what was just declared: a log line and a notice
     // Render the custom card action menu (summon/set/activate options).
     void RenderCardMenu(App& app);
 
@@ -1476,12 +1481,6 @@ private:
     float effchoice_x0_ = 0, effchoice_y0_ = 0, effchoice_x1_ = 0, effchoice_y1_ = 0;
     bool  effchoice_open_ = false;
 
-    // ANNOUNCE_* + toss UI state. announce_sel_mask_ accumulates multi-select bits
-    // for attribute/race prompts; declare_search_ is the card-name filter box.
-    uint64_t announce_sel_mask_ = 0;
-    bool     announce_active_   = false;   // true while a prompt is open (to reset mask)
-    char     declare_search_[64] = {0};
-    std::vector<int> sort_assign_;         // sort prompt: rank assigned per card (-1 unset)
     int      toss_last_gen_ = 0;           // last toss generation we saw
 
     // Last on-screen center of each card id drawn on the field this frame and
@@ -1493,18 +1492,8 @@ private:
     std::vector<CardPos> card_pos_prev_;
 
     // ── Effect / chain prompt (EdoPro-style) ─────────────────────────────────
-    // When a chain/response window is open, holding left (or the window opening)
-    // shows a "Activate a card or effect? Yes/No" prompt with the phase. Yes →
-    // choosing mode (click a glowing card); No → pass the window.
-    bool  effect_prompt_   = false;     // Yes/No prompt visible?
-    // The effect_prompt_ window has TWO distinct modes: the chain "Activate a
-    // card or effect?" prompt, and the hold-left "Pause Viewer". Which one it is
-    // gets LOCKED when the window opens — recomputing it live each frame let a
-    // Pause Viewer morph into the chain prompt (showing the wrong text/buttons)
-    // when a chain window happened to open while the viewer was up. true = chain
-    // Activate prompt, false = Pause Viewer.
-    bool  effect_prompt_chain_ = false;
-    bool  effect_choosing_ = false;     // chose Yes → now picking a card
+    // Holding the left button beside the mat pauses the duel.
+    bool  effect_prompt_   = false;     // the pause box is up
     float lmb_hold_ = 0.0f;             // left-button hold timer
     // (The manual pile double-click tracker lived here. ImGui::IsMouseDoubleClicked
     // replaced it and the two members were left behind, reset in OnEnter and read

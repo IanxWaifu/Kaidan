@@ -41,6 +41,10 @@ enum class CardBack : int { Gold = 0, Black = 1, Red = 2, Custom = 3, COUNT };
 enum class CardBand : int { Auto = 0, None, Russet, Charcoal, Ochre, Crimson, Royal, Violet, Emerald, Ivory, Gold, Silver, COUNT };
 CardBand GetCardBand();
 void     SetCardBand(CardBand b);         // persists immediately
+// The sides of card backs and of the piles: the grey-black stock of a real card, or the band's colour.
+enum class CardEdges : int { Stock = 0, Band, COUNT };
+CardEdges GetCardEdges();
+void      SetCardEdges(CardEdges e);      // persists immediately
 
 CardBack GetCardBack();
 void     SetCardBack(CardBack cb);        // persists immediately

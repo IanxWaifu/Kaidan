@@ -1320,6 +1320,7 @@ void ScreenMultiplayer::Render(App& app) {
             ui::skin::DpModalLabel(bw, "Password");
             // EnterReturnsTrue so the obvious key finishes the job, which is what
             // anyone typing a password into a one-field box expects.
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
             const bool entered = ui::skin::DpTextField("##joinpw", join_pw_, sizeof(join_pw_),
                                                        bw, ui::skin::DpFieldH(),
                                                        ImGuiInputTextFlags_EnterReturnsTrue,

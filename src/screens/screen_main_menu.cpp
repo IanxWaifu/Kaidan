@@ -1228,21 +1228,22 @@ void ScreenMainMenu::Render(App& app) {
                                  return IM_COL32(0, 0, 0, (int)(120.0f * a * softFall(x, y, shx, shy, sf)));
                              });
                 }
-                {
-                    const ImVec2 q[4] = { proj(-hw, -hh), proj(hw, -hh), proj(hw, hh), proj(-hw, hh) };
-                    const int sv = (int)(255.0f * (1.0f - 0.10f * std::fabs(sn)));
-                    ui::CardEdge(dl, q, ImVec2(away, thick * 0.36f), IM_COL32(sv, sv, sv, (int)(245 * a)));
-                }
                 // The face — or, past a quarter turn, the sleeve the duel uses
                 // for card backs (read left to right from behind, so its u runs
                 // the other way). The side turning away darkens slightly.
                 ImTextureID side = tex;
                 if (back) {
                     int bw = 0, bh = 0;
-                    const ImTextureID bt = textures::GetUICrisp(settings::CardBackTexture(), ch, &bw, &bh);
+                    const ImTextureID bt = ui::NoteBack(textures::GetUICrisp(settings::CardBackTexture(), ch, &bw, &bh));
                     if (bt && bw > 0 && bh > 0) side = bt;
                 }
                 auto su = [&](float u) { return back ? 1.0f - u : u; };
+                {
+                    const ImVec2 q[4] = { proj(-hw, -hh), proj(hw, -hh), proj(hw, hh), proj(-hw, hh) };
+                    const ImVec2 uv[4] = { ImVec2(su(0.0f), 0.0f), ImVec2(su(1.0f), 0.0f), ImVec2(su(1.0f), 1.0f), ImVec2(su(0.0f), 1.0f) };
+                    const int sv = (int)(255.0f * (1.0f - 0.10f * std::fabs(sn)));
+                    ui::CardEdge(dl, side, uv, q, ImVec2(away, thick * 0.36f), IM_COL32(sv, sv, sv, (int)(245 * a)));
+                }
                 const int   kStrips = 28;
                 const float shade = 1.0f - 0.22f * std::fabs(sn);
                 const int   sv = (int)(255.0f * shade * ((back && side == tex) ? 0.35f : 1.0f));
@@ -1348,13 +1349,6 @@ void ScreenMainMenu::Render(App& app) {
                                  return IM_COL32((int)(hr + (255.0f - hr) * w), (int)(hg + (250.0f - hg) * w),
                                                  (int)(hb + (236.0f - hb) * w), (int)(255.0f * al));
                              });
-                }
-                // A hair of light along the edge that is nearest the viewer,
-                // whichever side is showing.
-                {
-                    const float ex = (sn < 0.0f) ? hw : -hw;
-                    dl->AddLine(proj(ex, -hh), proj(ex, hh),
-                                IM_COL32(255, 244, 220, (int)(150.0f * std::fabs(sn) * a)), S(1.5f));
                 }
             }
         }

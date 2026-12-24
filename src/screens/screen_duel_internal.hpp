@@ -191,6 +191,7 @@ namespace dfx {
     void Toss(bool dice, const std::vector<int>& values, bool mine);
     void DrawToss(ImDrawList* dl, float cx, float cy, float sh, float dt);
     void TossClear();
+    bool TossUp();                          // a throw is being shown
     void TossPreload();                     // ahead of time, when a card in the duel can throw
     // A counter token on the card in that zone, r = its radius. Called for every card
     // drawn; DrawCounters then draws them all, and the ones that came off.
@@ -370,7 +371,8 @@ namespace dfx {
     // The card itself where a chain has hold of it: its sides drawn in under the links.
     // False when none does, and it is drawn the plain way. q is in screen order.
     bool DrawPinched(ImDrawList* dl, uint32_t key, ImTextureID tex, const ImVec2 q[4], bool lying, bool flip180, ImU32 tint);
-    float HoverRise(uint32_t key);                      // how far up it is, in card heights: its numbers go with it
+    float HoverRise(uint32_t key);                      // how far up it is, in card heights
+    float HoverRest(uint32_t key);                      // the height it breathes about: its numbers stay there, text cannot follow a drift of a pixel smoothly
     void StandRide(ImDrawList* dl, uint32_t key, const ImVec2 q[4]);
     bool PosesOn();                                     // may MomentPose or KnockAt have something for a card
     // A card has been Set at `q`: its shadow closes in and a little smoke comes off its sides.
@@ -447,7 +449,8 @@ namespace dfx {
     void Shove(uint32_t key, float dx, float dy);                      // that card is knocked by this much, and settles back
     // The dark that closes in round the last attack: k = how much, all of [mn,mx] but a
     // pocket of light, r wide, along the way from a to b.
-    void Dusk(ImDrawList* dl, float k, ImVec2 a, ImVec2 b, float r, float tilt, ImVec2 mn, ImVec2 mx, float soft_left);
+    void Dusk(ImDrawList* dl, float k, ImVec2 a, ImVec2 b, float r, float tilt, ImVec2 mn, ImVec2 mx, float soft_left,
+              const ImVec4* lit, int nlit);       // lit: spots left in the light (x, y, how far, how much of it 0..1)
     // The Arrow attack style: a forged spearhead on a stream of light, over the table from a
     // to b. tail..tip = how much of that way it lies along (beyond 1 it goes straight on),
     // bow = how far it swings out sideways, hot = 0..1.
@@ -459,6 +462,9 @@ namespace dfx {
     void FinalStop();
     float FinalAge();                                        // seconds since it landed, < 0 = none
     void DrawFinal(ImDrawList* dl, float dt);
+    bool QuakeOn();                                          // the table is being moved, or about to be
+    // A picture lying on the table, in pieces small enough for the wave to bend.
+    void TableImage(ImDrawList* dl, ImTextureID tex, ImVec2 a, ImVec2 b);
     void Quake(ImVector<ImDrawVert>& v, int from, float left, float soft, int lock0, int lock1);     // moves everything drawn since `from`, but for lock0..lock1
     // ── A card held by someone who does not own it ───────────────────────────
     // Told every frame while it is. owner_up = its owner sits at the top of the screen.
@@ -515,7 +521,7 @@ inline ImTextureID CardBack(float draw_h, int* w, int* h) {
         PvQuadSize(qw, qh);
         if (qw * 1.457f > qh && qh > 1.0f) draw_h *= std::sqrt(qw * 1.457f / qh);
     }
-    return textures::GetUICrisp(settings::CardBackTexture(), draw_h, w, h);
+    return ui::NoteBack(textures::GetUICrisp(settings::CardBackTexture(), draw_h, w, h));
 }
 
 // Foil (1-based, 0 = none) laid over the FACE the DrawCardFit* calls draw while
@@ -654,7 +660,8 @@ inline void DrawCardFit(ImDrawList* dl, ImTextureID tex, int tw, int th,
                             uv0, ImVec2(uv1.x, uv0.y), uv1, ImVec2(uv0.x, uv1.y), TintAlpha(tint));
     } else {
         const ImVec2 eq[4] = { ImVec2(ox, oy), ImVec2(ox + w, oy), ImVec2(ox + w, oy + h), ImVec2(ox, oy + h) };
-        ui::CardEdge(dl, eq, tint);
+        const ImVec2 euv[4] = { uv0, ImVec2(uv1.x, uv0.y), uv1, ImVec2(uv0.x, uv1.y) };
+        ui::CardEdge(dl, tex, euv, eq, tint);
         dl->AddImage(tex, ImVec2(ox, oy), ImVec2(ox + w, oy + h), uv0, uv1, tint);
         if (g_card_foil > 0)
             foils::DrawRect(dl, g_card_foil, ImVec2(ox, oy), ImVec2(ox + w, oy + h),
@@ -1374,5 +1381,47 @@ inline void DrawSpotlitCardText(const std::string& text, int hl_a, int hl_b,
         }
     }
 }
+
+// The look every duel prompt shares (screen_duel_prompts.cpp).
+namespace prompt {
+    ImFont* Body();
+    ImFont* Label();
+    ImU32   Mix(uint32_t a, uint32_t b, float t, float al = 1.0f);
+    // The alpha of everything drawn into `dl` from vertex `from` on, times k.
+    void FadeFrom(ImDrawList* dl, int from, float k);
+    // A key to press: dark, lit in its own colour under the pointer and while it is on.
+    // Returns its box in a, b.
+    bool Tile(const char* id, float w, float h, uint32_t hex, bool on, ImVec2& a, ImVec2& b);
+    // The picture of a card at height h, or a quiet plate while it loads.
+    void Thumb(ImDrawList* dl, uint32_t code, const ImVec2& p, float w, float h);
+
+    inline float kPad() { return theme::S(20.0f); }
+    // The window: a heading, the card that asks and a line under the heading (each may be
+    // left out), and `top`, where its own content starts. title null = no heading at all.
+    struct Win { ImDrawList* dl = nullptr; ImVec2 p; float W = 0, H = 0, top = 0, fade = 1; int v0 = 0, fv0 = 0; bool fresh = false, anew = false, on_card = false; };
+    float HeadH(uint32_t card, const char* sub);
+    void  Begin(Win& w, const char* id, float W, float H, ImVec2 centre, const char* title, const char* right, uint32_t card, const char* sub);
+    void  End(Win& w);
+
+    // Cards in one row, from left to right in their order, in named groups. `across` of
+    // them are shown and the rest scroll. `at` holds a place for each card, `heads` one for
+    // the name of each group.
+    struct Flow { std::vector<ImVec2> at, heads; float step = 0, w = 0, shown = 0, h = 0, view = 0; bool more = false; };
+    Flow   Lay(const std::vector<int>& groups, float cw, float ch, float gap, float between, float label, int across);
+    float  FlowW(const Flow& f);                              // the width of the window for it
+    ImVec2 BeginFlow(Win& w, const Flow& f, const char* id);  // returns where its corner is on the screen
+    void   EndFlow(Win& w, const Flow& f, ImVec2 o);
+    void   GroupHead(const char* text, ImVec2 p, float w);
+
+    // One or two buttons along the bottom, `first` the one that goes ahead. 1 or 2 when pressed.
+    int   Foot(Win& w, const char* first, const char* second, bool first_ready);
+    float FootH();
+    // How much of the card selection being asked for is picked, for its window or banner.
+    std::string PickCount();
+    // A count on a plate, its corner at p. Text that starts with the number: "2 / 3".
+    inline float CountH() { return theme::S(30.0f); }
+    float CountW(const char* text);
+    void  Count(ImDrawList* dl, const char* id, const char* text, ImVec2 p);
+} // namespace prompt
 
 } // namespace kaidan

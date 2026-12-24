@@ -987,10 +987,11 @@ bool field::process(Processors::AnnounceRace& arg) {
 }
 bool field::process(Processors::AnnounceAttribute& arg) {
 	auto playerid = arg.playerid;
-	auto count = arg.count;
+	auto min = arg.min;
+	auto max = arg.max;
 	auto available = arg.available;
 	if(arg.step == 0) {
-		if(count == 0) {
+		if(max == 0) {
 			auto message = pduel->new_message(MSG_HINT);
 			message->write<uint8_t>(HINT_SELECTMSG);
 			message->write<uint8_t>(playerid);
@@ -999,8 +1000,11 @@ bool field::process(Processors::AnnounceAttribute& arg) {
 		}
 		auto message = pduel->new_message(MSG_ANNOUNCE_ATTRIB);
 		message->write<uint8_t>(playerid);
-		message->write<uint8_t>(count);
+		message->write<uint8_t>(min);
 		message->write<uint32_t>(available);
+		// Last, and only for a range: a reader that doesn't know it still sees a count it may answer.
+		if(max != min)
+			message->write<uint8_t>(max);
 		return FALSE;
 	} else {
 		auto selected_attributes = returns.at<uint32_t>(0);
@@ -1008,10 +1012,13 @@ bool field::process(Processors::AnnounceAttribute& arg) {
 			pduel->new_message(MSG_RETRY);
 			return FALSE;
 		}
-		if(bit::popcnt(selected_attributes) != count) {
+		const auto picked = bit::popcnt(selected_attributes);
+		if(picked < min || picked > max) {
 			pduel->new_message(MSG_RETRY);
 			return FALSE;
 		}
+		if(picked == 0)
+			return TRUE;
 		auto message = pduel->new_message(MSG_HINT);
 		message->write<uint8_t>(HINT_ATTRIB);
 		message->write<uint8_t>(playerid);

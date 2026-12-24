@@ -665,12 +665,37 @@ int                      g_retry_counter_goal = 0;
 bool                     g_awaiting_number  = false;
 std::vector<uint64_t>    g_number_opts;
 bool                     g_awaiting_attrib  = false;
-int                      g_attrib_count = 0;
+int                      g_attrib_count = 0;        // at least
+int                      g_attrib_max = 0;          // at most
 uint32_t                 g_attrib_avail = 0;
 bool                     g_awaiting_race    = false;
 int                      g_race_count = 0;
 uint64_t                 g_race_avail = 0;
 bool                     g_awaiting_declare = false;
+std::vector<uint64_t>    g_declare_ops;             // which names it accepts, as the core sent it
+bool                     g_declare_refused = false;
+std::vector<Declared>    g_declared;                // announced, not yet shown
+std::vector<uint32_t>    g_start_deck[2][2];        // [seat][tag partner]: Main then Extra. Only this player's is ever read back
+struct Seen { uint32_t code; uint8_t con; uint8_t to; };   // to: seats that were shown it (bit 0, bit 1)
+std::vector<Seen>        g_seen;
+
+// `con` held `code` when the seats in `to` got to see it.
+void NoteSeen(uint32_t code, unsigned con, unsigned to = 3u) {
+    if (!code) return;
+    con &= 1u;
+    for (size_t i = g_seen.size(); i-- > 0; )
+        if (g_seen[i].code == code && g_seen[i].con == con) {
+            to |= g_seen[i].to;
+            g_seen.erase(g_seen.begin() + (long)i);
+            break;
+        }
+    g_seen.push_back({ code, (uint8_t)con, (uint8_t)to });
+}
+void SetStartDeck(int seat, int who, const std::vector<uint32_t>& main, const std::vector<uint32_t>& extra) {
+    std::vector<uint32_t>& d = g_start_deck[seat & 1][who & 1];
+    d = main;
+    d.insert(d.end(), extra.begin(), extra.end());
+}
 
 // ── Card-order prompt (MSG_SORT_CARD) ────────────────────────────────────────
 // The core asks the player to set the order of a group of cards (e.g. cards put
@@ -679,6 +704,7 @@ bool                     g_awaiting_declare = false;
 struct SortCardEntry { uint32_t code; uint8_t controller; uint32_t location; uint32_t sequence; };
 bool                          g_awaiting_sort = false;
 std::vector<SortCardEntry>    g_sort_cards;
+bool                          g_sort_chain = false;      // MSG_SORT_CHAIN
 
 // ── Coin / dice toss results (MSG_TOSS_COIN / MSG_TOSS_DICE) ──────────────────
 // Display-only: the core emits the results and continues. We record them and the
@@ -848,11 +874,15 @@ int                         g_cardsel_min = 1;
 int                         g_cardsel_max = 1;
 std::vector<CardChoice>     g_card_choices;
 std::vector<CardChoice>     g_mat_hold_choices;   // see g_mat_hold
+int                         g_hold_mode = 0;      // and what was asked, for its window to stay up
+bool                        g_hold_unselect = false;
+std::string                 g_hold_hint;
 std::vector<int>            g_card_selected;   // indices the player has clicked
 // SELECT_UNSELECT_CARD (type 26) uses a different, INCREMENTAL response: you send
 // one card index at a time and the core re-prompts. This flag tells the send path
 // to use that format instead of the batch SELECT_CARD format.
 bool                        g_cardsel_unselect = false;
+int                         g_cardsel_wanted = 1;   // unselect: the most cards the script says it takes
 bool                        g_cardsel_finishable = false;
 bool                        g_cardsel_cancelable = false;
 // Bumped each time a NEW SELECT_CARD / SELECT_UNSELECT prompt is opened. The UI
@@ -1961,9 +1991,10 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_option_descs.clear();
     g_last_prompt = Prompt::None;
     g_awaiting_number = false;  g_number_opts.clear();
-    g_awaiting_attrib = false;  g_attrib_count = 0; g_attrib_avail = 0;
+    g_awaiting_attrib = false;  g_attrib_count = 0; g_attrib_max = 0; g_attrib_avail = 0;
     g_awaiting_race   = false;  g_race_count = 0;   g_race_avail = 0;
-    g_awaiting_declare = false;
+    g_awaiting_declare = false; g_declare_ops.clear(); g_declare_refused = false;
+    g_declared.clear();         g_seen.clear();
     g_awaiting_sort = false;    g_sort_cards.clear();
     g_toss_values.clear();      g_toss_gen = 0;
     g_awaiting_cardsel = false;
@@ -2166,6 +2197,8 @@ bool StartDuel(const StartOptions& opts) {
     // consistent. The engine is now the single source of truth for the render.
     duel::EngineReset(opts.no_opponent, p0_main, p0_extra, p1_main, p1_extra, opts.is_test);
     ResetEngineRuntimeState(opts.start_lp);
+    SetStartDeck(0, 0, opts.main_deck, opts.extra_deck);  SetStartDeck(0, 1, opts.tag0_main, opts.tag0_extra);
+    SetStartDeck(1, 0, opts.opp_main, opts.opp_extra);    SetStartDeck(1, 1, opts.tag1_main, opts.tag1_extra);
 
     // REPLAY HOOK: arm a recording of this duel. It only remembers the header;
     // the file is created by the first RecordBuffer in the Process() below.
@@ -2220,6 +2253,8 @@ bool StartGuestDuel(const std::vector<uint32_t>& host_main,
     g_deck_known[1] = !my_main.empty();
     duel::EngineReset(false, host_main, host_extra, my_main, my_extra, false);
     ResetEngineRuntimeState(start_lp);
+    // A tag guest hands over its own deck alone, whichever partner it is.
+    for (int who = 0; who < 2; ++who) { SetStartDeck(0, who, host_main, host_extra); SetStartDeck(1, who, my_main, my_extra); }
     g_net_inbox.clear();
     g_net_response_inbox.clear();
     // REPLAY HOOK: arm a recording of this duel (ignored when this mirror IS a
@@ -3518,7 +3553,7 @@ uint64_t OptionDesc(int i) {
     return g_option_descs[(size_t)i];
 }
 // Caption for the current card-selection prompt (empty if none was given).
-std::string SelectHintText() { return g_select_hint; }
+std::string SelectHintText() { return g_mat_hold ? g_hold_hint : g_select_hint; }
 uint64_t SelectHintDesc() { return g_select_hint_desc; }
 int SelectSummonKind() {
     // HINTMSG_RELEASE 500, F/S/X MATERIAL 511-513, TRIBUTE 531, LMATERIAL 533.
@@ -3584,6 +3619,7 @@ void ChooseNumber(int index) {
 
 bool     AwaitingAttribute()  { return g_awaiting_attrib; }
 int      AttributeCount()     { return g_attrib_count; }
+int      AttributeMax()       { return g_attrib_max; }
 uint32_t AttributeAvailable() { return g_attrib_avail; }
 void AnnounceAttribute(uint32_t mask) {
 #if defined(KAIDAN_HAVE_OCGCORE)
@@ -3619,12 +3655,96 @@ void DeclareCard(uint32_t code) {
     int32_t resp = (int32_t)code;
     EngineSetResponse( &resp, sizeof(resp));
     ELOG("[engine]   ANNOUNCE_CARD -> code %u\n", code);
-    g_awaiting_declare = false;
+    g_awaiting_declare = g_declare_refused = false;
     Process();
 #else
     (void)code;
 #endif
 }
+bool DeclareRefused() { return g_awaiting_declare && g_declare_refused; }
+
+// is_declarable() in the core (playerop.cpp), step for step.
+bool Declarable(uint32_t code) {
+    const Card* c = card_db::Find(code);
+    if (!c) return false;
+    enum : uint64_t {
+        OP_ADD = 0x4000000000000000, OP_SUB = 0x4000000100000000, OP_MUL = 0x4000000200000000, OP_DIV = 0x4000000300000000,
+        OP_AND = 0x4000000400000000, OP_OR = 0x4000000500000000, OP_NEG = 0x4000000600000000, OP_NOT = 0x4000000700000000,
+        OP_BAND = 0x4000000800000000, OP_BOR = 0x4000000900000000, OP_BNOT = 0x4000001000000000, OP_BXOR = 0x4000001100000000,
+        OP_LSHIFT = 0x4000001200000000, OP_RSHIFT = 0x4000001300000000, OP_ALIASES = 0x4000001400000000, OP_TOKENS = 0x4000001500000000,
+        OP_ISCODE = 0x4000010000000000, OP_ISSETCARD = 0x4000010100000000, OP_ISTYPE = 0x4000010200000000, OP_ISRACE = 0x4000010300000000,
+        OP_ISATTR = 0x4000010400000000, OP_GETCODE = 0x4000010500000000, OP_GETTYPE = 0x4000010700000000, OP_GETRACE = 0x4000010800000000,
+        OP_GETATTR = 0x4000010900000000 };
+    int64_t st[260]; int n = 0;                    // the core sends at most 255 steps
+    bool alias = false, token = false;
+    for (uint64_t op : g_declare_ops) {
+        const int64_t top = n > 0 ? st[n - 1] : 0, under = n > 1 ? st[n - 2] : 0;
+        switch (op) {
+            case OP_ADD:    if (n > 1) { st[--n - 1] = (int64_t)((uint64_t)under + (uint64_t)top); } break;
+            case OP_SUB:    if (n > 1) { st[--n - 1] = (int64_t)((uint64_t)under - (uint64_t)top); } break;
+            case OP_MUL:    if (n > 1) { st[--n - 1] = (int64_t)((uint64_t)under * (uint64_t)top); } break;
+            case OP_DIV:    if (n > 1) { st[--n - 1] = top == 0 || top == -1 ? 0 : under / top; } break;
+            case OP_AND:    if (n > 1) { st[--n - 1] = under && top; } break;
+            case OP_OR:     if (n > 1) { st[--n - 1] = under || top; } break;
+            case OP_BAND:   if (n > 1) { st[--n - 1] = under & top; } break;
+            case OP_BOR:    if (n > 1) { st[--n - 1] = under | top; } break;
+            case OP_BXOR:   if (n > 1) { st[--n - 1] = under ^ top; } break;
+            case OP_LSHIFT: if (n > 1) { st[--n - 1] = (int64_t)((uint64_t)under << (top & 63)); } break;
+            case OP_RSHIFT: if (n > 1) { st[--n - 1] = under >> (top & 63); } break;
+            case OP_NEG:    if (n > 0) st[n - 1] = (int64_t)(0 - (uint64_t)top); break;
+            case OP_NOT:    if (n > 0) st[n - 1] = !top; break;
+            case OP_BNOT:   if (n > 0) st[n - 1] = ~top; break;
+            case OP_ISCODE: if (n > 0) st[n - 1] = code == (uint32_t)top; break;
+            case OP_ISTYPE: if (n > 0) st[n - 1] = (int64_t)c->type_raw & top; break;
+            case OP_ISRACE: if (n > 0) st[n - 1] = (int64_t)c->race_raw & top; break;
+            case OP_ISATTR: if (n > 0) st[n - 1] = (int64_t)c->attr_raw & top; break;
+            case OP_ISSETCARD: if (n > 0) {
+                const uint16_t want = (uint16_t)top;
+                bool in = false;
+                for (int i = 0; i < 4; ++i) {
+                    const uint16_t s = (uint16_t)((uint64_t)c->setcode >> (i * 16));
+                    if (s && (s & 0xFFF) == (want & 0xFFF) && (s & 0xF000 & (want & 0xF000)) == (want & 0xF000)) in = true;
+                }
+                st[n - 1] = in;
+            } break;
+            case OP_GETCODE: st[n++] = code; break;
+            case OP_GETTYPE: st[n++] = c->type_raw; break;
+            case OP_GETRACE: st[n++] = c->race_raw; break;
+            case OP_GETATTR: st[n++] = c->attr_raw; break;
+            case OP_ALIASES: alias = true; break;
+            case OP_TOKENS:  token = true; break;
+            default:         st[n++] = (int64_t)op; break;
+        }
+        if (n > 257) return false;
+    }
+    if (!g_declare_ops.empty() && (n != 1 || st[0] == 0)) return false;
+    if (code == 78734254u || code == 13857930u) return true;    // Neo-Spacian Marine Dolphin, Neo-Spacian Twinkle Moss
+    return (alias || !c->alias) && (token || (c->type_raw & (TYPE_MONSTER | TYPE_TOKEN)) != (TYPE_MONSTER | TYPE_TOKEN));
+}
+
+uint32_t AskingCard() {
+    if (g_chain_links.empty()) return 0;
+    if (g_chain_solving > 0) {
+        for (const auto& cl : g_chain_links) if (cl.link == g_chain_solving) return cl.code;
+        return 0;
+    }
+    return g_resolve_called ? 0 : g_chain_links.back().code;    // declared as it is activated
+}
+
+std::vector<SeenCard> SeenCards() {
+    const uint8_t me = (uint8_t)(1u << (LocalSeat() & 1));
+    std::vector<SeenCard> out;
+    for (size_t i = g_seen.size(); i-- > 0; )
+        if (g_seen[i].to & me) out.push_back({ g_seen[i].code, g_seen[i].con });
+    return out;
+}
+std::vector<uint32_t> OwnDeckCards() {
+    std::vector<uint32_t> out;
+    for (uint32_t c : g_start_deck[LocalSeat() & 1][IsTagDuel() ? (TagDuelist() & 1) : 0])
+        if (c && std::find(out.begin(), out.end(), c) == out.end()) out.push_back(c);
+    return out;
+}
+std::vector<Declared> TakeDeclared() { std::vector<Declared> v; v.swap(g_declared); return v; }
 
 // ── Card-order prompt (MSG_SORT_CARD) ────────────────────────────────────────
 bool     AwaitingSort()    { return g_awaiting_sort; }
@@ -3633,6 +3753,8 @@ uint32_t SortCardCode(int i) {
     if (i < 0 || i >= (int)g_sort_cards.size()) return 0;
     return g_sort_cards[(size_t)i].code;
 }
+uint32_t SortCardSequence(int i) { return i < 0 || i >= (int)g_sort_cards.size() ? 0 : g_sort_cards[(size_t)i].sequence; }
+bool     SortIsChain() { return g_sort_chain; }
 // order[i] = the destination rank (0-based) for the i-th presented card. Must be a
 // permutation of 0..count-1. Pass an empty vector to keep the current order.
 void ChooseSortOrder(const std::vector<int>& order) {
@@ -3833,10 +3955,12 @@ int  ConsoleErrorCount() { return g_console_errors; }
 // ── Card-selection accessors / actions ───────────────────────────────────────
 bool AwaitingCardSelect() { return g_awaiting_cardsel; }
 const std::vector<CardChoice>& CardChoices() { return g_card_choices; }
+// The kind of selection waiting, or the one just answered while its picks are held in sight.
+static int SelMode() { return g_mat_hold ? g_hold_mode : g_awaiting_cardsel ? (int)g_cardsel_mode : -1; }
 int  CardSelectMin() { return g_cardsel_min; }
 int  CardSelectMax() { return g_cardsel_max; }
 int  CardSelectSumTarget() {
-    return (g_awaiting_cardsel && g_cardsel_mode == SELMODE_SUM) ? (int)g_sum_acc : -1;
+    return SelMode() == SELMODE_SUM ? (int)g_sum_acc : -1;
 }
 bool CardSelectIsCounter() {
     return g_awaiting_cardsel && g_cardsel_mode == SELMODE_COUNTER;
@@ -3959,6 +4083,44 @@ static int SumOpMin(const CardChoice& c) {
     int o1 = c.weight, o2 = c.weight2;
     return (o2 > 0 && o1 > o2) ? o2 : o1;
 }
+#endif
+
+bool CardSelectOneByOne() { return g_mat_hold ? g_hold_unselect : g_awaiting_cardsel && g_cardsel_unselect; }
+int  CardSelectWanted() { return CardSelectOneByOne() ? g_cardsel_wanted : g_cardsel_max; }
+bool CardSelectIsTribute() { return SelMode() == SELMODE_TRIBUTE; }
+// Each card picked, those of the held prompt included.
+template <class F> static void EachPicked(F&& f) {
+    if (g_mat_hold) { for (auto& c : g_mat_hold_choices) if (c.selected) f(c); return; }
+    for (auto& c : g_card_choices)
+        if (g_cardsel_unselect ? c.selected : std::find(g_card_selected.begin(), g_card_selected.end(), c.index) != g_card_selected.end()) f(c);
+}
+int  CardSelectProgress() {
+    if (SelMode() < 0) return 0;
+    const bool worth = CardSelectIsTribute();
+    int n = 0;
+    EachPicked([&](const CardChoice& c) { n += worth && c.weight > 0 ? c.weight : 1; });
+    return n;
+}
+int  CardSelectSumPicked() {
+    // A card may count as either of two values: read the picks as the target when they can
+    // make it, else by their first value.
+    std::vector<int> sums(1, 0);
+    int first = 0;
+    auto add = [&](const CardChoice& c) {
+        const int v = c.weight > 0 ? c.weight : 1;
+        first += v;
+        const size_t n = sums.size();
+        if (c.weight2 > 0 && c.weight2 != v && n <= 256)
+            for (size_t i = 0; i < n; ++i) sums.push_back(sums[i] + c.weight2);
+        for (size_t i = 0; i < n; ++i) sums[i] += v;
+    };
+    for (auto& c : g_sum_must) add(c);
+    EachPicked(add);
+    for (int t : sums) if (t == (int)g_sum_acc) return t;
+    return first;
+}
+
+#if defined(KAIDAN_HAVE_OCGCORE)
 // Is there a subset of `vals` (from idx) whose min-values sum S lands in [lo,hi]?
 // Used to decide whether a partial pick can still be completed WITHOUT waste — the
 // [lo,hi] window is exactly "enough to reach the target, but not so much that the
@@ -4361,6 +4523,7 @@ bool MaterialHoldAt(uint8_t location, uint32_t sequence, uint8_t controller) {
 #if defined(KAIDAN_HAVE_OCGCORE)
 static void SendCardSelection() {
     uint8_t buf[512]; int bp = 0;
+    g_hold_mode = (int)g_cardsel_mode; g_hold_unselect = g_cardsel_unselect; g_hold_hint = g_select_hint;
     auto put32 = [&](uint32_t v){
         if (bp + 4 <= (int)sizeof(buf)) { std::memcpy(buf+bp, &v, 4); bp += 4; }
     };
@@ -5590,6 +5753,17 @@ void Process() {
                         g_select_hint_desc = hdesc;
                         ELOG("[engine]     HINT SELECTMSG desc=%llu -> \"%s\"\n",
                              (unsigned long long)hdesc, txt.c_str());
+                    } else if (htype >= 6 && htype <= 9) {
+                        // HINT_RACE, HINT_ATTRIB, HINT_CODE, HINT_NUMBER: what a player
+                        // just declared. Both sides are told. The caption it was asked
+                        // with says whether a number was a Level, and is used up.
+                        static const Declared::Kind kKind[4] = { Declared::Type, Declared::Attribute, Declared::Name, Declared::Number };
+                        Declared dd{ kKind[htype - 6], (int)(hpl & 1), hdesc };
+                        if (dd.kind == Declared::Number && g_select_hint_desc == 567) dd.kind = Declared::Level;
+                        if (g_declared.size() < 8) g_declared.push_back(dd);
+                        g_select_hint.clear(); g_select_hint_desc = 0;
+                        HoldFor(0.55f);
+                        ELOG("[engine]     HINT DECLARED p%d kind=%d value=%llu\n", dd.seat, (int)dd.kind, (unsigned long long)dd.value);
                     } else if (htype == HINT_ZONE) {
                         // Kaidan custom: a script asking for a zone animation.
                         // Cosmetic only — see ZONEFX_* in constant.lua.
@@ -5625,6 +5799,13 @@ void Process() {
                         g_deck_top_code[pcon & 1] = 0;
                     uint32_t cpos      = pr.u32();
                     uint32_t reason    = (pr.remaining() >= 4) ? pr.u32() : 0;
+                    // Everyone sees a card that lands face-up, in a Graveyard or under a
+                    // monster. The hand, the Deck and anything face-down tell nobody.
+                    if (cloc && !(cloc & (LOCATION_HAND | LOCATION_DECK)) &&
+                        ((cloc & (LOCATION_GRAVE | 0x80)) || (cpos & 0x05u))) {
+                        NoteSeen(code, ccon);
+                        if ((pcon & 1) != (ccon & 1) && ploc) NoteSeen(code, pcon);
+                    }
 
                     // ── Prune stale equip / target links ─────────────────────
                     // A card leaving its zone ends any link naming that zone, and the
@@ -5848,15 +6029,17 @@ void Process() {
                     ELOG("[engine]     POS_CHANGE: card %u con%u %02X[seq%u] pos %u->%u\n",
                          code, con, loc, seq, ppos, cpos);
                     duel::EngineSetPosition(con & 1, loc, (int)seq, (int)cpos);
-                    HoldFor((ppos & 0x0Au) && (cpos & 0x05u) ? std::max(g_holds.turn, g_holds.flip) : g_holds.turn);
+                    if (cpos & 0x05u) NoteSeen(code, con);
+                    HoldFor((ppos & 0x0Au) && (cpos & 0x05u) ? (loc & 0x7F) == LOCATION_SZONE ? g_holds.unset : std::max(g_holds.turn, g_holds.flip) : g_holds.turn);
                 } else if (type == MSG_FLIPSUMMONING) {
                     // A monster is being Flip Summoned. Payload: code(4) +
                     // loc_info(con(1),loc(1),seq(4),pos(4)) = 14 bytes. The core sends
                     // NO POS_CHANGE for a flip, so we capture the target here and turn
                     // it face-up when FLIPSUMMONED confirms below (SFX fires separately
                     // in the audio pass).
-                    (void)pr.u32();               // code
+                    const uint32_t flip_code = pr.u32();
                     g_flip_con = pr.u8();
+                    NoteSeen(flip_code, g_flip_con);
                     g_flip_loc = pr.u8();
                     g_flip_seq = pr.u32();
                     (void)pr.u32();               // pos (flip → face-up attack by rule)
@@ -6385,6 +6568,7 @@ void Process() {
                     cl.desc = desc;   // effect text id — drives the previewer highlight
                     cl.act_flags = aflags;
                     g_chain_links.push_back(cl);
+                    NoteSeen(code, con);
                     if (link <= 1) g_resolve_called = false;
                     if (g_chain_card_pace) g_pace_dur = std::max(g_pace_dur, ChainCardHold((int)link));
                     // A Set spell/trap being activated flips face-up. The core may
@@ -6766,16 +6950,19 @@ void Process() {
                     }
                 } else if (type == MSG_ANNOUNCE_ATTRIB) {
                     // Pick `count` attributes from a bitmask. Layout:
-                    //   player(1), count(1), available(4). Response = u32 bitmask.
+                    //   player(1), count(1), available(4), and for a range the most
+                    //   that may be picked(1). Response = u32 bitmask.
                     uint8_t  aplayer = pr.u8();
                     uint8_t  acount  = pr.u8();
                     uint32_t avail   = pr.u32();
+                    const uint8_t amax = pr.done() ? acount : pr.u8();
                     if (PromptIsLocal(aplayer)) {
                         g_awaiting_attrib = true;
                         g_attrib_count = acount;
+                        g_attrib_max = amax;
                         g_attrib_avail = avail;
                         g_last_prompt = Prompt::Attrib;
-                        ELOG("[engine]   ANNOUNCE_ATTRIB count=%u avail=0x%X\n", acount, avail);
+                        ELOG("[engine]   ANNOUNCE_ATTRIB count=%u-%u avail=0x%X\n", acount, amax, avail);
                     } else if (PromptIsAuto(aplayer)) {
                         uint32_t pick = 0; int got = 0;
                         for (int b = 0; b < 32 && got < acount; ++b)
@@ -6806,13 +6993,15 @@ void Process() {
                     }
                 } else if (type == MSG_ANNOUNCE_CARD) {
                     // Declare a card by name. Layout: player(1), count(1), count×opcode(8).
-                    // The opcodes are a filter we don't evaluate client-side; the core
-                    // validates the chosen code and replies MSG_RETRY if it's illegal.
+                    // The opcodes say which names are allowed: Declarable() reads them for
+                    // the list, and the core still has the last word (MSG_RETRY).
                     uint8_t  aplayer = pr.u8();
                     uint8_t  acount  = pr.u8();
-                    for (uint8_t k = 0; k < acount; ++k) pr.u64();   // skip the filter
+                    g_declare_ops.clear();
+                    for (uint8_t k = 0; k < acount; ++k) g_declare_ops.push_back(pr.u64());
                     if (PromptIsLocal(aplayer)) {
                         g_awaiting_declare = true;
+                        g_declare_refused = false;
                         g_last_prompt = Prompt::Declare;
                         ELOG("[engine]   ANNOUNCE_CARD -> awaiting player declare\n");
                     } else if (PromptIsAuto(aplayer)) {
@@ -6839,7 +7028,7 @@ void Process() {
                         case Prompt::Number:  g_awaiting_number  = true; break;
                         case Prompt::Attrib:  g_awaiting_attrib  = true; break;
                         case Prompt::Race:    g_awaiting_race    = true; break;
-                        case Prompt::Declare: g_awaiting_declare = true; break;
+                        case Prompt::Declare: g_awaiting_declare = g_declare_refused = true; break;
                         case Prompt::Sort:    g_awaiting_sort    = true; break;
                         case Prompt::CardSel: RestoreCardSelFromRetry();  break;
                         default: break;
@@ -6903,6 +7092,7 @@ void Process() {
                     uint8_t  splayer = pr.u8();
                     uint32_t scount  = pr.u32();
                     g_sort_cards.clear();
+                    g_sort_chain = type == MSG_SORT_CHAIN;
                     uint32_t maxfit = (uint32_t)(pr.remaining() / 13);   // 4+1+4+4
                     if (scount > maxfit) scount = maxfit;
                     for (uint32_t k = 0; k < scount; ++k) {
@@ -7055,7 +7245,7 @@ void Process() {
                     uint8_t  finishable   = pr.u8();
                     uint8_t  cancelable   = pr.u8();
                     uint32_t umin = pr.u32();
-                    uint32_t umax = pr.u32(); (void)umax;
+                    uint32_t umax = pr.u32();
                     uint32_t sel_count = pr.u32();
                     {
                         uint32_t maxfit = (uint32_t)(pr.remaining() / 14);
@@ -7094,6 +7284,7 @@ void Process() {
                     }
                     g_cardsel_min = (int)umin;
                     g_cardsel_max = 1;            // we send one pick per prompt
+                    g_cardsel_wanted = (int)umax;
                     g_cardsel_unselect = true;
                     g_cardsel_finishable = (finishable != 0);
                     g_cardsel_cancelable = (cancelable != 0);
@@ -7557,6 +7748,7 @@ void Process() {
                         uint32_t code = pr.u32();
                         (void)pr.u8(); (void)pr.u8(); (void)pr.u32();   // con, loc, seq
                         if (code) g_reveal_codes.push_back(code);
+                        NoteSeen(code, rvplayer);
                     }
                     g_reveal_con = (uint8_t)(rvplayer & 1);
                     g_reveal_loc = (type == MSG_CONFIRM_EXTRATOP) ? 0x40 : 0x01;
@@ -7594,6 +7786,9 @@ void Process() {
                         uint32_t tseq = pr.u32();
                         if (!code) continue;
                         uint8_t base = tloc & 0x7F;
+                        // Shown to one player, who may be the one holding it: a look at
+                        // your own cards tells the other side nothing.
+                        NoteSeen(code, tcon, (rvplayer < 2 ? 1u << rvplayer : 3u) | (1u << (tcon & 1)));
                         // A card revealed from the hand is public from then on.
                         if (base == LOCATION_HAND)
                             duel::EngineMarkHandPublic((int)(tcon & 1), (int)tseq);
@@ -7666,6 +7861,7 @@ void Process() {
                     uint32_t dtcode = pr.u32();
                     (void)pr.u32();                 // position
                     g_deck_top_code[dtplayer & 1] = dtcode;
+                    NoteSeen(dtcode, dtplayer);
                     ELOG("[engine]     DECK_TOP: player %u code=%u\n", dtplayer, dtcode);
                 } else if (type == MSG_REVERSE_DECK) {
                     // Every deck flips face-up / face-down (Convulsion of Nature on

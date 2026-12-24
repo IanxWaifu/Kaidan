@@ -356,6 +356,10 @@ int EngineRemoveAt(int player, int location, int sequence, uint32_t card_id) {
         case ELOC_REMOVED:rm_first(b.banish); break;
         case ELOC_DECK:   rm_first(b.deck);   break;
         case ELOC_EXTRA:  rm_first(b.extra);  break;
+        case 0:
+            // Just created (a Token): it was nowhere before. The scan below would
+            // take another Token with the same passcode off the field instead.
+            break;
         default:
             // Unknown previous location: fall back to a code scan as a safety net.
             EngineRemoveFromZones(player, card_id);

@@ -2825,7 +2825,7 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
     x += ban_w + g;
     ImGui::SetCursorScreenPos(ImVec2(x, row_y));
     if (skin::DpButton("##newdeck", "+ NEW DECK", new_w, fh, false)) {
-        newdeck_open_ = true;
+        newdeck_open_ = newdeck_focus_ = true;
         newdeck_name_[0] = '\0';
     }
 
@@ -2963,10 +2963,12 @@ void ScreenDeckEditor::RenderDeckToolbar(float w) {
         if (nw < S(80.0f)) nw = S(80.0f);
 
         ImGui::SetCursorScreenPos(ImVec2(n0.x + pad, ny));
+        if (newdeck_focus_) { ImGui::SetKeyboardFocusHere(); newdeck_focus_ = false; }
         const bool entered = skin::DpTextField("##newdeckname", newdeck_name_,
                                                sizeof(newdeck_name_), nw, fh,
                                                ImGuiInputTextFlags_EnterReturnsTrue,
                                                "Untitled Deck");
+        if (entered) { enter_taken_ = true; newdeck_focus_ = !can_create; }      // no name yet, or taken: stay in the box
         ImGui::SetCursorScreenPos(ImVec2(n0.x + pad + nw + g, ny));
         bool confirm = false;
         if (can_create) {
@@ -4400,11 +4402,13 @@ void ScreenDeckEditor::Render(App& app) {
             skin::DpModalLabel(bw, "DECK NAME");
             // Enter confirms, the same as Rename — it used to confirm one of the
             // two and not the other (round 210 audit).
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
             const bool entered = skin::DpTextField("##saveas_name", saveas_name_,
                                                    sizeof(saveas_name_), bw, skin::DpFieldH(),
                                                    ImGuiInputTextFlags_EnterReturnsTrue);
             ImGui::Dummy(ImVec2(bw, S(4.0f)));
             const int r = skin::DpModalFoot(bw, "CANCEL", "SAVE");
+            if (entered) enter_taken_ = true;
             if (r == 1 || entered) {
                 if (std::strlen(saveas_name_) > 0) SaveCurrentAs(saveas_name_);
                 skin::DpModalClose(show_saveas_dialog_);
@@ -4421,11 +4425,13 @@ void ScreenDeckEditor::Render(App& app) {
             skin::DpRule(bw);
             ImGui::Dummy(ImVec2(bw, S(2.0f)));
             skin::DpModalLabel(bw, "NEW NAME");
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
             const bool entered = skin::DpTextField("##rename_name", rename_buf_,
                                                    sizeof(rename_buf_), bw, skin::DpFieldH(),
                                                    ImGuiInputTextFlags_EnterReturnsTrue);
             ImGui::Dummy(ImVec2(bw, S(4.0f)));
             const int r = skin::DpModalFoot(bw, "CANCEL", "RENAME");
+            if (entered) enter_taken_ = true;
             if (r == 1 || entered) {
                 if (std::strlen(rename_buf_) > 0) RenameCurrent(rename_buf_);
                 skin::DpModalClose(show_rename_dialog_);
@@ -4442,12 +4448,14 @@ void ScreenDeckEditor::Render(App& app) {
             skin::DpRule(bw);
             ImGui::Dummy(ImVec2(bw, S(2.0f)));
             skin::DpModalLabel(bw, "SHARE CODE");
+            if (ImGui::IsWindowAppearing() && !import_code_[0]) ImGui::SetKeyboardFocusHere();
             const bool entered = skin::DpTextField("##import_code", import_code_,
                                                    sizeof(import_code_), bw, skin::DpFieldH(),
                                                    ImGuiInputTextFlags_EnterReturnsTrue,
                                                    "Paste a code that starts with KD1");
             ImGui::Dummy(ImVec2(bw, S(4.0f)));
             skin::DpModalLabel(bw, "SAVE AS");
+            if (ImGui::IsWindowAppearing() && import_code_[0]) ImGui::SetKeyboardFocusHere();   // the code came from the clipboard
             skin::DpTextField("##import_name", import_name_, sizeof(import_name_),
                               bw, skin::DpFieldH(), 0, "Imported Deck");
             if (!import_err_.empty()) {
@@ -4460,6 +4468,7 @@ void ScreenDeckEditor::Render(App& app) {
             }
             ImGui::Dummy(ImVec2(bw, S(4.0f)));
             const int r = skin::DpModalFoot(bw, "CANCEL", "IMPORT");
+            if (entered) enter_taken_ = true;
             if (r == 1 || entered) {
                 ImportShareCode();          // closes the box itself on success
             } else if (r == -1) skin::DpModalClose(show_import_dialog_);

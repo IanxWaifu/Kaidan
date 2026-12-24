@@ -1599,7 +1599,7 @@ static std::vector<FaceFlip> g_face_flips;
 // The full animation (settings::CardAnim::FlipUp) stands clear of the table, so it is
 // drawn over every zone: queued by the cells, drawn once they are all down.
 static float TurnEase(float x) { x = std::min(1.0f, std::max(0.0f, x)); return x * x * (3.0f - 2.0f * x); }
-static const float kFlipUpDur = 0.94f;
+static const float kFlipUpDur = 0.94f, kUnsetDur = 0.62f;       // a monster; a Set Spell or Trap, whose effect is waiting for it
 struct FlipDraw { dfx::FlipView v; uint32_t id; int foil; bool flip180, peek, over = false; };     // over: above the piles' numbers too
 static std::vector<FlipDraw> g_flip_draws;
 // The Deck's top card as it turns over on the pile (seen < 0: nothing shown yet, so take it as it stands).
@@ -2394,8 +2394,6 @@ void ScreenDuel::OnEnter() {
     hand_hover_slot_new_[0] = hand_hover_slot_new_[1] = -1;
     // Reset effect/chain prompt.
     effect_prompt_ = false;
-    effect_prompt_chain_ = false;
-    effect_choosing_ = false;
     lmb_hold_ = 0.0f;
     lmb_release_required_ = false;
     effchoice_open_ = false;
@@ -3615,7 +3613,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                                hold(settings::CardAnim::Revive, (kRiseDur + 0.50f) / sp), hold(settings::CardAnim::Unbanish, 0.80f / sp + 0.10f),
                                hold(settings::CardAnim::LifeGain, dfx::kLifeFly / sp + 0.30f), settings::CardAnimOn(settings::CardAnim::BoardWipe),
                                // The damage comes with the blow, not after it; one that has to go through a monster first gets there later.
-                               !atk_swing_on_ ? 0.0f : MayKillSet() || (g_kill && g_through) ? kKillWait - 0.09f : g_kill ? kKillWait - 0.19f : 0.0f, true, 1.0f / sp, hold(settings::CardAnim::Milled, 1.0f / sp) });
+                               !atk_swing_on_ ? 0.0f : MayKillSet() || (g_kill && g_through) ? kKillWait - 0.09f : g_kill ? kKillWait - 0.19f : 0.0f, true, 1.0f / sp, hold(settings::CardAnim::Milled, 1.0f / sp),
+                               hold(settings::CardAnim::FlipUp, kUnsetDur * dfx::kFlipLand / sp) });       // its effect starts as it touches down
     }
     UpdateAttackSwing();
     // Roll the hand-card blocker: this frame starts collecting, and every zone
@@ -3789,7 +3788,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             select_grouped_ = has_pile || distinct >= 2;
         }
     } else {
-        select_grouped_ = false;
+        if (!engine::MaterialHoldActive()) select_grouped_ = false;
         if (browse_active_ && browse_select_) {
             // Selection finished (or cancelled) → close the picker.
             browse_active_ = false;
@@ -4934,7 +4933,11 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 }
             }
         }
-        if (mat)
+        // Its lines are printed on it: for the last blow's wave to move them with the
+        // cards, it has to be more than one flat piece.
+        if (mat && (g_kill || dfx::QuakeOn()))
+            dfx::TableImage(dl, mat, ImVec2(mat_x, mat_y), ImVec2(mat_x+mat_w, mat_y+mat_h));
+        else if (mat)
             dl->AddImage(mat, ImVec2(mat_x, mat_y), ImVec2(mat_x+mat_w, mat_y+mat_h));
         else
             dl->AddRectFilled(ImVec2(mat_x,mat_y), ImVec2(mat_x+mat_w,mat_y+mat_h),
@@ -6071,6 +6074,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     const float mcy = (a.y + z.y) * 0.5f + md * mh, mhh = mh * 0.5f * ms;
                     const ImVec2 kn = dfx::KnockAt(mkey);
                     a = ImVec2(mcx - mhw + kn.x, mcy - mhh + kn.y); z = ImVec2(mcx + mhw + kn.x, mcy + mhh + kn.y);
+                    if (dfx::HoverRise(mkey) > 0.0f) { draw_mn = a; draw_mx = z; }      // hovering, its rims go up with it
                 }
             }
             // Remember this card's on-screen center so animations can source from
@@ -6645,7 +6649,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     if (zf.frame == fc - 1 && zf.id == c.id && !zf.face_up && c.face_up) {
                         FaceFlip nf{ zk };
                         nf.posed = settings::CardAnimOn(settings::CardAnim::FlipUp) && (in_mzone || (eff_loc & 0x7F) == 0x08);
-                        nf.dur   = nf.posed ? kFlipUpDur / settings::CardSpeedScale() : kFaceFlipDur;
+                        nf.dur   = nf.posed ? (in_mzone ? kFlipUpDur : kUnsetDur) / settings::CardSpeedScale() : kFaceFlipDur;
                         nf.peek  = zf.peek;
                         nf.turns = zf.defense != sideways;             // a Flip Summon stands up as it turns over
                         g_face_flips.erase(std::remove_if(g_face_flips.begin(), g_face_flips.end(), [&](const FaceFlip& f) { return f.key == zk; }), g_face_flips.end());
@@ -7202,7 +7206,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     // side of the mat and read as a mistake rather than a mirror.
                     const bool meta_flip = ((int)(controller & 1) != me);
                     float bx = (mn.x + mx.x) * 0.5f - total * 0.5f;
-                    const float rise = dfx::HoverRise(mkey) * (mx.y - mn.y);     // hovering, they go up with it
+                    const float rise = std::floor(dfx::HoverRest(mkey) * (mx.y - mn.y) + 0.5f);     // hovering, they go up with it, by whole pixels, and stay put there
                     float by = (meta_flip ? (mn.y + S(3.f))
                                           : (mx.y - aSz.y - S(3.f))) - rise;
                     const float dark = dfx::MomentsOn() ? dfx::MomentAge(dfx::Moment::Ambush, mkey) : -1.0f;
@@ -8112,25 +8116,41 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         }
         // Nothing stands on the zone until the first card has landed there.
         const bool stands = (count > 0 || waiting > 0) && pn >= 0.5f;
-        if (stands && !g_pv_on) {   // Top-Down: subtle offset layers.
-            int layers = 1 + (int)(pn / 6.0f);
-            if (layers > 9) layers = 9;
-            float step = S(0.9f);
-            float vdir = (browse_player == foe) ? -1.0f : 1.0f;   // you: layers below → tower up
-            for (int L = layers; L >= 1; --L) {
-                float off = step * (float)L;
-                const float ljx = jx * (1.0f - (float)L / (float)(layers + 1));
-                ImVec2 lmn(mn.x + ljx, mn.y + vdir*off), lmx(mx.x + ljx, mx.y + vdir*off);
-                dl->AddRectFilled(ImVec2(lmn.x+S(2),lmn.y+S(2)),
-                                  ImVec2(lmx.x-S(2),lmx.y-S(2)),
-                                  theme::U32(0x16101F), S(2.0f));
-                dl->AddRect(lmn, lmx, theme::U32(theme::HEX_BORDER_LIT, 0.6f),
-                            S(2.0f), 0, S(1.2f));
-            }
+        // Cards still FLYING into this pile are already counted in v (the state
+        // updates the instant the engine moves them), so while they're airborne
+        // the visible top must be the card UNDERNEATH them — not a blank face.
+        // (Blanking the whole face made every card already in the pile "flicker
+        // away" the moment anything new was sent there, until the flight landed.)
+        int inbound = 0;
+        for (auto& mv : move_anims_)
+            if (!mv.under &&                      // deck-bottom tucks don't land on top
+                mv.dst_loc == (uint8_t)browse_loc &&
+                mv.dst_con == (uint8_t)browse_player && mv.t < mv.dur)
+                ++inbound;
+        const int top_idx = count - 1 - inbound;        // top card that has actually landed
+        // Its sides are the sides of its cards (see ui::CardEdge).
+        int side_w = 0, side_h = 0;
+        const bool side_face = top_idx >= 0 && v[(size_t)top_idx].face_up && v[(size_t)top_idx].id != 0;
+        ImTextureID side_tex = !stands ? (ImTextureID)0 : side_face ? CardArt(mx.y - mn.y, v[(size_t)top_idx].id, &side_w, &side_h) : CardBack(mx.y - mn.y, &side_w, &side_h);
+        if (side_w <= 0 || side_h <= 0) side_tex = (ImTextureID)0;
+        auto foot_of = [&](const ImVec2& a, const ImVec2& b, const ImVec2& c, const ImVec2& d, float dy) {     // the dark round it where it stands on the mat
+            const float cx = (a.x + b.x + c.x + d.x) * 0.25f, cy = (a.y + b.y + c.y + d.y) * 0.25f, g = S(5.0f), k = 1.0f + 2.0f * g / std::max(1.0f, mx.x - mn.x), k2 = 1.0f + 2.0f * g / std::max(1.0f, mx.y - mn.y);
+            const ImVec2 q[4] = { ImVec2(cx + (a.x - cx) * k, cy + (a.y - cy) * k2 + dy), ImVec2(cx + (b.x - cx) * k, cy + (b.y - cy) * k2 + dy), ImVec2(cx + (c.x - cx) * k, cy + (c.y - cy) * k2 + dy), ImVec2(cx + (d.x - cx) * k, cy + (d.y - cy) * k2 + dy) };
+            dfx::DropShadow(dl, q, 0.0f, S(1.0f), g, 0.80f * std::min(1.0f, pn / 6.0f));
+        };
+        static const ImVec2 kPileUV[4] = { ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1) };
+        if (stands && !g_pv_on) {   // Top-Down: a little of its sides.
+            const int layers = std::min(9, 1 + (int)(pn / 6.0f));
+            const float step = S(0.9f), vdir = (browse_player == foe) ? -1.0f : 1.0f;   // you: layers below → tower up
+            const float fit = side_tex ? std::min((mx.x - mn.x) / (float)side_w, (mx.y - mn.y) / (float)side_h) : 0.0f;
+            const float hw = side_tex ? (float)side_w * fit * 0.5f : (mx.x - mn.x) * 0.5f, hh = side_tex ? (float)side_h * fit * 0.5f : (mx.y - mn.y) * 0.5f;
+            foot_of(ImVec2(mn.x, mn.y), ImVec2(mx.x, mn.y), ImVec2(mx.x, mx.y), ImVec2(mn.x, mx.y), vdir * step * (float)layers);
+            const float x = (mn.x + mx.x) * 0.5f + jx, y = (mn.y + mx.y) * 0.5f;
+            const ImVec2 q[4] = { ImVec2(x - hw, y - hh), ImVec2(x + hw, y - hh), ImVec2(x + hw, y + hh), ImVec2(x - hw, y + hh) };
+            ui::PileSides(dl, side_tex, kPileUV, q, ImVec2(-jx, vdir * step * (float)layers), pn);
         } else if (stands && g_pv_on) {
             // 3D: the pile rises off the mat as a TOWER — taller with more cards, like
-            // EdoPro's deck/extra. Draw card-back-coloured slabs stepping UP from the
-            // mat to the peak, then lift the zone quad so the TOP card / background /
+            // EdoPro's deck/extra. Draw its sides from the mat to the peak, and lift the zone quad so the TOP card / background /
             // rim (drawn below) sit at the peak. The next zone's zoneRect resets
             // g_pv_q, so no restore is needed here.
             float zh   = g_pv_q[3].y - g_pv_q[0].y;                 // card height at this depth
@@ -8143,27 +8163,16 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             // Top-Down's offset layers above are a different illusion and are
             // already subtle enough.
             //
-            // This one number is the whole tower: the slab spacing is derived from
-            // it (t * lift below), and so is the outward lean (lift * 0.30), so the
-            // pile gets shorter without the lean or the slab spacing needing their
-            // own adjustment to stay in proportion.
+            // This one number is the whole tower: the outward lean is derived from it.
             float lift = zh * 0.31f * frac;     // 40 cards stand as tall as they did
             // Lean the tower outward from the mat's centerline: piles left of center
             // rise up-and-left, piles right of center up-and-right (a tiny fraction).
             float pcx  = (mn.x + mx.x) * 0.5f;
             float mcx  = mat_x + mat_w * 0.5f;
             float leanx = (pcx < mcx ? -1.0f : 1.0f) * lift * 0.30f;
-            // One slab per two and a half cards, so the layers can be counted down.
-            int   slabs = std::clamp((int)std::ceil(pn / 2.5f), 1, 24);
-            for (int L = 1; L <= slabs; ++L) {
-                float t  = (float)L / (float)(slabs + 1);
-                float f  = lift * t, gx = (leanx + jx) * t;
-                ImVec2 q0(g_pv_q[0].x+gx, g_pv_q[0].y-f), q1(g_pv_q[1].x+gx, g_pv_q[1].y-f),
-                       q2(g_pv_q[2].x+gx, g_pv_q[2].y-f), q3(g_pv_q[3].x+gx, g_pv_q[3].y-f);
-                dl->AddQuadFilled(q0, q1, q2, q3, theme::U32(0x16101F));
-                dl->AddQuad(q0, q1, q2, q3, theme::U32(theme::HEX_BORDER_LIT, 0.6f), S(1.2f));
-            }
+            foot_of(g_pv_q[0], g_pv_q[1], g_pv_q[2], g_pv_q[3], 0.0f);
             for (int i = 0; i < 4; ++i) { g_pv_q[i].x += leanx + jx; g_pv_q[i].y -= lift; }  // peak
+            ui::PileSides(dl, side_tex, kPileUV, g_pv_q, ImVec2(-(leanx + jx), lift), pn);
         }
 
         // ── Top of the pile (the interactive face) ───────────────────────────
@@ -8182,18 +8191,6 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         if (!g_pv_on)
             dl->AddRectFilled(ImVec2(mn.x+S(2),mn.y+S(2)), ImVec2(mx.x-S(2),mx.y-S(2)),
                               theme::U32(theme::HEX_DEEP), S(2.0f));
-        // Cards still FLYING into this pile are already counted in v (the state
-        // updates the instant the engine moves them), so while they're airborne
-        // the visible top must be the card UNDERNEATH them — not a blank face.
-        // (Blanking the whole face made every card already in the pile "flicker
-        // away" the moment anything new was sent there, until the flight landed.)
-        int inbound = 0;
-        for (auto& mv : move_anims_)
-            if (!mv.under &&                      // deck-bottom tucks don't land on top
-                mv.dst_loc == (uint8_t)browse_loc &&
-                mv.dst_con == (uint8_t)browse_player && mv.t < mv.dur)
-                ++inbound;
-        int top_idx = count - 1 - inbound;        // top card that has actually landed
         if (count > 0 && top_idx >= 0) {
             // Card fills the WHOLE zone rect — no inset. Cards in hand draw into
             // their full slot, so insetting here by S(2) made every field/pile
@@ -10847,10 +10844,12 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
     dfx::DrawSpends(dl, std::min(ImGui::GetIO().DeltaTime, 0.05f));
     dfx::DrawWells(dl, g_entry_hold ? 0.0f : std::min(ImGui::GetIO().DeltaTime, 0.1f));     // the same clock as the flights
     for (auto& m : move_anims_) if (!m.under &&  (m.dst_loc & 0x80)) draw_one_move(m);
-    for (auto& m : move_anims_) if (!m.under && !(m.dst_loc & 0x80)) draw_one_move(m);
+    // Coming out of a Graveyard one after another, the next is under the one before it.
+    for (size_t i = move_anims_.size(); i-- > 0; ) if (move_anims_[i].rise && move_anims_[i].t < 0.0f) draw_one_move(move_anims_[i]);
+    for (auto& m : move_anims_) if (!m.under && !(m.dst_loc & 0x80) && !(m.rise && m.t < 0.0f)) draw_one_move(m);
     // ── Off a Deck ───────────────────────────────────────────────────────────
-    // Each is lifted off the top, turned over in the air and laid on its pile, bowed out toward
-    // the middle of the board. Before it stands on edge it is under the one ahead of it, after that over.
+    // Each is lifted off the top and turned over right there, above the Deck, then goes straight
+    // to its pile. Before it stands on edge it is under the one ahead of it, after that over.
     {
         static std::vector<const MoveAnim*> run;
         run.clear();
@@ -10863,14 +10862,11 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             const ImVec2 *s = g_pile_top_q[PileTopIx(m.src_loc)][m.src_con], *d = g_pile_top_q[PileTopIx(m.dst_loc)][m.dst_con & 1];
             const uint32_t h = (m.id * 2654435761u) ^ (uint32_t)(m.sy * 7.0f) ^ ((uint32_t)m.src_con << 9);
             const float vary = (float)((h >> 8) & 255u) / 255.0f - 0.5f;          // no two quite alike
-            const float go = TurnEase((u - 0.06f) / 0.90f), side = (s[0].x + s[2].x) * 0.5f < mat_x + mat_w * 0.5f ? 1.0f : -1.0f;
-            const float bow = side * (0.46f + 0.16f * vary) * std::sin(go * 3.14159265f);
+            const float go = m.face_up && !m.shown ? TurnEase((u - 0.34f) / 0.62f) : TurnEase((u - 0.06f) / 0.90f);
             dfx::FlipView v;
             for (int k = 0; k < 4; ++k) v.q[k] = ImVec2(s[k].x + (d[k].x - s[k].x) * go, s[k].y + (d[k].y - s[k].y) * go);
-            const ImVec2 top(v.q[1].x - v.q[0].x, v.q[1].y - v.q[0].y), low(v.q[2].x - v.q[3].x, v.q[2].y - v.q[3].y);
-            for (int k = 0; k < 4; ++k) { const ImVec2& w = k < 2 ? top : low; v.q[k].x += w.x * bow; v.q[k].y += w.y * bow; }
             v.u = 0.0f; v.seed = 0u; v.tilt = dfx::QuadTilt(v.q);
-            v.turn = !m.face_up ? 0.0f : m.shown ? 1.0f : TurnEase((u - 0.10f) / 0.72f);
+            v.turn = !m.face_up ? 0.0f : m.shown ? 1.0f : TurnEase((u - 0.03f) / 0.57f);
             v.air = (0.30f + 0.08f * vary) * std::sin(std::pow(u, 0.82f) * 3.14159265f);
             ImVec2 q[4];
             const bool front = dfx::FlipUnder(dl, v, q);
@@ -11230,19 +11226,36 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
     // because the core can retire the attack in the same message buffer that opens
     // the damage step — the strike still has to land and the card still has to get
     // home, and re-querying would cut it off mid-air.
-    dfx::Dusk(dl, g_dusk.k, g_dusk.a, g_dusk.b, g_dusk.r, g_dusk.tilt, ImVec2(fx, 0.0f), ImGui::GetIO().DisplaySize, S(70.0f));
+    {
+        // The dark holds until the blow has landed, through every answer that may still stop
+        // it. Whatever can be played or picked meanwhile stands in the light.
+        static std::vector<ImVec4> s_lit;
+        if (g_dusk.k > 0.0f) {
+            const float ddt = std::min(ImGui::GetIO().DeltaTime, 0.05f), far_ = g_dusk.r * 1.05f;
+            for (ImVec4& l : s_lit) l.w -= ddt / 0.25f;
+            auto light = [&](uint8_t con, uint8_t loc, uint32_t seq) {
+                float x, y;
+                if (!zone_src(con, loc, seq, x, y)) return;
+                for (ImVec4& l : s_lit) if (std::fabs(l.x - x) + std::fabs(l.y - y) < far_ * 0.25f) { l.x = x; l.y = y; l.w = std::min(1.0f, l.w + 2.0f * ddt / 0.25f); return; }
+                if (s_lit.size() < 48) s_lit.push_back(ImVec4(x, y, far_, ddt / 0.25f));
+            };
+            if (engine::AwaitingChain()) for (const auto& o : engine::ChainOptions()) light(o.controller, o.location, o.sequence);
+            if (engine::AwaitingCardSelect()) for (const auto& c : engine::CardChoices()) light(c.controller, c.location, c.sequence);
+            s_lit.erase(std::remove_if(s_lit.begin(), s_lit.end(), [](const ImVec4& l) { return l.w <= 0.0f; }), s_lit.end());
+        } else s_lit.clear();
+        dfx::Dusk(dl, g_dusk.k, g_dusk.a, g_dusk.b, g_dusk.r, g_dusk.tilt, ImVec2(fx, 0.0f), ImGui::GetIO().DisplaySize, S(70.0f), s_lit.data(), (int)s_lit.size());
+    }
     {
         const bool on = g_kill && atk_swing_on_ && atk_swing_bk_ < 0.0f && atk_swing_cx_ < 0.0f && atk_swing_st_ < kSwHoldU;
         const float ddt = std::min(ImGui::GetIO().DeltaTime, 0.05f);
-        // Only a hint of it while there is something for you to answer: the hand must stay readable.
-        const bool asked = engine::AwaitingChain() || engine::AwaitingEffectYN() || engine::AwaitingOption() || engine::AwaitingCardSelect() || engine::AwaitingPlace() || engine::AwaitingDeclare();
+        const bool asked = engine::AwaitingPlace();              // a zone to be picked must still be seen
         // Once it has landed the dark stays until the duel's end takes over, or it is clear that it won't.
         static float s_keep = 0.0f;
         if (on)                                        s_keep = atk_swing_st_ >= kSwHitU ? 1.6f : 0.0f;
         else if (g_fin_t >= 0.0f || forfeit_notice_)   s_keep = 0.0f;
         else                                           s_keep -= ddt;
         if (s_keep > 0.0f && s_keep < 1.1f && st.players[0].life > 0 && st.players[1].life > 0) s_keep = 0.0f;
-        const float goal = on ? (asked ? 0.30f : 1.0f) : s_keep > 0.0f ? 0.80f : 0.0f;
+        const float goal = on ? (asked ? 0.65f : 1.0f) : s_keep > 0.0f ? 0.80f : 0.0f;
         g_dusk.k = g_dusk.k < goal ? std::min(goal, g_dusk.k + ddt / 0.45f) : std::max(goal, g_dusk.k - ddt / 0.60f);
     }
     if (atk_swing_on_) {
@@ -13901,49 +13914,13 @@ void ScreenDuel::RenderSysSummonBrowser(App& app, float sw, float sh) {
     const float cw = S(74.0f), ch = cw * 86.0f / 59.0f;
     const float gap = S(10.0f), tag_h = S(14.0f);
     const float cell_w = cw + gap;
-    const float innerpad = S(12.0f), head_h = S(30.0f);
-
-    float box_w = std::min(sw * 0.86f, S(760.0f));
-    float box_h = std::min(sh * 0.82f, S(560.0f));
-    float px = (sw - box_w) * 0.5f;
-    float py = (sh - box_h) * 0.5f;
-
-    // A real ImGui window (like the pile browser): this gives it its own input
-    // layer above the board — so clicks land on the window, not the cards behind —
-    // and ImGui handles dragging it around. NoSavedSettings keeps it from persisting
-    // across runs; it re-centers each time it opens (Appearing).
-    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(box_w, box_h), ImGuiCond_Appearing);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(innerpad, innerpad));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(8.f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x161214, 0.98f));
-    ImGui::PushStyleColor(ImGuiCol_Border,  theme::U32(theme::HEX_GOLD, 0.55f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(2.0f));
-
-    bool open = true;
-    ImGui::Begin("Summon to Field##syssum", &open,
-        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
-        ImGuiWindowFlags_NoSavedSettings);
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 wp = ImGui::GetWindowPos();
-    ImVec2 ws = ImGui::GetWindowSize();
-    // Published for the board/hand hit tests. ImGui already keeps clicks off the
-    // cards behind a real window, but the zones and piles hit-test from raw mouse
-    // position and would otherwise glow and answer straight through it.
-    g_sys_browser_rect = ImVec4(wp.x, wp.y, wp.x + ws.x, wp.y + ws.y);
-    ImGuiIO& io = ImGui::GetIO();
-
-    // Header.
-    ImFont* hf = fonts::Serif ? fonts::Serif : ImGui::GetFont();
-    dl->AddText(hf, S(15.0f), ImVec2(wp.x + innerpad, wp.y + S(7.0f)),
-                theme::U32(theme::HEX_GOLD), "Pick a monster to summon");
-
-    // Scroll strip for the grid.
-    ImGui::SetCursorPos(ImVec2(innerpad, head_h + S(4.0f)));
-    ImGui::BeginChild("##syssum_scroll",
-                      ImVec2(ws.x - innerpad * 2.0f, ws.y - head_h - innerpad * 2.0f),
-                      false, ImGuiWindowFlags_None);
+    prompt::Win w;
+    prompt::Begin(w, "##syssum", std::min(sw * 0.86f, S(790.0f)), std::min(sh * 0.82f, S(590.0f)), ImVec2(mat_x_ + mat_w_ * 0.5f, sh * 0.5f), "Summon to the field", nullptr, 0, "Click a monster to Summon it.");
+    // For the board and the hand, which test the mouse's own position and would answer
+    // through the window.
+    g_sys_browser_rect = ImVec4(w.p.x, w.p.y, w.p.x + w.W, w.p.y + w.H);
+    ImGui::SetCursorScreenPos(ImVec2(w.p.x + prompt::kPad(), w.top));
+    ImGui::BeginChild("##syssum_scroll", ImVec2(w.W - prompt::kPad() * 2.0f, w.p.y + w.H - prompt::FootH() - w.top));
 
     ImDrawList* cdl = ImGui::GetWindowDrawList();
     float avail_w = ImGui::GetContentRegionAvail().x;
@@ -14015,15 +13992,10 @@ void ScreenDuel::RenderSysSummonBrowser(App& app, float sw, float sh) {
         ImGui::SetCursorPos(ImVec2(col0, row0 + rows * row_pitch));
         ImGui::Dummy(ImVec2(cell_w, tag_h));
     }
-    (void)io;
+    prompt::FadeFrom(cdl, 0, w.fade);
     ImGui::EndChild();
-
-    ImGui::End();
-    ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar(3);
-
-    // Close via the window's [x] (open==false) or after a pick.
-    if (!open) sys_summon_browse_ = false;
+    if (prompt::Foot(w, nullptr, "Close", true)) sys_summon_browse_ = false;
+    prompt::End(w);
 }
 
 
@@ -14093,9 +14065,7 @@ void ScreenDuel::RenderSystemMenu(App& app, float sw, float sh) {
         ImVec2 mn(box_x0, box_y0), mx(box_x1, box_y1);
         g_sys_panel_rect = ImVec4(mn.x, mn.y, mx.x, mx.y);
 
-        // Solid dark window so the options read clearly (was mostly transparent).
-        dl->AddRectFilled(mn, mx, IM_COL32(24, 24, 28, 240), S(5.0f));
-        dl->AddRect(mn, mx, theme::U32(duelui::GOLD_HI, 0.55f), S(5.0f), 0, S(1.2f));
+        ui::skin::DpPanel(dl, mn, mx);
 
         ImFont* lf = fonts::Label ? fonts::Label : ImGui::GetFont();
         duelui::GoldText(dl, lf, S(9.6f), ImVec2(mn.x + pad + S(1), mn.y + S(3)), "SYSTEM");
@@ -14116,11 +14086,8 @@ void ScreenDuel::RenderSystemMenu(App& app, float sw, float sh) {
             if (rh && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) pressed = i;
             const bool rc = rh && pressed == i && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
             if (rc) pressed = -1;
-            // Opaque-ish gray button, separated by a thin gold line.
-            dl->AddRectFilled(rmn, rmx,
-                rh ? IM_COL32(70, 70, 82, 235) : IM_COL32(48, 48, 58, 205), S(3.0f));
-            dl->AddRect(rmn, rmx, theme::U32(duelui::GOLD_HI, rh ? 0.85f : 0.60f),
-                        S(3.0f), 0, S(1.0f));
+            dl->AddRectFilled(rmn, rmx, theme::U32(rh ? theme::HEX_DP_RED_T : theme::HEX_DP_FIELD, rh ? 0.60f : 1.0f), S(3.0f));
+            dl->AddRect(rmn, rmx, theme::U32(theme::HEX_DP_GOLD, rh ? 0.90f : 0.30f), S(3.0f), 0, S(1.0f));
             ImFont* cf = fonts::Serif ? fonts::Serif : ImGui::GetFont();
             float fsz = S(9.6f);
             ImVec2 ts = cf->CalcTextSizeA(fsz, FLT_MAX, 0.0f, kActions[i]);
@@ -14177,7 +14144,7 @@ bool ScreenDuel::ConfirmFlipAt(uint8_t con, uint8_t loc, uint32_t seq, uint32_t&
 void ScreenDuel::RenderCardReveal(ImDrawList* /*bg*/) {
     if (reveal_t_ < 0.0f || reveal_codes_.empty()) return;
     // Excavated: all of it on top of the pile. A card rises off it, turns over in the air and
-    // settles there face up; the next is drawn out from under it and turned over onto it. In
+    // settles there face up; the next comes up from under it, in the same place, and turns over onto it. In
     // the end they turn back down together. Out of a hand they lie side by side instead.
     const int   n    = std::min((int)reveal_codes_.size(), engine::kRevealMax);
     const float step = engine::RevealStep(n), leave = step * (float)(n - 1) + engine::kRevealTurn + engine::RevealRead(n);
@@ -14196,7 +14163,6 @@ void ScreenDuel::RenderCardReveal(ImDrawList* /*bg*/) {
         for (int k = 0; k < 4; ++k) q0[k] = g_pile_top_q[extra][con][k];
     }
     const ImVec2 top(q0[1].x - q0[0].x, q0[1].y - q0[0].y), low(q0[2].x - q0[3].x, q0[2].y - q0[3].y);     // a step sideways along the table, at its far and near edge
-    const float side = (q0[0].x + q0[2].x) * 0.5f < mat_x_ + mat_w_ * 0.5f ? 1.0f : -1.0f;                 // toward the middle of the board
     const float ph = std::fabs(q0[3].y - q0[0].y);
     ImDrawList* dl = ImGui::GetForegroundDrawList();           // above the whole board
     auto card = [&](int i) {
@@ -14205,7 +14171,7 @@ void ScreenDuel::RenderCardReveal(ImDrawList* /*bg*/) {
         const float in = std::min(1.0f, t / engine::kRevealTurn), home = std::min(1.0f, std::max(0.0f, (reveal_t_ - leave) / engine::kRevealBack));
         const bool  next = i > 0 && !hand;                     // comes out from under the ones before it
         const float at = hand ? (1.0f - TurnEase(home)) * ((float)i - (float)(n - 1) * 0.5f) * std::min(1.03f, 4.2f / (float)std::max(1, n - 1))
-                              : next ? side * 0.60f * std::sin(TurnEase(in) * 3.14159265f) : 0.0f;
+                              : 0.0f;
         dfx::FlipView v;
         for (int k = 0; k < 4; ++k) { const ImVec2& d = k < 2 ? top : low; v.q[k] = ImVec2(q0[k].x + d.x * at, q0[k].y + d.y * at); }
         v.u = 0.0f; v.seed = 0u; v.tilt = dfx::QuadTilt(q0);
@@ -14213,7 +14179,7 @@ void ScreenDuel::RenderCardReveal(ImDrawList* /*bg*/) {
         // Up clear of the pile first, highest as it goes over, then down onto it, a little higher for each one there.
         const float lie = (0.045f + 0.012f * (float)i) * TurnEase(in / 0.34f) * (1.0f - TurnEase((home - 0.66f) / 0.34f)), up = std::sin(in * 3.14159265f);
         v.air  = lie + (next ? 0.24f * up * up : 0.27f * up) + 0.22f * std::sin(home * 3.14159265f);
-        v.alpha = hand ? std::min(TurnEase(t / 0.14f), 1.0f - TurnEase((home - 0.5f) / 0.5f)) : 1.0f;
+        v.alpha = hand ? std::min(TurnEase(t / 0.14f), 1.0f - TurnEase((home - 0.5f) / 0.5f)) : next ? TurnEase((in - 0.40f) / 0.15f) : 1.0f;       // coming up from under the last one, it is seen once it stands clear of it
         if (home >= 1.0f) return;                              // back in the pile
         ImVec2 q[4];
         const bool front = dfx::FlipUnder(dl, v, q);
@@ -15013,7 +14979,7 @@ void ScreenDuel::Render(App& app) {
         const bool on_board = mat_w_ > 0.0f && mat_h_ > 0.0f &&
                               at.x >= mat_x_ && at.x <= mat_x_ + mat_w_ &&
                               at.y >= mat_y_ && at.y <= mat_y_ + mat_h_;
-        const bool modal = effect_prompt_ || effect_choosing_ || browse_active_ || menu_open_;
+        const bool modal = effect_prompt_ || browse_active_ || menu_open_;
         engine::SetChainStopHold(!engine::IsSpectator() && on_board && !modal &&
                                  lio.MouseDownDuration[ImGuiMouseButton_Left] >= kChainHoldArm);
     }
@@ -15396,16 +15362,8 @@ void ScreenDuel::Render(App& app) {
     // When NO chain window is open, hold-left opens a plain Pause Viewer.
     bool chain_open = engine::AwaitingChain();
 
-    // If the open effect prompt's LOCKED mode no longer matches reality, close
-    // it so it can't linger showing the wrong content. Two cases:
-    //   • A Pause Viewer (chain-mode false) is up but a chain window opened — the
-    //     chain prompt should take over, so dismiss the stale viewer.
-    //   • A chain Activate prompt (chain-mode true) is up but the chain window is
-    //     gone (resolved/declined) — dismiss it.
-    if (effect_prompt_ && effect_prompt_chain_ != chain_open) {
-        effect_prompt_   = false;
-        effect_choosing_ = false;
-    }
+    // A chance to respond ends the pause.
+    if (chain_open) effect_prompt_ = false;
 
     if (chain_open && !effect_prompt_) {
         // A single right-click declines an OPTIONAL chain (pass). We deliberately
@@ -15416,7 +15374,6 @@ void ScreenDuel::Render(App& app) {
         if (!engine::ChainForced() &&
             BoardMouseClicked(ImGuiMouseButton_Right)) {
             engine::DeclineChain();
-            effect_choosing_ = false;
             lmb_hold_ = 0.0f;
         }
     }
@@ -15447,11 +15404,10 @@ void ScreenDuel::Render(App& app) {
     // immediately open the Pause Viewer behind it.
     {
         // "Blocked" = a modal that owns the pointer is up, so hold-left must NOT
-        // start the Pause Viewer. effect_prompt_ (the chain Activate prompt / the
-        // Pause Viewer itself), effect_choosing_ (chain card-pick), browse_active_
+        // start the Pause Viewer. effect_prompt_ (the Pause Viewer itself), browse_active_
         // (pile/material browser), and menu_open_ (card action menu) are fully
         // modal, so they block everywhere.
-        bool blocked = effect_prompt_ || effect_choosing_ || browse_active_ ||
+        bool blocked = effect_prompt_ || browse_active_ ||
                        menu_open_;
         // A spectator has no game to pause: the box would say "Game paused"
         // while the duel carries on without them.
@@ -15499,10 +15455,7 @@ void ScreenDuel::Render(App& app) {
         } else if (lmb_down && in_black) {
             lmb_hold_ += io.DeltaTime;
             if (lmb_hold_ >= 0.5f) {          // hold 0.5 s on the black margin to pause
-                if (!chain_open) {
-                    effect_prompt_ = true;
-                    effect_prompt_chain_ = false;
-                }
+                if (!chain_open) effect_prompt_ = true;
                 lmb_hold_ = 0.0f;
                 lmb_release_required_ = true;
             }
@@ -15510,7 +15463,6 @@ void ScreenDuel::Render(App& app) {
             lmb_hold_ = 0.0f;   // released, or the cursor left the black margin
         }
     }
-    if (!chain_open) effect_choosing_ = false;
 
     ImGui::SetNextWindowPos(ImVec2(0,0));
     ImGui::SetNextWindowSize(ImVec2(sw, sh));
@@ -16773,7 +16725,7 @@ void ScreenDuel::Render(App& app) {
             if (tb.t >= kTurnBannerIn + kTurnBannerHold + kTurnBannerOut) tb.t = -1.0f;
         }
     }
-    if (phase_slide_t_ >= 0.0f) phase_slide_t_ += io.DeltaTime;
+    if (phase_slide_t_ > 0.0f || (phase_slide_t_ == 0.0f && !DeclaredUp())) phase_slide_t_ += io.DeltaTime;     // the two share a spot
     if (phase_slide_t_ >= 0.0f || g_turn_banner.t >= 0.0f) RenderPhaseSlide(dl);
 
     // ── LP edge vignette ─────────────────────────────────────────────────────
@@ -16872,59 +16824,34 @@ void ScreenDuel::Render(App& app) {
     // the window) so the sidebar doesn't pull it off-center, and rendered in the
     // Caption font with tight padding so it sits unobtrusively at the top edge
     // of the field — roughly 60% of the previous size.
-    if (engine::AwaitingCardSelect()) {
+    // Not while a window lists the cards: it says the same.
+    if ((engine::AwaitingCardSelect() || engine::MaterialHoldActive()) && !select_grouped_ && !(browse_active_ && browse_select_)) {
         std::string cap = engine::SelectHintText();
         if (cap.empty()) cap = "Select card(s)";
-        int mn = engine::CardSelectMin();
-        int mx = engine::CardSelectMax();
-        char counts[64] = {0};
-        int sumT = engine::CardSelectSumTarget();
-        if (engine::CardSelectIsCounter())
-            std::snprintf(counts, sizeof(counts), " (remove %d — marked %d)",
-                          engine::CardSelectCounterGoal(), engine::CardSelectCounterMarked());
-        else if (sumT >= 0) std::snprintf(counts, sizeof(counts), " (sum to %d)", sumT);
-        else if (mx > 0)    std::snprintf(counts, sizeof(counts), " (%d-%d)", mn, mx);
-        std::string full = cap + counts;
-
-        // (io is already in scope from the outer Render frame — reusing it avoids
-        // the C4456 shadow warning that flagged a duplicate ImGuiIO& declaration.)
+        const std::string count = prompt::PickCount();
         ImDrawList* fdl = ImGui::GetForegroundDrawList();
-        // Caption font (~13px) vs the previous Label (~20px) is a 35% font-size
-        // reduction; combined with the narrower padding below, the banner total
-        // shrinks by roughly 40%.
-        ImFont* banner_font = fonts::Caption ? fonts::Caption : fonts::Label;
-        if (banner_font) ImGui::PushFont(banner_font);
-        ImVec2 ts = ImGui::CalcTextSize(full.c_str());
-        if (banner_font) ImGui::PopFont();
-        float padx = S(13.f), pady = S(5.f);
-        float bw = ts.x + padx * 2.0f, bh = ts.y + pady * 2.0f;
-        // Center to the mat (mat_cx) instead of the whole window.
-        float bx = mat_x_ + mat_w_ * 0.5f - bw * 0.5f;
-        float by = io.DisplaySize.y * 0.11f;
-        fdl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh),
-                           theme::U32(theme::HEX_BLACK, 0.82f), S(4.f));
-        fdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh),
-                     theme::U32(theme::HEX_GOLD, 0.85f), S(4.f), 0, S(1.2f));
-        if (banner_font) ImGui::PushFont(banner_font);
-        fdl->AddText(ImVec2(bx + padx, by + pady),
-                     theme::U32(theme::HEX_WHITE), full.c_str());
-        if (banner_font) ImGui::PopFont();
+        ImFont* banner_font = prompt::Body();
+        const float cs = S(18.0f), padx = S(14.0f), bh = prompt::CountH() + S(10.0f), gap = S(12.0f);
+        const float tw = banner_font->CalcTextSizeA(cs, FLT_MAX, 0.0f, cap.c_str()).x;
+        const float bw = padx + tw + gap + prompt::CountW(count.c_str()) + S(5.0f);
+        // Centred on the mat, not the whole window.
+        const float bx = std::floor(mat_x_ + mat_w_ * 0.5f - bw * 0.5f), by = std::floor(io.DisplaySize.y * 0.11f);
+        fdl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), theme::U32(theme::HEX_BLACK, 0.86f), S(5.0f));
+        fdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), theme::U32(theme::HEX_GOLD, 0.85f), S(5.0f), 0, S(1.2f));
+        fdl->AddText(banner_font, cs, ImVec2(bx + padx, std::floor(by + (bh - cs) * 0.5f)), theme::U32(theme::HEX_DP_INK), cap.c_str());
+        prompt::Count(fdl, "##matcount", count.c_str(), ImVec2(std::floor(bx + padx + tw + gap), by + S(5.0f)));
 
         // Right-click confirms the picks you've made (or cancels the procedure if
         // you haven't picked any yet). A small hint sits under the banner while an
         // incremental selection is live.
-        if (engine::CardSelectFinishable()) {
+        if (engine::AwaitingCardSelect() && engine::CardSelectFinishable()) {
             const char* rh = engine::CardSelectAnyPicked()
                            ? "Right-click to confirm"
                            : "Right-click to cancel";
-            if (banner_font) ImGui::PushFont(banner_font);
-            ImVec2 rts = ImGui::CalcTextSize(rh);
-            if (banner_font) ImGui::PopFont();
-            float rx = bx + bw * 0.5f - rts.x * 0.5f;
-            float ry = by + bh + S(5.f);
-            if (banner_font) ImGui::PushFont(banner_font);
-            fdl->AddText(ImVec2(rx, ry), theme::U32(theme::HEX_GOLD, 0.85f), rh);
-            if (banner_font) ImGui::PopFont();
+            const float rs = S(16.0f), rw = banner_font->CalcTextSizeA(rs, FLT_MAX, 0.0f, rh).x;
+            const ImVec2 r0(std::floor(bx + (bw - rw) * 0.5f - S(10.0f)), by + bh + S(4.0f)), r1(r0.x + rw + S(20.0f), r0.y + rs + S(8.0f));
+            fdl->AddRectFilled(r0, r1, theme::U32(theme::HEX_BLACK, 0.80f), S(4.0f));
+            fdl->AddText(banner_font, rs, ImVec2(r0.x + S(10.0f), r0.y + S(4.0f)), theme::U32(theme::HEX_DP_GOLD_HI), rh);
         }
     }
 
@@ -16935,16 +16862,14 @@ void ScreenDuel::Render(App& app) {
     // the field left the board looking idle and players didn't know they had to
     // pass it. Suppressed while the hold-left Activate prompt is up (it says the
     // same thing). Crimson-tinted to distinguish it from the gold select banner.
-    if (engine::AwaitingChain() && !effect_prompt_ && !effchoice_open_) {
+    if (engine::AwaitingChain() && !engine::ChainForced() && !effect_prompt_ && !effchoice_open_) {   // mandatory ones have their window
         // Text is deliberately terse. The old line spelled out the whole
         // interaction ("click a glowing card to activate, or right-click to
         // pass"), which made the banner a paragraph you had to read instead of
         // a state you could recognise — and the glowing cards already say the
         // first half of it far better than words do. What is left is the part
         // the board cannot show you: the way OUT of the window.
-        const char* hint = engine::ChainForced()
-            ? "Mandatory Effect — Set the Order Below"
-            : "Effect Window — Right-Click to Pass";
+        const char* hint = "Effect Window — Right-Click to Pass";
 
         // Built to the same recipe as the "Waiting for opponent..." banner
         // above: Label font at S(20) sized straight into the draw list, S(16)/
@@ -17045,7 +16970,6 @@ void ScreenDuel::Render(App& app) {
 void ScreenDuel::RenderAnnounce(App& app) {
     (void)app;
     ImGuiIO& io = ImGui::GetIO();
-    auto popc = [](uint64_t x){ int c = 0; while (x) { c += (int)(x & 1ull); x >>= 1; } return c; };
 
     // ── Coins and dice, thrown over the board ────────────────────────────────
     {
@@ -17060,299 +16984,12 @@ void ScreenDuel::RenderAnnounce(App& app) {
         ImGui::Begin("##toss", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
         dfx::DrawToss(ImGui::GetWindowDrawList(), mat_x_ + mat_w_ * 0.5f, mat_y_ + mat_h_ * 0.42f, io.DisplaySize.y, std::min(io.DeltaTime, 0.1f));
+        RenderDeclared(ImGui::GetWindowDrawList());
         ImGui::End();
     }
 
-    bool num = engine::AwaitingNumber();
-    bool att = engine::AwaitingAttribute();
-    bool rac = engine::AwaitingRace();
-    bool dec = engine::AwaitingDeclare();
-    // Hold the "set the card order" chooser back until the excavation reveal finishes
-    // playing (reveal_t_ >= 0 means cards are still flipping up at the deck), so the
-    // selection appears only after you've seen what was excavated.
-    bool srt = engine::AwaitingSort() && reveal_t_ < 0.0f;
-    if (!num && !att && !rac && !dec && !srt) { announce_active_ = false; return; }
-
-    // On a fresh prompt, reset the running selection / search / order.
-    if (!announce_active_) {
-        announce_active_ = true;
-        announce_sel_mask_ = 0;
-        declare_search_[0] = '\0';
-        sort_assign_.assign((size_t)engine::SortCount(), -1);
-    }
-
-    // Shared window scaffolding (matches the effect-choice windows).
-    auto beginWin = [&](const char* id, float winW, float winH) {
-        float px = mat_x_ + mat_w_ * 0.5f - winW * 0.5f;
-        float py = mat_y_ + mat_h_ * 0.5f - winH * 0.5f;
-        effchoice_open_ = true;
-        effchoice_x0_ = px; effchoice_y0_ = py;
-        effchoice_x1_ = px + winW; effchoice_y1_ = py + winH;
-        ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-        ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(16.f), S(12.f)));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(6.f));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x140E1C, 0.98f));
-        ImGui::PushStyleColor(ImGuiCol_Border, theme::Crimson());
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(2.0f));
-        ImGui::Begin(id, nullptr,
-            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoResize |
-            ImGuiWindowFlags_NoSavedSettings);
-    };
-    auto endWin = [&]() { ImGui::End(); ImGui::PopStyleVar(3); ImGui::PopStyleColor(2); };
-    auto header = [&](const char* t) {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImVec2 wp = ImGui::GetWindowPos();
-        if (fonts::Label) ImGui::PushFont(fonts::Label);
-        dl->AddText(ImVec2(wp.x + S(16.f), wp.y + S(11.f)), theme::U32(theme::HEX_GOLD), t);
-        if (fonts::Label) ImGui::PopFont();
-    };
-    auto pushBtn = [&](bool selected){
-        ImGui::PushStyleColor(ImGuiCol_Button, selected ? theme::U32(theme::HEX_CRIMSON) : theme::U32(0x241626));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_CRIMSON_GLOW, 0.85f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::U32(0x8C0E1E));
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::White());
-    };
-    auto popBtn = [&](){ ImGui::PopStyleColor(4); };
-
-    // ── Announce a number (e.g. declare a Level) ────────────────────────────
-    if (num) {
-        int n = engine::NumberCount();
-        int cols = n < 6 ? n : 6; if (cols < 1) cols = 1;
-        int rows = (n + cols - 1) / cols;
-        float btn = S(46.f), gap = S(8.f), headerH = S(40.f);
-        float winW = cols * btn + (cols - 1) * gap + S(32.f);
-        if (winW < S(220.f)) winW = S(220.f);
-        float winH = headerH + rows * (btn + gap) + S(14.f);
-        beginWin("##announcenumber", winW, winH);
-        header("Declare a number");
-        ImGui::SetCursorPos(ImVec2(S(16.f), headerH));
-        pushBtn(false);
-        for (int i = 0; i < n; ++i) {
-            if (i % cols != 0) ImGui::SameLine(0.0f, gap);
-            char lbl[24];
-            std::snprintf(lbl, sizeof(lbl), "%llu", (unsigned long long)engine::NumberOption(i));
-            ImGui::PushID(i);
-            if (kaidan::ui::skin::Button(lbl, ImVec2(btn, btn))) engine::ChooseNumber(i);
-            ImGui::PopID();
-        }
-        popBtn();
-        endWin();
-        return;
-    }
-
-    // ── Announce attribute(s) / race(s): toggle bits, then confirm ──────────
-    if (att || rac) {
-        int      count = att ? engine::AttributeCount() : engine::RaceCount();
-        uint64_t avail = att ? (uint64_t)engine::AttributeAvailable() : engine::RaceAvailable();
-        struct Item { int bit; const char* name; };
-        std::vector<Item> items;
-        if (att) {
-            static const char* AN[7] = {"EARTH","WATER","FIRE","WIND","LIGHT","DARK","DIVINE"};
-            for (int b = 0; b < 7; ++b) if (avail & (1ull << b)) items.push_back({ b, AN[b] });
-        } else {
-            for (int b = 0; b < 32; ++b) if (avail & (1ull << b)) {
-                const char* nm = card_decode::Race(1u << b);
-                if (nm && nm[0]) items.push_back({ b, nm });
-            }
-        }
-        int n = (int)items.size();
-        if (n == 0) { announce_active_ = false; return; }   // nothing available (no window opened yet)
-        int cols = att ? (n < 4 ? n : 4) : (n < 3 ? n : 3);
-        if (cols < 1) cols = 1;
-        int rows = (n + cols - 1) / cols;
-        int visRows = rows > 6 ? 6 : rows;     // scroll beyond 6 rows
-        float bw = att ? S(86.f) : S(122.f), bh = S(30.f), gap = S(7.f), headerH = S(40.f);
-        float listH = visRows * (bh + gap);
-        float winW = cols * bw + (cols - 1) * gap + S(32.f);
-        if (winW < S(230.f)) winW = S(230.f);
-        float winH = headerH + listH + S(54.f);
-        beginWin("##announcebits", winW, winH);
-        char title[48];
-        std::snprintf(title, sizeof(title), att ? "Declare an Attribute%s" : "Declare a Type%s",
-                      count > 1 ? "s" : "");
-        header(title);
-        ImGui::SetCursorPos(ImVec2(S(16.f), headerH));
-        ImGui::BeginChild("##bitslist", ImVec2(winW - S(32.f), listH), false);
-        for (int i = 0; i < n; ++i) {
-            bool sel = (announce_sel_mask_ & (1ull << items[i].bit)) != 0;
-            if (i % cols != 0) ImGui::SameLine(0.0f, gap);
-            pushBtn(sel);
-            ImGui::PushID(i);
-            if (kaidan::ui::skin::Button(items[i].name, ImVec2(bw, bh))) {
-                if (sel) announce_sel_mask_ &= ~(1ull << items[i].bit);
-                else if (popc(announce_sel_mask_) < count)
-                    announce_sel_mask_ |= (1ull << items[i].bit);
-            }
-            ImGui::PopID();
-            popBtn();
-        }
-        ImGui::EndChild();
-
-        int  have  = popc(announce_sel_mask_);
-        bool ready = (have == count);
-        ImGui::SetCursorPos(ImVec2(S(16.f), headerH + listH + S(8.f)));
-        char cf[40]; std::snprintf(cf, sizeof(cf), "Confirm  (%d / %d)", have, count);
-        if (!ready) ImGui::BeginDisabled();
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::Crimson());
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_CRIMSON_GLOW));
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::White());
-        if (kaidan::ui::skin::Button(cf, ImVec2(winW - S(32.f), S(32.f))) && ready) {
-            if (att) engine::AnnounceAttribute((uint32_t)announce_sel_mask_);
-            else     engine::AnnounceRace(announce_sel_mask_);
-            announce_sel_mask_ = 0;
-        }
-        ImGui::PopStyleColor(3);
-        if (!ready) ImGui::EndDisabled();
-        endWin();
-        return;
-    }
-
-    // ── Declare a card (name search) ────────────────────────────────────────
-    if (dec) {
-        float winW = std::min(io.DisplaySize.x * 0.42f, S(460.f));
-        if (winW < S(300.f)) winW = S(300.f);
-        float winH = S(326.f);
-        beginWin("##declarecard", winW, winH);
-        header("Declare a card");
-        ImGui::SetCursorPos(ImVec2(S(16.f), S(40.f)));
-        ImGui::SetNextItemWidth(winW - S(32.f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, theme::U32(0x241626));
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::White());
-        ImGui::InputTextWithHint("##declsearch", "Type a card name...",
-                                 declare_search_, sizeof(declare_search_));
-        ImGui::PopStyleColor(2);
-
-        ImGui::SetCursorPos(ImVec2(S(16.f), S(78.f)));
-        ImGui::BeginChild("##decllist", ImVec2(winW - S(32.f), winH - S(94.f)), true);
-        if (declare_search_[0] && declare_search_[1]) {   // at least 2 characters
-            // Searched once per change of the text (or of the card list), not
-            // every frame: a full search lower-cases the name — and, on a miss,
-            // the whole text — of every card, which at ~13k cards was several
-            // milliseconds of every frame this window stayed open.
-            //
-            // Cards whose NAME matches come first: this is "declare a card
-            // name", and the old first-80-in-file-order cut could fill the list
-            // with cards that merely mention the name in their text while the
-            // card actually being typed sat past the cut.
-            static std::string           s_q;
-            static uint32_t              s_gen = 0;
-            static std::vector<uint32_t> s_ids;
-            if (s_q != declare_search_ || s_gen != card_db::Generation()) {
-                s_q = declare_search_;
-                s_gen = card_db::Generation();
-                s_ids.clear();
-                SearchFilter f; f.name = declare_search_;
-                std::vector<const Card*> all = card_db::Search(f, 1 << 30);
-                std::string needle = s_q;
-                for (auto& ch : needle) ch = (char)std::tolower((unsigned char)ch);
-                auto name_hit = [&](const Card* c) {
-                    std::string n = c->name;
-                    for (auto& ch : n) ch = (char)std::tolower((unsigned char)ch);
-                    return n.find(needle) != std::string::npos;
-                };
-                for (int pass = 0; pass < 2 && s_ids.size() < 80; ++pass)
-                    for (const Card* c : all) {
-                        if (!c || name_hit(c) != (pass == 0)) continue;
-                        s_ids.push_back(c->id);
-                        if (s_ids.size() >= 80) break;
-                    }
-            }
-            if (s_ids.empty()) ImGui::TextDisabled("No matching cards.");
-            for (uint32_t cid : s_ids) {
-                const Card* c = card_db::Find(cid);
-                if (!c) continue;
-                ImGui::PushID((int)c->id);
-                if (ImGui::Selectable(c->name.c_str(), false, 0, ImVec2(0, S(24.f))))
-                    engine::DeclareCard(c->id);
-                ImGui::PopID();
-            }
-        } else {
-            ImGui::TextDisabled("Type at least 2 letters to search.");
-        }
-        ImGui::EndChild();
-        endWin();
-        return;
-    }
-
-    // ── Set the card order (MSG_SORT_CARD) ──────────────────────────────────
-    if (srt) {
-        int n = engine::SortCount();
-        if (n <= 0) { announce_active_ = false; return; }
-        if ((int)sort_assign_.size() != n) sort_assign_.assign((size_t)n, -1);
-
-        float cw = S(64.f), chh = cw * (86.f / 59.f), gap = S(10.f), headerH = S(40.f);
-        int cols = n < 7 ? n : 7; if (cols < 1) cols = 1;
-        int rows = (n + cols - 1) / cols;
-        float gridH = rows * chh + (rows - 1) * gap;
-        float winW = cols * cw + (cols - 1) * gap + S(32.f);
-        if (winW < S(320.f)) winW = S(320.f);
-        float winH = headerH + gridH + S(86.f);   // grid + two button rows
-        beginWin("##sortcards", winW, winH);
-        header("Set the card order");
-
-        ImDrawList* wdl = ImGui::GetWindowDrawList();
-        ImVec2 wp = ImGui::GetWindowPos();
-        int assigned = 0; for (int v : sort_assign_) if (v >= 0) ++assigned;
-        float ox = wp.x + (winW - (cols * cw + (cols - 1) * gap)) * 0.5f;
-        float oy = wp.y + headerH;
-        for (int i = 0; i < n; ++i) {
-            int r = i / cols, cc = i % cols;
-            ImVec2 m0(ox + cc * (cw + gap), oy + r * (chh + gap));
-            ImVec2 m1(m0.x + cw, m0.y + chh);
-            ImGui::SetCursorScreenPos(m0);
-            ImGui::PushID(i);
-            bool clicked = ImGui::InvisibleButton("##sc", ImVec2(cw, chh));
-            bool hov = ImGui::IsItemHovered();
-            ImGui::PopID();
-            int tw=0, th=0; ImTextureID tex = CardArt(chh, engine::SortCardCode(i), &tw, &th);
-            if (tex) DrawCardFit(wdl, tex, tw, th, m0, m1);
-            else     wdl->AddRectFilled(m0, m1, theme::U32(0x241626), S(4.f));
-            bool a = sort_assign_[i] >= 0;
-            wdl->AddRect(m0, m1, theme::U32(a ? theme::HEX_CRIMSON
-                                             : (hov ? theme::HEX_CRIMSON_GLOW : theme::HEX_GOLD),
-                                           (a || hov) ? 1.0f : 0.8f), S(4.f), 0, S(a ? 2.6f : 2.0f));
-            if (a) {
-                float br = S(11.f);
-                ImVec2 bc(m1.x - br - S(3.f), m0.y + br + S(3.f));
-                wdl->AddCircleFilled(bc, br, theme::U32(theme::HEX_CRIMSON), 18);
-                wdl->AddCircle(bc, br, theme::U32(theme::HEX_GOLD), 18, S(1.4f));
-                char nb[8]; std::snprintf(nb, sizeof(nb), "%d", sort_assign_[i] + 1);
-                ImVec2 ns = ImGui::CalcTextSize(nb);
-                wdl->AddText(ImVec2(bc.x - ns.x * 0.5f, bc.y - ns.y * 0.5f),
-                             theme::U32(theme::HEX_WHITE), nb);
-            }
-            if (clicked && !a) { sort_assign_[i] = assigned; ++assigned; }
-        }
-
-        // Row 1: Reset / Keep order.
-        float r1y = headerH + gridH + S(10.f);
-        ImGui::SetCursorPos(ImVec2(S(16.f), r1y));
-        pushBtn(false);
-        if (kaidan::ui::skin::Button("Reset", ImVec2(S(96.f), S(28.f)))) sort_assign_.assign((size_t)n, -1);
-        ImGui::SameLine(0.f, S(8.f));
-        if (kaidan::ui::skin::Button("Keep current order", ImVec2(winW - S(32.f) - S(96.f) - S(8.f), S(28.f)))) {
-            engine::ChooseSortOrder({});
-            announce_active_ = false;
-        }
-        popBtn();
-        // Row 2: Confirm (enabled once every card has a rank).
-        bool ready = (assigned == n);
-        ImGui::SetCursorPos(ImVec2(S(16.f), r1y + S(34.f)));
-        if (!ready) ImGui::BeginDisabled();
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::Crimson());
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_CRIMSON_GLOW));
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::White());
-        char cf[28]; std::snprintf(cf, sizeof(cf), "Confirm  (%d / %d)", assigned, n);
-        if (kaidan::ui::skin::Button(cf, ImVec2(winW - S(32.f), S(30.f))) && ready) {
-            engine::ChooseSortOrder(sort_assign_);
-            announce_active_ = false;
-        }
-        ImGui::PopStyleColor(3);
-        if (!ready) ImGui::EndDisabled();
-        endWin();
-        return;
-    }
+    if (RenderDeclare()) return;
+    RenderSort();
 }
 
 // Mirrors RenderCardMenu's own geometry formula exactly (see there) so a
@@ -17449,22 +17086,10 @@ void ScreenDuel::RenderCardMenu(App& app) {
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    // Background panel.
-    const float bt  = ImMax(1.0f, ImFloor(S(2.0f)));   // rim thickness, whole px
-    const float rad = S(6.f);
-    dl->AddRectFilled(ImVec2(mx, my), ImVec2(mx+mw, my+mh),
-                      theme::U32(0x140E1C, 0.98f), rad);
-    // Inset by HALF the thickness. AddRect strokes centred on the path it's handed
-    // (PathRect(a + 0.5, b - 0.5)), so passing the panel rect straight in throws
-    // half the rim outside the panel — and therefore outside the clip rect — on
-    // every side. Half a stroke is exactly what the top edge was quietly losing
-    // even after the snapping above; the bottom was losing that PLUS the fraction.
-    // Insetting puts the entire stroke inside, so all four sides now render at the
-    // full `bt`. The radius drops by the same amount to keep the rim's corners
-    // concentric with the fill's instead of pinching tighter than them.
-    const float in = bt * 0.5f;
-    dl->AddRect(ImVec2(mx+in, my+in), ImVec2(mx+mw-in, my+mh-in),
-                theme::U32(theme::HEX_CRIMSON), ImMax(0.0f, rad - in), 0, bt);
+    dl->PushClipRectFullScreen();
+    dfx::DropShadow(dl, ImVec2(mx, my), ImVec2(mx + mw, my + mh), 0.0f, S(4.0f), S(12.0f), 0.55f);
+    dl->PopClipRect();
+    ui::skin::DpPanel(dl, ImVec2(mx, my), ImVec2(mx + mw, my + mh));
 
     bool over_menu = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
     int chosen = -1;
@@ -17482,10 +17107,10 @@ void ScreenDuel::RenderCardMenu(App& app) {
         ImGui::InvisibleButton("##row", ImVec2(mw, rowh));
         bool row_hov = ImGui::IsItemHovered();
         if (row_hov)
-            dl->AddRectFilled(ImVec2(mx+S(3), ry), ImVec2(mx+mw-S(3), ry+rowh),
-                              theme::U32(theme::HEX_CRIMSON, 0.55f), S(3.f));
+            dl->AddRectFilled(ImVec2(mx+pady, ry), ImVec2(mx+mw-pady, ry+rowh),
+                              theme::U32(theme::HEX_DP_RED_T, 0.60f), S(3.f));
         dl->AddText(ImVec2(mx+padx, ry + (rowh - ImGui::GetTextLineHeight())*0.5f),
-                    theme::U32(theme::HEX_WHITE), menu_items_[k].label.c_str());
+                    theme::U32(row_hov ? theme::HEX_WHITE : theme::HEX_DP_INK), menu_items_[k].label.c_str());
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !settings::PointerInPanel())
             chosen = (int)k;
         ImGui::PopID();

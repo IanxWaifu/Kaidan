@@ -211,6 +211,34 @@ void CardHalo(ImDrawList* dl, const Card3D& k, float reach, float inset, ImVec2 
         }
 }
 
+// Light on the sides of a card (q = its face, o = how far off its far face lies), as it is laid
+// on the face itself. It thins away where the side ends, so its outline stays smooth.
+void SideLight(ImDrawList* dl, const ImVec2 q[4], const ImVec2 o[4], ImU32 col) {
+    const ImVec2 mid((q[0].x + q[2].x) * 0.5f, (q[0].y + q[2].y) * 0.5f), uv = ImGui::GetFontTexUvWhitePixel();
+    const ImU32 clear = col & ~IM_COL32_A_MASK;
+    zonefx::Additive(dl, true);
+    for (int i = 0; i < 4; ++i) {
+        const int n = (i + 1) & 3;
+        float nx = q[n].y - q[i].y, ny = q[i].x - q[n].x;
+        const float len = std::sqrt(nx * nx + ny * ny);
+        if (len < 0.5f) continue;
+        const float s = (nx * (q[i].x - mid.x) + ny * (q[i].y - mid.y) < 0.0f ? -1.0f : 1.0f) / len;
+        nx *= s; ny *= s;
+        const float out = (nx * (o[i].x + o[n].x) + ny * (o[i].y + o[n].y)) * 0.5f;
+        if (out < 0.05f) continue;                             // this side is hidden behind the face
+        dl->PrimReserve(12, 6);
+        const unsigned int v = dl->_VtxCurrentIdx;
+        for (int c : { i, n }) {
+            const ImVec2 f(q[c].x + o[c].x, q[c].y + o[c].y);
+            dl->PrimWriteVtx(ImVec2(q[c].x - nx * 1.6f, q[c].y - ny * 1.6f), uv, col);   // from under the face, whose own outline is soft
+            dl->PrimWriteVtx(f, uv, col);
+            dl->PrimWriteVtx(ImVec2(f.x + nx * 0.9f, f.y + ny * 0.9f), uv, clear);   // as far as the side's own (ui::CardEdge)
+        }
+        for (unsigned int e : { 0u, 1u, 4u, 0u, 4u, 3u, 1u, 2u, 5u, 1u, 5u, 4u }) dl->PrimWriteIdx((ImDrawIdx)(v + e));
+    }
+    zonefx::Additive(dl, false);
+}
+
 void CardFace(ImDrawList* dl, const Card3D& k, ImTextureID tex, bool mirror, ImU32 col) {
     constexpr int NX = 12, NY = 12;
     dl->PushTexture(tex);
@@ -483,14 +511,20 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
         // The slab: its far side first, so a sliver of edge shows down the side turned away.
         const float thick = w * 0.040f;
         const float ink = 0.60f + 0.40f * std::fabs(cy);
-        ImVec2 q[4] = { c.At(-c.hw, -c.hh, thick), c.At(c.hw, -c.hh, thick), c.At(c.hw, c.hh, thick), c.At(-c.hw, c.hh, thick) };
-        dl->AddConvexPolyFilled(q, 4, Col(150 * ink, 136 * ink, 122 * ink, a));
         int tw = 0, th = 0;
         ImTextureID tex = cy >= 0.0f ? textures::GetScaled(k.code, (int)h, &tw, &th) : 0;
         bool sleeve = false;
-        if (!tex) { tex = textures::GetUICrisp(settings::CardBackTexture(), h, &tw, &th); sleeve = true; }
+        if (!tex) { tex = ui::NoteBack(textures::GetUICrisp(settings::CardBackTexture(), h, &tw, &th)); sleeve = true; }
         // Older links sit a little in the dark of the pile.
         const float lit = (0.66f + 0.34f * std::max(0.0f, std::fabs(cy) * 1.06f - 0.06f)) * (1.0f - 0.075f * std::min(4.0f, k.depth)) * (1.0f - 0.52f * k.grey);
+        if (tex) {
+            const float m = cy < 0.0f ? 1.0f : 0.0f;
+            const ImVec2 q[4] = { c.At(-c.hw, -c.hh), c.At(c.hw, -c.hh), c.At(c.hw, c.hh), c.At(-c.hw, c.hh) }, uv[4] = { ImVec2(m, 0), ImVec2(1 - m, 0), ImVec2(1 - m, 1), ImVec2(m, 1) };
+            ImVec2 o[4] = { c.At(-c.hw, -c.hh, thick), c.At(c.hw, -c.hh, thick), c.At(c.hw, c.hh, thick), c.At(-c.hw, c.hh, thick) };
+            for (int j = 0; j < 4; ++j) o[j] = ImVec2(o[j].x - q[j].x, o[j].y - q[j].y);
+            ui::CardEdge(dl, tex, uv, q, o, Col(255 * ink * lit, 255 * ink * lit, 255 * ink * lit, a));
+            if (!sleeve && burn > 0.0f) SideLight(dl, q, o, Col(255, 206, 122, 0.85f * burn * a));   // its sides go to light with its face
+        }
         if (tex) CardFace(dl, c, tex, cy < 0.0f, Col(255 * lit, 255 * lit, 255 * Mix(lit, std::min(1.0f, lit * 1.12f), k.grey), a));
         if (!sleeve && burn > 0.0f) {
             zonefx::Additive(dl, true);
@@ -855,6 +889,7 @@ constexpr float kDieRoll = 1.12f, kCoinAir = 0.78f, kCoinHop = 0.68f, kTossStep 
 namespace dfx {
 
 void TossClear() { g_throw.t = -1.0f; }
+bool TossUp() { return g_throw.t >= 0.0f; }
 
 void TossPreload() { for (const char* s : { "fx/toss_coin", "fx/toss_dice", "fx/toss_resin" }) textures::PreloadUIAsync(s); }
 

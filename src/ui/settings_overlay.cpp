@@ -14,6 +14,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/settings_overlay.hpp"
+#include "ui/card_edge.hpp"
 #include "ui/theme.hpp"
 #include "duel_engine.hpp"
 #include "ui/textures.hpp"   // card-back preview
@@ -926,6 +927,12 @@ void SetCardBand(CardBand b) {
     prefs::SetInt("card_band", (int)b);
 }
 
+CardEdges GetCardEdges() { return ui::g_stock_edges ? CardEdges::Stock : CardEdges::Band; }
+void SetCardEdges(CardEdges e) {
+    ui::g_stock_edges = e != CardEdges::Band;
+    prefs::SetInt("card_edges", ui::g_stock_edges ? 0 : 1);
+}
+
 void SetCardBack(CardBack cb) {
     int i = (int)cb;
     if (i < 0 || i >= (int)CardBack::COUNT) return;
@@ -943,6 +950,7 @@ void InitPrefs() {
     int i = prefs::GetInt("card_back", (int)CardBack::Red);
     if (i < 0 || i >= (int)CardBack::COUNT) i = (int)CardBack::Red;
     g_card_back = (CardBack)i;
+    ui::g_stock_edges = prefs::GetInt("card_edges", 0) != 1;
     i = prefs::GetInt("card_band", 0);
     g_card_band = i < 0 || i >= (int)CardBand::COUNT ? CardBand::Auto : (CardBand)i;
 
@@ -3101,7 +3109,7 @@ void Render(App& app, bool in_duel) {
     {
         // The mockup's link row; it expands in place, so the chevron turns
         // to point DOWN when open.
-        linkRow("Card Back", "Choose the cover of your cards and the band round it", &g_show_cardback);
+        linkRow("Card Back", "Choose the cover of your cards, its band and their edges", &g_show_cardback);
     }
 
     if (g_show_cardback) {
@@ -3115,6 +3123,9 @@ void Render(App& app, bool in_duel) {
             if (r >= 0) SetCardBack((CardBack)r);
             const int b = comboRow("Band", nullptr, kCardBandLabel, (int)CardBand::COUNT, (int)GetCardBand());
             if (b >= 0) SetCardBand((CardBand)b);
+            static const char* const kEdges[(int)CardEdges::COUNT] = { "Grey-Black", "Match Band" };
+            const int e = comboRow("Edges", nullptr, kEdges, (int)CardEdges::COUNT, (int)GetCardEdges());
+            if (e >= 0) SetCardEdges((CardEdges)e);
         }
 
         ImGui::Dummy(ImVec2(0, S(1.95f)));
@@ -4326,6 +4337,7 @@ void Render(App& app, bool in_duel) {
                 SetEffectSpotlightAutoFocusDisabled(false);
                 SetCardBack(CardBack::Red);
                 SetCardBand(CardBand::Auto);
+                SetCardEdges(CardEdges::Stock);
                 SetBackgroundMode(BackgroundMode::Video);
                 g_reset_armed = false;
             }

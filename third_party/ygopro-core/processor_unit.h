@@ -669,10 +669,11 @@ struct AnnounceRace : public Process<true> {
 };
 struct AnnounceAttribute : public Process<true> {
 	uint8_t playerid;
-	uint8_t count;
+	uint8_t min;
+	uint8_t max;
 	uint32_t available;
-	AnnounceAttribute(uint16_t step_, uint8_t playerid_, uint8_t count_, uint32_t available_) :
-		Process(step_), playerid(playerid_), count(count_), available(available_) {}
+	AnnounceAttribute(uint16_t step_, uint8_t playerid_, uint8_t min_, uint8_t max_, uint32_t available_) :
+		Process(step_), playerid(playerid_), min(min_), max(max_), available(available_) {}
 };
 struct AnnounceCard : public Process<true> {
 	uint8_t playerid;

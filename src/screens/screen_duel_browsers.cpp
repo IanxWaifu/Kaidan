@@ -10,7 +10,9 @@
 //   RenderSelectGrouped                  grouped MSG_SELECT_CARD picking
 //   RenderForcedEffectBrowser            mandatory chain picks, ordered then
 //                                        confirmed in one window
-//   RenderEffectPrompt / RenderEffectTerminal / RenderEffectChoices
+//   RenderEffectTerminal
+//
+// The window they are drawn in is namespace prompt, screen_duel_prompts.cpp.
 //
 // They belong together: they share the browse_* / pv_* / effect_* member state,
 // they read the engine's option lists rather than duel state directly, and each
@@ -50,6 +52,16 @@
 
 namespace kaidan {
 
+// The buttons under a card picker. An exact number of cards is sent with the last click and
+// needs none; Confirm is for the rest, once the core takes what is picked. With nothing
+// picked, a selection that may be refused can be. A right-click does the same.
+static bool PickHasFoot() { return engine::CardSelectFinishable() || engine::CardSelectMax() > engine::CardSelectMin(); }
+static int PickFoot(prompt::Win& w) {
+    if (!PickHasFoot()) return 0;
+    const bool fin = engine::CardSelectFinishable();
+    return fin && !engine::CardSelectAnyPicked() ? prompt::Foot(w, nullptr, "Decline", true) : prompt::Foot(w, "Confirm", nullptr, fin);
+}
+
 namespace skin = ui::skin;
 using theme::S;
 using duel::CardInst;
@@ -81,20 +93,6 @@ void ScreenDuel::OpenPilePreview(int player, int location, const char* title) {
     pv_loc_    = location;
     pv_title_  = title;
 }
-
-// Slack added to every card-strip panel's width, and it is load-bearing at
-// exactly `visible` cards.
-//
-// ImGui truncates a window's size (SizeFull = IM_TRUNC(size)), and the strip's
-// child is then sized from that TRUNCATED width minus an UNtruncated innerpad*2 —
-// so at some UI scales the child lands one pixel narrower than the strip it has
-// to hold. ImGui answers with a horizontal scrollbar, but `scrolls` is false at
-// exactly that count, so no scrollbar height was budgeted and the bar draws
-// across the bottom of the cards.
-//
-// Worked example at scale 1.344: strip 744.24, window truncates to 781, child
-// 781 - 37.632 = 743.368 -> 743, content 744. One pixel, one stray scrollbar.
-static constexpr float kPanelWidthSlack = 2.0f;
 
 void ScreenDuel::RenderPileBrowser(App& app) {
     (void)app;
@@ -446,83 +444,26 @@ void ScreenDuel::RenderPileBrowser(App& app) {
         }
     }
 
-    ImGuiIO& io = ImGui::GetIO();
-    // sw was used to window-center the viewer; we now center X to the duel mat
-    // instead, so only sh (for vertical centering) is needed.
-    float sh = io.DisplaySize.y;
+    // The board stays in view behind it: nothing is dimmed.
+    const float cardh = S(150.0f), cardw = cardh * 0.685f, cpad = S(10.0f);
+    const prompt::Flow flow = prompt::Lay({ (int)pile->size() }, cardw, cardh, cpad, 0.0f, 0.0f, 5);
+    const bool acting = browse_activate_ || browse_chain_;
+    const std::string hint = browse_select_ ? engine::SelectHintText() : std::string();
+    const char* say = browse_select_ ? (hint.empty() ? "Select a card." : hint.c_str())
+                    : browse_extra_summon_ && acting ? "Click a monster to Summon it, or pick a card and use its effect."
+                    : browse_extra_summon_ ? "Click a monster to Summon it."
+                    : acting ? "Pick a card, then use its effect." : nullptr;
+    // How many cards are in the pile, or while picking from it, how many are picked.
+    const std::string have = browse_select_ ? prompt::PickCount() : std::to_string(pile->size()) + (pile->size() == 1 ? " card" : " cards");
+    const uint32_t asks = browse_select_ ? engine::AskingCard() : 0;
+    prompt::Win w;
+    prompt::Begin(w, "##pilebrowser", prompt::FlowW(flow), prompt::HeadH(asks, say) + flow.view + (!browse_select_ || PickHasFoot() ? prompt::FootH() : prompt::kPad()),
+                  ImVec2(mat_x_ + mat_w_ * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f), browse_title_, have.c_str(), asks, say);
+    if (w.on_card) next_hover_ = asks;
+    const ImVec2 o = prompt::BeginFlow(w, flow, "##cards");
 
-    // EdoPro-style card thumbnails: compact, all in ONE horizontal row, scrolled
-    // with the mouse wheel. No screen dim — the board stays fully visible behind.
-    float cardh   = S(150.f);
-    float cardw   = cardh * 0.685f;     // standard YGO card ratio
-    float cpad    = S(10.f);
-    float head_h  = S(34.f);
-    // Activate mode AND optional-chain mode both reserve a small extra row ABOVE
-    // the OK button for the "Use Effect" confirm button, so it can never overlap
-    // OK — clicking a glowing card only SELECTS it (same select-then-confirm flow
-    // for both now); this button is the actual confirm for either kind of pick.
-    float act_row_h = (browse_activate_ || browse_chain_) ? S(30.f) : 0.0f;
-    float foot_h  = S(48.f) + act_row_h;
-    float innerpad = S(14.f);
-
-    // Panel sized to show exactly 5 cards at once; more than that scrolls. The
-    // window width fits 5 cards + gaps + padding; a horizontal scroll bar appears
-    // under the row when the pile holds more than 5.
-    int   visible    = 5;
-    float scroll_h   = S(16.f);                       // space for the scroll bar
-    float strip_w    = visible * cardw + (visible - 1) * cpad;
-    float pw         = strip_w + innerpad * 2.0f + kPanelWidthSlack;
-    bool  scrolls    = (int)pile->size() > visible;
-    float ph = head_h + cardh + (scrolls ? scroll_h : 0.0f) + foot_h + innerpad * 2.0f;
-    // X-center to the duel mat (not the whole window) so the sidebar doesn't pull
-    // the viewer off-center. Y is left where it was — vertically window-centered.
-    float px = mat_x_ + mat_w_ * 0.5f - pw * 0.5f;
-    float py = (sh - ph) * 0.5f;
-
-    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(pw, ph));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(innerpad, innerpad));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(6.f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x120E18, 0.97f));
-    ImGui::PushStyleColor(ImGuiCol_Border,  theme::Crimson());
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(2.0f));
-    // No mouse scrolling — see the note on ##selgrouped.
-    ImGui::Begin("##pilebrowser", nullptr,
-        ImGuiWindowFlags_NoDecoration |
-        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoScrollWithMouse);
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 wp = ImGui::GetWindowPos();
-    ImVec2 ws = ImGui::GetWindowSize();
-
-    // Header: title + count.
-    ImGui::PushFont(fonts::Label);
-    char hdr[96];
-    std::snprintf(hdr, sizeof(hdr), "%s  (%d)", browse_title_, (int)pile->size());
-    dl->AddText(ImVec2(wp.x + innerpad + S(2.f), wp.y + S(8.f)),
-                theme::U32(theme::HEX_GOLD), hdr);
-    ImGui::PopFont();
-
-    // Single horizontal strip of cards with a visible scroll bar (mouse wheel
-    // also scrolls). Sized to exactly 5 cards; extras scroll into view.
-    ImGui::SetCursorPos(ImVec2(innerpad, head_h + S(4.f)));
-    ImGui::BeginChild("##pilescroll",
-                      ImVec2(ws.x - innerpad*2.0f, cardh + (scrolls ? scroll_h : 0.0f) + S(6.f)),
-                      false, ImGuiWindowFlags_HorizontalScrollbar);
-
-    // Redirect vertical wheel to horizontal scroll so the wheel sifts the row.
-    if (ImGui::IsWindowHovered() && io.MouseWheel != 0.0f) {
-        float sx = ImGui::GetScrollX();
-        ImGui::SetScrollX(sx - io.MouseWheel * (cardw + cpad));
-    }
-
-    // Tracks the screen position + action of whichever card is currently selected
-    // for activation (browse_activate_sel_), captured live each frame so the "Use
-    // Effect" button below always lines up with it — even if the strip has been
-    // scrolled since the card was selected. Declared here (not inside the loop's
-    // block) so it's still valid after EndChild, where the button is drawn.
-    ImVec2 sel_cur(0.0f, 0.0f);
+    // The action of the card picked to activate (browse_activate_sel_), found again each
+    // frame for the "Use effect" button under the cards.
     bool sel_found = false;
     engine::IdleAction sel_action{};
     // Same idea, for an optional chain-trigger pick — ignition and chain share
@@ -540,26 +481,18 @@ void ScreenDuel::RenderPileBrowser(App& app) {
     if (browse_extra_summon_) spCodes = engine::SpSummonCodesFrom((uint8_t)browse_loc_);
 
     if (pile->empty()) {
-        ImGui::PushFont(fonts::Body);
-        ImGui::SetCursorPos(ImVec2(S(8.f), cardh*0.45f));
-        // Focused mode filtered a non-empty pile down to zero matches (the last
-        // live option resolved between the menu click and this frame) — say so
-        // rather than the flatly wrong "This location is empty."
-        bool focusedEmpty = !browse_select_ &&
-                            (browse_extra_summon_ || browse_activate_ || browse_chain_);
-        ImGui::TextColored(ImVec4(0.7f,0.7f,0.78f,1.0f),
-                           focusedEmpty ? "No options available right now."
-                                        : "This location is empty.");
-        ImGui::PopFont();
+        // A filtered view can run out of matches while the pile still holds cards.
+        const char* none = !browse_select_ && (browse_extra_summon_ || acting) ? "No options available right now." : "This location is empty.";
+        ImGui::GetWindowDrawList()->AddText(prompt::Body(), S(16.0f), ImVec2(w.p.x + prompt::kPad(), w.top + cardh * 0.42f), theme::U32(theme::HEX_DP_MUTED), none);
     } else {
         ImDrawList* cdl = ImGui::GetWindowDrawList();
         for (int i = 0; i < (int)pile->size(); ++i) {
-            if (i != 0) ImGui::SameLine(0.0f, cpad);
-            ImVec2 cur = ImGui::GetCursorScreenPos();
-
+            const ImVec2 cur(o.x + flow.at[(size_t)i].x, o.y + flow.at[(size_t)i].y);
+            ImGui::SetCursorScreenPos(cur);
             ImGui::PushID(i);
             ImGui::InvisibleButton("##bc", ImVec2(cardw, cardh));
             bool hov = ImGui::IsItemHovered();
+            const bool vis = ImGui::IsItemVisible();             // scrolled out of sight, its picture is not asked for
             uint32_t id = (*pile)[i].id;
             // A face-down BANISHED card is hidden information exactly the way a
             // Set card on the field is, and this viewer showed it face-up. The
@@ -575,8 +508,8 @@ void ScreenDuel::RenderPileBrowser(App& app) {
             const bool hide_id = PileCardIdentityHidden((*pile)[i], browse_player_,
                                                         (uint8_t)browse_loc_);
             int tw=0, th=0;
-            ImTextureID tex = hide_id ? CardBack(cardh, &tw, &th)
-                                      : textures::GetScaled(id, (int)cardh, &tw, &th);
+            ImTextureID tex = !vis ? 0 : hide_id ? CardBack(cardh, &tw, &th)
+                                              : textures::GetScaled(id, (int)cardh, &tw, &th);
             if (tex)
                 DrawCardFit(cdl, tex, tw, th, cur, ImVec2(cur.x+cardw, cur.y+cardh));
             else
@@ -635,10 +568,10 @@ void ScreenDuel::RenderPileBrowser(App& app) {
             const engine::ChainOption* chainOptAt = nullptr;
             if (browse_chain_ && true_seq >= 0) {
                 uint8_t bl = (uint8_t)browse_loc_;
-                for (auto& o : engine::ChainOptions())
-                    if (o.controller == engine::LocalSeat() && o.optional &&
-                        (o.location & 0x7F) == bl && o.sequence == (uint32_t)true_seq) {
-                        chainIdx = o.index; chainOptAt = &o; break;
+                for (auto& co : engine::ChainOptions())
+                    if (co.controller == engine::LocalSeat() && co.optional &&
+                        (co.location & 0x7F) == bl && co.sequence == (uint32_t)true_seq) {
+                        chainIdx = co.index; chainOptAt = &co; break;
                     }
             }
             // Has this exact card already been committed to the chain? The badge
@@ -700,7 +633,7 @@ void ScreenDuel::RenderPileBrowser(App& app) {
             // once a chain pick is committed; its order badge takes over instead.
             if (chainOrder <= 0) {
                 const char* actionLabel = summonable            ? "Special Summon"
-                                        : (hasAct || hasChain)   ? "Use Effect"
+                                        : (hasAct || hasChain)   ? "Effect"
                                                                   : nullptr;
                 if (actionLabel) {
                     ImFont* capf = fonts::Caption ? fonts::Caption : ImGui::GetFont();
@@ -751,7 +684,7 @@ void ScreenDuel::RenderPileBrowser(App& app) {
             if ((hasAct || hasChain) && ImGui::IsItemClicked(ImGuiMouseButton_Left))
                 browse_activate_sel_ = (browse_activate_sel_ == i) ? -1 : i;
             if (hasAct && i == browse_activate_sel_) {
-                sel_cur = cur; sel_found = true;
+                sel_found = true;
                 sel_action = *actAt;
                 sel_is_chain = false;
             }
@@ -763,7 +696,7 @@ void ScreenDuel::RenderPileBrowser(App& app) {
             // engine::ChainOptions() with a fresh list right away, which would
             // leave a held pointer dangling.
             if (hasChain && chainOrder <= 0 && i == browse_activate_sel_) {
-                sel_cur = cur; sel_found = true;
+                sel_found = true;
                 sel_is_chain = true;
                 sel_chain_idx = chainIdx;
                 if (chainOptAt) sel_chain_opt = *chainOptAt;
@@ -801,158 +734,104 @@ void ScreenDuel::RenderPileBrowser(App& app) {
         // selection so the button below doesn't try to fire something that's gone.
         if (browse_activate_sel_ >= 0 && !sel_found) browse_activate_sel_ = -1;
     }
-    ImGui::EndChild();
+    prompt::EndFlow(w, flow, o);
 
-    // "Use Effect" confirm button: only appears once a glowing card has been
-    // selected, sitting in its own small reserved row directly under that card —
-    // clearly separate from the OK button below so the two can never overlap.
-    // Shared by BOTH ignition/idle effects and optional chain triggers now — same
-    // template, just dispatching through whichever engine call matches the
-    // current selection (sel_is_chain). Neither kind closes the browser here any
-    // more: it stays open so the next live option (if any) can be picked the same
-    // way, and the top-of-frame checks above auto-close it once this location's
-    // pile genuinely has nothing left. Mandatory chain picks are still entirely
-    // separate — those queue via the dedicated Forced Effect Browser, not here.
-    float use_eff_h = 0.0f;
-    if ((browse_activate_ || browse_chain_) && browse_activate_sel_ >= 0 && sel_found) {
-        float btnw = S(96.f), btnh = S(24.f);
-        float bx = sel_cur.x + cardw * 0.5f - btnw * 0.5f - wp.x;   // window-relative
-        float clampMin = S(4.f), clampMax = ws.x - btnw - S(4.f);
-        if (bx < clampMin) bx = clampMin;
-        if (bx > clampMax) bx = clampMax;
-        float by = head_h + cardh + (scrolls ? scroll_h : 0.0f) + S(6.f);
-        ImGui::SetCursorPos(ImVec2(bx, by));
-        ImGui::PushFont(fonts::Caption ? fonts::Caption : fonts::Body);
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::U32(theme::HEX_GOLD, 0.85f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_GOLD));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::U32(0xB8860B));
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::U32(theme::HEX_BLACK));
-        if (kaidan::ui::skin::Button("Use Effect", ImVec2(btnw, btnh))) {
-            // IS THERE ANYTHING ELSE TO PICK IN HERE? Counted BEFORE the dispatch,
-            // because sending clears the engine's option list.
-            //
-            // Committing an effect used to leave this browser open through the
-            // core's pacing hold (the chaining flash), and by then the only row the
-            // focused filter could still find was the card just sent — it stays in
-            // ChainLinks() so its link badge survives. The window therefore
-            // appeared to close and immediately reopen as a fresh, one-card pile
-            // showing the effect already being used, highlighted, and then shut
-            // itself again when the hold ended. Nothing was pickable in it for that
-            // entire time.
-            //
-            // The pacing grace itself is still right — it is what lets a run of
-            // triggers in one pile be answered in a single window instead of it
-            // slamming shut between them. It just must not apply when this pile has
-            // nothing left to offer, which is the common case and the one Aimer hit.
-            const uint8_t cbl = (uint8_t)(browse_loc_ & 0x7F);
-            int others_here = 0;
-            if (sel_is_chain) {
-                // A chain activation ends this window, full stop. Counting the
-                // other options first was wrong: they are alternatives to the one
-                // being sent, not a queue, and the core does not re-offer them
-                // (see the guard at the top of this function). Closing on the same
-                // frame as the send means the dead one-card view never draws even
-                // once, so the activation animation comes up on a clear board.
-                others_here = 0;
-            } else {
-                for (auto& a : engine::IdleActions())
-                    if (a.kind == engine::IdleKind::Activate &&
-                        (a.location & 0x7F) == cbl &&
-                        !(a.sequence == sel_action.sequence && a.code == sel_action.code))
-                        ++others_here;
-            }
-            if (sel_is_chain) {
-                // What this browser BELIEVES it's sending, logged before the
-                // send so it can be diffed against the engine's own "CHAIN
-                // option[]"/"ACTIVATE index=" lines for the same event — added
-                // for a bug report that a deck-triggered chain's selection UI
-                // showed the wrong card. sel_chain_opt was captured this same
-                // frame (see the per-card loop above), so this is exactly what
-                // the player was looking at when they clicked, not a stale copy.
-                engine::DebugLog(
-                    "[ui] pile chain confirm: browse_loc=%02X browse_player=%d row=%d "
-                    "-> idx=%d code=%u loc=%02X seq=%u con=%u\n",
-                    (uint8_t)browse_loc_, browse_player_, browse_activate_sel_,
-                    sel_chain_idx, sel_chain_opt.code, sel_chain_opt.location,
-                    sel_chain_opt.sequence, sel_chain_opt.controller);
-                engine::ActivateChainByIndex(sel_chain_idx);
-                SpotlightChainActivation(sel_chain_opt.code, sel_chain_opt.desc,
-                                         sel_chain_opt.location, sel_chain_opt.sequence,
-                                         sel_chain_opt.controller);
-            } else {
-                SpotlightIdleActivation(sel_action.code, sel_action.desc, sel_action.location,
-                                        sel_action.sequence, sel_action.controller);
-                engine::ChooseIdleAction(sel_action);
-            }
-            browse_activate_sel_ = -1;
-            // Nothing else in this pile can be chosen, so the decision is over:
-            // close now rather than riding the pacing hold with a dead, unpickable
-            // window on screen. The activation itself is unaffected — the cut-in
-            // spotlight is its own overlay and the chain link's badge is read live
-            // from the engine, neither of which needs this browser to be open.
-            //
-            // Flags only, NO early return: this point sits inside a PushFont +
-            // PushStyleColor(4) pair with an ImGui::End() still owed further down,
-            // so returning from here would leak that state and corrupt the UI for
-            // every window drawn after it. Clearing browse_active_ is enough — the
-            // guard at the top of this function closes the browser on the very next
-            // frame, and this frame's rows were already built from the pre-send
-            // option list, so the dead one-card view never gets drawn at all.
-            if (others_here == 0) {
-                browse_active_       = false;
-                browse_chain_        = false;
-                browse_activate_     = false;
-                browse_extra_summon_ = false;
-            }
+    // "Use effect" sends the card picked above, an ignition effect or an optional chain
+    // trigger alike. The window stays while there is more to pick here; the checks at the
+    // top close it once there is not. Mandatory effects are ordered and sent from
+    // RenderForcedEffectBrowser, never from here.
+    const bool use = acting && browse_activate_sel_ >= 0 && sel_found;
+    const int hit = browse_select_ ? PickFoot(w) : prompt::Foot(w, acting ? "Use effect" : nullptr, "Close", use);
+    prompt::End(w);
+    if (browse_select_ && hit) { engine::FinishCardSelection(); return; }
+    if (hit == 1) {
+        // IS THERE ANYTHING ELSE TO PICK IN HERE? Counted BEFORE the dispatch,
+        // because sending clears the engine's option list.
+        //
+        // Committing an effect used to leave this browser open through the
+        // core's pacing hold (the chaining flash), and by then the only row the
+        // focused filter could still find was the card just sent — it stays in
+        // ChainLinks() so its link badge survives. The window therefore
+        // appeared to close and immediately reopen as a fresh, one-card pile
+        // showing the effect already being used, highlighted, and then shut
+        // itself again when the hold ended. Nothing was pickable in it for that
+        // entire time.
+        //
+        // The pacing grace itself is still right — it is what lets a run of
+        // triggers in one pile be answered in a single window instead of it
+        // slamming shut between them. It just must not apply when this pile has
+        // nothing left to offer, which is the common case and the one Aimer hit.
+        const uint8_t cbl = (uint8_t)(browse_loc_ & 0x7F);
+        int others_here = 0;
+        if (sel_is_chain) {
+            // A chain activation ends this window, full stop. Counting the
+            // other options first was wrong: they are alternatives to the one
+            // being sent, not a queue, and the core does not re-offer them
+            // (see the guard at the top of this function). Closing on the same
+            // frame as the send means the dead one-card view never draws even
+            // once, so the activation animation comes up on a clear board.
+            others_here = 0;
+        } else {
+            for (auto& a : engine::IdleActions())
+                if (a.kind == engine::IdleKind::Activate &&
+                    (a.location & 0x7F) == cbl &&
+                    !(a.sequence == sel_action.sequence && a.code == sel_action.code))
+                    ++others_here;
         }
-        ImGui::PopStyleColor(4);
-        ImGui::PopFont();
-        use_eff_h = btnh + S(6.f);
-    }
-
-    // Footer: OK button to close (only when not a mandatory selection). Placed
-    // below the card strip AND its scroll bar (when present) — and below the "Use
-    // Effect" row too, when it's showing — so nothing overlaps. This button ONLY
-    // closes the browser — it never dispatches anything itself. Ignition/idle and
-    // optional-chain picks are sent from the "Use Effect" button above; mandatory
-    // chain picks are queued and confirmed exclusively from the dedicated Forced
-    // Effect Browser (RenderForcedEffectBrowser), never from here.
-    float strip_bottom = head_h + cardh + (scrolls ? scroll_h : 0.0f) + S(6.f) + use_eff_h;
-    ImGui::SetCursorPos(ImVec2(ws.x*0.5f - S(70.f), strip_bottom + S(12.f)));
-    if (!browse_select_) {
-        ImGui::PushFont(fonts::Label);
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::Crimson());
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_CRIMSON));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::U32(0x8C0E1E));
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::White());
-        if (kaidan::ui::skin::Button("OK", ImVec2(S(140.f), S(32.f)))) {
-            browse_active_ = false;
-            browse_explicit_.clear();
+        if (sel_is_chain) {
+            // What this browser BELIEVES it's sending, logged before the
+            // send so it can be diffed against the engine's own "CHAIN
+            // option[]"/"ACTIVATE index=" lines for the same event — added
+            // for a bug report that a deck-triggered chain's selection UI
+            // showed the wrong card. sel_chain_opt was captured this same
+            // frame (see the per-card loop above), so this is exactly what
+            // the player was looking at when they clicked, not a stale copy.
+            engine::DebugLog(
+                "[ui] pile chain confirm: browse_loc=%02X browse_player=%d row=%d "
+                "-> idx=%d code=%u loc=%02X seq=%u con=%u\n",
+                (uint8_t)browse_loc_, browse_player_, browse_activate_sel_,
+                sel_chain_idx, sel_chain_opt.code, sel_chain_opt.location,
+                sel_chain_opt.sequence, sel_chain_opt.controller);
+            engine::ActivateChainByIndex(sel_chain_idx);
+            SpotlightChainActivation(sel_chain_opt.code, sel_chain_opt.desc,
+                                     sel_chain_opt.location, sel_chain_opt.sequence,
+                                     sel_chain_opt.controller);
+        } else {
+            SpotlightIdleActivation(sel_action.code, sel_action.desc, sel_action.location,
+                                    sel_action.sequence, sel_action.controller);
+            engine::ChooseIdleAction(sel_action);
+        }
+        browse_activate_sel_ = -1;
+        // Nothing else in this pile can be chosen, so the decision is over:
+        // close now rather than riding the pacing hold with a dead, unpickable
+        // window on screen. The activation itself is unaffected — the cut-in
+        // spotlight is its own overlay and the chain link's badge is read live
+        // from the engine, neither of which needs this browser to be open.
+        //
+        // Flags only: the guard at the top of this function closes it on the next frame.
+        if (others_here == 0) {
+            browse_active_       = false;
+            browse_chain_        = false;
+            browse_activate_     = false;
             browse_extra_summon_ = false;
-            browse_activate_ = false;
-            // Closing manually mid-chain doesn't decline anything already SENT —
-            // those picks stand (the core keeps them; badges are read live from
-            // engine::ChainLinks(), not local state) — it just drops OUT of the
-            // picker. Any still-QUEUED mandatory picks (forced_order_, gold badges,
-            // never sent) are deliberately left alone rather than cleared here —
-            // the Forced Effect Browser's "Confirm" button still shows and can
-            // send them even with this pile browser closed (forced_order_ isn't
-            // scoped to it).
-            browse_chain_ = false;
-            browse_activate_sel_ = -1;
         }
-        ImGui::PopStyleColor(4);
-        ImGui::PopFont();
-    } else {
-        ImGui::PushFont(fonts::Body);
-        ImGui::TextColored(ImVec4(0.85f,0.78f,0.55f,1.0f),
-                           "Select a card to add to your hand.");
-        ImGui::PopFont();
     }
-
-    ImGui::End();
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
+    if (hit == 2) {
+        browse_active_ = false;
+        browse_explicit_.clear();
+        browse_extra_summon_ = false;
+        browse_activate_ = false;
+        // Closing manually mid-chain doesn't decline anything already SENT —
+        // those picks stand (the core keeps them; badges are read live from
+        // engine::ChainLinks(), not local state) — it just drops OUT of the
+        // picker. Any still-QUEUED mandatory picks (forced_order_, gold badges,
+        // never sent) are deliberately left alone rather than cleared here —
+        // the Forced Effect Browser's "Confirm" button still shows and can
+        // send them even with this pile browser closed (forced_order_ isn't
+        // scoped to it).
+        browse_chain_ = false;
+        browse_activate_sel_ = -1;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -980,78 +859,26 @@ void ScreenDuel::RenderPilePreview(App& app) {
     }
     const std::vector<duel::CardInst>* pile = &ordered_pile;
 
-    ImGuiIO& io = ImGui::GetIO();
-    float sh = io.DisplaySize.y;
-
-    float cardh  = S(150.f);
-    float cardw  = cardh * 0.685f;
-    float cpad   = S(10.f);
-    float head_h = S(34.f);
-    float foot_h = S(48.f);
-    float innerpad = S(14.f);
-
-    int   visible  = 5;
-    float scroll_h = S(16.f);
-    float strip_w  = visible * cardw + (visible - 1) * cpad;
-    float pw = strip_w + innerpad * 2.0f + kPanelWidthSlack;
-    bool  scrolls = (int)pile->size() > visible;
-    float ph = head_h + cardh + (scrolls ? scroll_h : 0.0f) + foot_h + innerpad * 2.0f;
-
-    // Offset from the action browser's default (mat-centred) spot so the two
-    // don't land exactly on top of each other when both happen to be open at
-    // once — nudged down-right, staying fully on screen.
-    float px = mat_x_ + mat_w_ * 0.5f - pw * 0.5f + S(46.f);
-    float py = (sh - ph) * 0.5f + S(46.f);
-    if (px + pw > io.DisplaySize.x - S(8.f)) px = io.DisplaySize.x - S(8.f) - pw;
-    if (py + ph > sh - S(8.f)) py = sh - S(8.f) - ph;
-
-    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(pw, ph));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(innerpad, innerpad));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(6.f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x120E18, 0.97f));
-    ImGui::PushStyleColor(ImGuiCol_Border,  theme::U32(theme::HEX_BORDER_LIT, 0.85f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(2.0f));
-    // No mouse scrolling — see the note on ##selgrouped.
-    ImGui::Begin("##pilepreview", nullptr,
-        ImGuiWindowFlags_NoDecoration |
-        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoScrollWithMouse);
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 wp = ImGui::GetWindowPos();
-    ImVec2 ws = ImGui::GetWindowSize();
-
-    ImGui::PushFont(fonts::Label);
-    char hdr[96];
-    std::snprintf(hdr, sizeof(hdr), "%s  (%d)", pv_title_, (int)pile->size());
-    dl->AddText(ImVec2(wp.x + innerpad + S(2.f), wp.y + S(8.f)),
-                theme::U32(theme::HEX_MIST), hdr);
-    ImGui::PopFont();
-
-    ImGui::SetCursorPos(ImVec2(innerpad, head_h + S(4.f)));
-    ImGui::BeginChild("##pilepreviewscroll",
-                      ImVec2(ws.x - innerpad*2.0f, cardh + (scrolls ? scroll_h : 0.0f) + S(6.f)),
-                      false, ImGuiWindowFlags_HorizontalScrollbar);
-
-    if (ImGui::IsWindowHovered() && io.MouseWheel != 0.0f) {
-        float sx = ImGui::GetScrollX();
-        ImGui::SetScrollX(sx - io.MouseWheel * (cardw + cpad));
-    }
+    const float cardh = S(150.0f), cardw = cardh * 0.685f, cpad = S(10.0f);
+    const prompt::Flow flow = prompt::Lay({ (int)pile->size() }, cardw, cardh, cpad, 0.0f, 0.0f, 5);
+    char have[24];
+    std::snprintf(have, sizeof(have), "%d", (int)pile->size());
+    // A little down and to the right of the action browser, for when both are open.
+    prompt::Win w;
+    prompt::Begin(w, "##pilepreview", prompt::FlowW(flow), prompt::HeadH(0, nullptr) + flow.view + prompt::FootH(),
+                  ImVec2(mat_x_ + mat_w_ * 0.5f + S(46.0f), ImGui::GetIO().DisplaySize.y * 0.5f + S(46.0f)), pv_title_, have, 0, nullptr);
+    const ImVec2 o = prompt::BeginFlow(w, flow, "##cards");
 
     if (pile->empty()) {
-        ImGui::PushFont(fonts::Body);
-        ImGui::SetCursorPos(ImVec2(S(8.f), cardh*0.45f));
-        ImGui::TextColored(ImVec4(0.7f,0.7f,0.78f,1.0f), "This location is empty.");
-        ImGui::PopFont();
+        ImGui::GetWindowDrawList()->AddText(prompt::Body(), S(16.0f), ImVec2(w.p.x + prompt::kPad(), w.top + cardh * 0.42f), theme::U32(theme::HEX_DP_MUTED), "This location is empty.");
     } else {
         ImDrawList* cdl = ImGui::GetWindowDrawList();
         for (int i = 0; i < (int)pile->size(); ++i) {
-            if (i != 0) ImGui::SameLine(0.0f, cpad);
-            ImVec2 cur = ImGui::GetCursorScreenPos();
-
+            const ImVec2 cur(o.x + flow.at[(size_t)i].x, o.y + flow.at[(size_t)i].y);
+            ImGui::SetCursorScreenPos(cur);
             ImGui::PushID(i);
             ImGui::InvisibleButton("##pvc", ImVec2(cardw, cardh));
+            if (!ImGui::IsItemVisible()) { ImGui::PopID(); continue; }
             bool hov = ImGui::IsItemHovered();
             uint32_t id = (*pile)[i].id;
             // Same gate as the pile browser above — this is the read-only
@@ -1090,22 +917,9 @@ void ScreenDuel::RenderPilePreview(App& app) {
             ImGui::PopID();
         }
     }
-    ImGui::EndChild();
-
-    ImGui::SetCursorPos(ImVec2(ws.x*0.5f - S(70.f), head_h + cardh + (scrolls ? scroll_h : 0.0f) + S(18.f)));
-    ImGui::PushFont(fonts::Label);
-    ImGui::PushStyleColor(ImGuiCol_Button, theme::U32(theme::HEX_DEEP, 0.9f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_BORDER_LIT, 0.95f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::U32(0x362A44));
-    ImGui::PushStyleColor(ImGuiCol_Text, theme::White());
-    if (kaidan::ui::skin::Button("Close", ImVec2(S(140.f), S(32.f))))
-        pv_active_ = false;
-    ImGui::PopStyleColor(4);
-    ImGui::PopFont();
-
-    ImGui::End();
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
+    prompt::EndFlow(w, flow, o);
+    if (prompt::Foot(w, nullptr, "Close", true)) pv_active_ = false;
+    prompt::End(w);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1120,23 +934,28 @@ void ScreenDuel::RenderPilePreview(App& app) {
 // ─────────────────────────────────────────────────────────────────────────────
 void ScreenDuel::RenderSelectGrouped(App& app) {
     (void)app;
-    if (!select_grouped_ || !engine::AwaitingCardSelect()) return;
+    // A material just picked is held in sight for a moment before the core goes on: the
+    // window stays up through it as it was, with that card and the count lit.
+    const bool held = engine::MaterialHoldActive();
+    if (!select_grouped_ || !(engine::AwaitingCardSelect() || held)) return;
     // Hold the selection back while the excavation reveal is still flipping cards up
     // at the deck, so you pick AFTER seeing what was excavated.
     if (reveal_t_ >= 0.0f) return;
 
     struct Entry { uint32_t code; uint8_t loc; uint32_t seq; uint8_t con; };
     struct Group { uint8_t loc; const char* label; std::vector<Entry> cards; };
-    Group groups[7] = {
-        { 0x04, "MONSTER ZONE",    {} },
-        { 0x08, "SPELL/TRAP ZONE", {} },
-        { 0x02, "HAND",            {} },
-        { 0x01, "MAIN DECK",       {} },
-        { 0x40, "EXTRA DECK",      {} },
-        { 0x10, "GRAVEYARD",       {} },
-        { 0x20, "BANISHED",        {} },
+    static Group groups[7] = {
+        { 0x04, "Monster Zones",      {} },
+        { 0x08, "Spell & Trap Zones", {} },
+        { 0x02, "Hand",               {} },
+        { 0x01, "Deck",               {} },
+        { 0x40, "Extra Deck",         {} },
+        { 0x10, "Graveyard",          {} },
+        { 0x20, "Banished",           {} },
     };
-    for (const auto& c : engine::CardChoices()) {
+    static bool foot = false;
+    if (!held) { foot = PickHasFoot(); for (auto& g : groups) g.cards.clear(); }
+    if (!held) for (const auto& c : engine::CardChoices()) {
         uint8_t l = c.location;
         if (l & 0x80) continue;                       // overlay → its own viewer
         // Omit materials that can't belong to any valid selection (the no-waste
@@ -1152,123 +971,51 @@ void ScreenDuel::RenderSelectGrouped(App& app) {
         for (auto& g : groups)
             if (g.loc == l) { g.cards.push_back({ c.code, l, c.sequence, c.controller }); break; }
     }
+    // Asked one card at a time, the core lists the picked cards after the rest. Back in the
+    // order it gives a whole list, so that no card changes place when one is picked.
+    if (!held && engine::CardSelectOneByOne())
+        for (auto& g : groups)
+            std::stable_sort(g.cards.begin(), g.cards.end(), [&](const Entry& x, const Entry& y) {
+                if (x.con != y.con) return x.con < y.con;
+                return (g.loc & 0x71) ? x.seq > y.seq : x.seq < y.seq;     // piles from the top
+            });
     int total = 0;
     for (auto& g : groups) total += (int)g.cards.size();
     if (total == 0) return;
 
-    ImGuiIO& io = ImGui::GetIO();
-    float sh = io.DisplaySize.y;
-    float cardh = S(140.f), cardw = cardh * 0.685f, cpad = S(9.f), group_gap = S(26.f);
-    // foot_h was S(44) and that is the root cause of round 251's scroll jump.
-    // The footer button is placed at `ph - foot_h + S(6)` and is S(30) tall, so it
-    // ends S(8) above the window's bottom edge — less than the S(14) WindowPadding
-    // ImGui reserves there. ImGui measures content from the outer corner but
-    // CursorStartPos from one padding in, so a gap smaller than the padding makes
-    // ContentSize exceed the inner height and ScrollMax.y comes out at S(6): about
-    // 8px at 1440p, and exactly the "few pixels" the cards jumped by.
-    //
-    // S(52) gives the footer S(16) of real clearance — S(2) more than the padding,
-    // and in the same family as the S(12) of slack the plain pile browser has
-    // always had, which is why that one never jumped.
-    float label_h = S(20.f), head_h = S(34.f), foot_h = S(52.f), innerpad = S(14.f);
-    int   visible = 6;
-    float scroll_h = S(16.f);
-    float strip_w = visible * cardw + (visible - 1) * cpad;
-    float pw = strip_w + innerpad * 2.0f + kPanelWidthSlack;
+    const float cardh = S(140.0f), cardw = cardh * 0.685f, cpad = S(9.0f);
+    std::vector<int> counts;
+    for (auto& g : groups) counts.push_back((int)g.cards.size());
+    const prompt::Flow flow = prompt::Lay(counts, cardw, cardh, cpad, S(26.0f), S(22.0f), 6);
 
-    // Total laid-out content width (cards + per-group gaps) → does it scroll?
-    float content_w = 0.0f;
-    { bool first = true;
-      for (auto& g : groups) {
-          if (g.cards.empty()) continue;
-          if (!first) content_w += group_gap;
-          first = false;
-          content_w += (int)g.cards.size() * cardw + ((int)g.cards.size() - 1) * cpad;
-      } }
-    bool scrolls = content_w > strip_w + 1.0f;
-    float ph = head_h + label_h + cardh + (scrolls ? scroll_h : 0.0f) + foot_h + innerpad * 2.0f;
-    float px = mat_x_ + mat_w_ * 0.5f - pw * 0.5f;
-    float py = (sh - ph) * 0.5f;
-
-    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(pw, ph));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(innerpad, innerpad));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(6.f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x120E18, 0.97f));
-    ImGui::PushStyleColor(ImGuiCol_Border,  theme::Crimson());
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(2.0f));
-    // NoScrollWithMouse, on a window that has no scrollbar and is not supposed to
-    // scroll at all. Round 251: "scrolling causes the cards and their images to
-    // jump up a few pixels, then scrolling back the other way they return."
-    //
-    // NoDecoration implies NoScrollbar, and imgui.h is explicit that NoScrollbar
-    // only HIDES the bar — "window can still scroll with mouse or
-    // programmatically". These overlays lay their footer out close enough to the
-    // bottom edge that the gap under it is smaller than WindowPadding.y, which is
-    // all it takes for ImGui to compute ScrollMax.y > 0. The card strip lives in a
-    // child whose own ScrollMax.y is exactly 0, so FindBestWheelingWindow bubbles
-    // the wheel PAST the child into this window, which snaps to its scroll max on
-    // the first notch — taking the child, the cards and the footer up with it
-    // while the header, drawn absolutely off GetWindowPos(), stays put.
-    //
-    // The flag is the lever that actually works: the wheel is applied inside
-    // NewFrame, before any of this file runs, so the SetScrollX redirect below
-    // cannot "consume" it. The geometry is corrected as well (see foot_h) — the
-    // flag stops the symptom, the geometry stops the next window that copies this
-    // template from inheriting it.
-    ImGui::Begin("##selgrouped", nullptr,
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoScrollWithMouse);
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 wp = ImGui::GetWindowPos();
-    ImVec2 ws = ImGui::GetWindowSize();
-
-    // Header: the prompt caption + how many are picked of the minimum needed.
+    // What is asked for, and how much of it is picked.
     std::string hint = engine::SelectHintText();
-    if (hint.empty()) hint = "Select Cards";
-    char hdr[160];
-    std::snprintf(hdr, sizeof(hdr), "%s  (%d/%d)", hint.c_str(),
-                  engine::CardSelectedCount(), engine::CardSelectMin());
-    ImGui::PushFont(fonts::Label);
-    dl->AddText(ImVec2(wp.x + innerpad + S(2.f), wp.y + S(8.f)),
-                theme::U32(theme::HEX_GOLD), hdr);
-    ImGui::PopFont();
-
-    ImGui::SetCursorPos(ImVec2(innerpad, head_h + S(2.f)));
-    ImGui::BeginChild("##selscroll",
-                      ImVec2(ws.x - innerpad * 2.0f,
-                             label_h + cardh + (scrolls ? scroll_h : 0.0f) + S(6.f)),
-                      false, ImGuiWindowFlags_HorizontalScrollbar);
-    if (ImGui::IsWindowHovered() && io.MouseWheel != 0.0f) {
-        float sx = ImGui::GetScrollX();
-        ImGui::SetScrollX(sx - io.MouseWheel * (cardw + cpad));
-    }
+    if (hint.empty()) hint = "Select cards";
+    const std::string have = prompt::PickCount();
+    const uint32_t asks = engine::AskingCard();
+    prompt::Win w;
+    prompt::Begin(w, "##selgrouped", prompt::FlowW(flow), prompt::HeadH(asks, hint.c_str()) + flow.view + (foot ? prompt::FootH() : prompt::kPad()),
+                  ImVec2(mat_x_ + mat_w_ * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f), "Select cards", have.c_str(), asks, hint.c_str());
+    if (w.on_card) next_hover_ = asks;
+    const ImVec2 o = prompt::BeginFlow(w, flow, "##cards");
     ImDrawList* cdl = ImGui::GetWindowDrawList();
 
-    float x = 0.0f;
-    bool firstG = true;
     int uid = 0;
+    size_t gi = 0;
     bool clicked = false;
     for (auto& g : groups) {
+        const ImVec2 hp = flow.heads[gi++];
         if (g.cards.empty()) continue;
-        if (!firstG) x += group_gap;
-        firstG = false;
-
-        // Location header, drawn above this group's first card.
-        ImGui::SetCursorPos(ImVec2(x, 0.0f));
-        ImVec2 lpos = ImGui::GetCursorScreenPos();
-        ImGui::PushFont(fonts::Caption ? fonts::Caption : fonts::Label);
-        cdl->AddText(lpos, theme::U32(theme::HEX_GOLD, 0.85f), g.label);
-        ImGui::PopFont();
+        prompt::GroupHead(g.label, ImVec2(o.x + hp.x, o.y + hp.y), std::max(cardw + S(12.0f), g.cards.size() * (cardw + cpad) - cpad));
 
         for (auto& e : g.cards) {
-            ImGui::SetCursorPos(ImVec2(x, label_h));
-            ImVec2 cur = ImGui::GetCursorScreenPos();
+            const ImVec2 cur(o.x + flow.at[(size_t)uid].x, o.y + flow.at[(size_t)uid].y);
+            ImGui::SetCursorScreenPos(cur);
             ImGui::PushID(uid++);
             ImGui::InvisibleButton("##sc", ImVec2(cardw, cardh));
-            bool hov = ImGui::IsItemHovered();
+            const bool hov = ImGui::IsItemHovered();
+            if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (!ImGui::IsItemVisible()) { ImGui::PopID(); continue; }      // scrolled out of sight
 
             // ── Draw the BACK for a candidate we are not entitled to identify ──
             // Round 251: "my friend was setting his cards facedown, and i had no
@@ -1297,7 +1044,7 @@ void ScreenDuel::RenderSelectGrouped(App& app) {
                 cdl->AddRectFilled(cur, ImVec2(cur.x + cardw, cur.y + cardh),
                                    theme::U32(0x241830), S(4.f));
 
-            bool picked = engine::IsSelectedAt(e.loc, e.seq, e.con);
+            bool picked = held ? engine::MaterialHoldAt(e.loc, e.seq, e.con) : engine::IsSelectedAt(e.loc, e.seq, e.con);
             // No selectability test here, deliberately. The build loop above already
             // dropped every candidate IsSelectableAt refuses — with these exact four
             // arguments — and nothing between there and here can change its answer
@@ -1339,7 +1086,7 @@ void ScreenDuel::RenderSelectGrouped(App& app) {
                 cdl->AddRect(cur, ImVec2(cur.x + cardw, cur.y + cardh),
                              theme::U32(theme::HEX_GOLD), S(4.f), 0, S(2.0f));
             }
-            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+            if (!held && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                 // Toggle this exact instance. In incremental (unselect) mode this
                 // sends immediately and the core re-prompts, so we stop drawing the
                 // now-stale list this frame; it rebuilds next frame.
@@ -1347,38 +1094,16 @@ void ScreenDuel::RenderSelectGrouped(App& app) {
                 clicked = true;
             }
             ImGui::PopID();
-            x += cardw + cpad;
             if (clicked) break;
         }
         if (clicked) break;
     }
 
-    // Reserve the laid-out width so the horizontal scrollbar extents are correct.
-    ImGui::SetCursorPos(ImVec2(x, label_h + cardh));
-    ImGui::Dummy(ImVec2(1.f, 1.f));
-    ImGui::EndChild();
+    prompt::EndFlow(w, flow, o);
 
-    // Footer: a "Confirm" button when the core says the pick can end now (a valid
-    // selection is in hand) — or "Decline" when nothing is picked and the prompt is
-    // cancellable (a QPROC summon window, say). Both route through
-    // FinishCardSelection, which sends the selection or a -1 cancel as appropriate;
-    // right-click does the same thing.
-    if (engine::CardSelectFinishable()) {
-        bool picked = engine::CardSelectAnyPicked();
-        const char* fin_label = picked ? "Confirm" : "Decline";
-        ImGui::SetCursorPos(ImVec2(ws.x * 0.5f - S(70.f), ph - foot_h + S(6.f)));
-        ImGui::PushStyleColor(ImGuiCol_Button,        theme::Crimson());
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_CRIMSON));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  theme::U32(0x8C0E1E));
-        ImGui::PushStyleColor(ImGuiCol_Text,          theme::White());
-        if (kaidan::ui::skin::Button(fin_label, ImVec2(S(140.f), S(30.f))))
-            engine::FinishCardSelection();
-        ImGui::PopStyleColor(4);
-    }
-
-    ImGui::End();
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
+    const int hit = held ? (foot ? prompt::Foot(w, "Confirm", nullptr, false) : 0) : PickFoot(w);
+    prompt::End(w);
+    if (hit && !held && !clicked) engine::FinishCardSelection();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1401,13 +1126,13 @@ void ScreenDuel::RenderForcedEffectBrowser(App& app) {
     struct Entry { uint32_t code; uint64_t desc; uint8_t loc; uint32_t seq; uint8_t con; };
     struct Group { uint8_t loc; const char* label; std::vector<Entry> cards; };
     Group groups[7] = {
-        { 0x04, "MONSTER ZONE",    {} },
-        { 0x08, "SPELL/TRAP ZONE", {} },
-        { 0x02, "HAND",            {} },
-        { 0x01, "MAIN DECK",       {} },
-        { 0x40, "EXTRA DECK",      {} },
-        { 0x10, "GRAVEYARD",       {} },
-        { 0x20, "BANISHED",        {} },
+        { 0x04, "Monster Zones",      {} },
+        { 0x08, "Spell & Trap Zones", {} },
+        { 0x02, "Hand",               {} },
+        { 0x01, "Deck",               {} },
+        { 0x40, "Extra Deck",         {} },
+        { 0x10, "Graveyard",          {} },
+        { 0x20, "Banished",           {} },
     };
     for (const auto& o : opts) {
         if (o.optional) continue;                  // optional stays on the board itself
@@ -1496,116 +1221,36 @@ void ScreenDuel::RenderForcedEffectBrowser(App& app) {
             }
     }
 
-    ImGuiIO& io = ImGui::GetIO();
-    float sh = io.DisplaySize.y;
-    float cardh = S(140.f), cardw = cardh * 0.685f, cpad = S(9.f), group_gap = S(26.f);
-    // foot_h was S(44) and that is the root cause of round 251's scroll jump.
-    // The footer button is placed at `ph - foot_h + S(6)` and is S(30) tall, so it
-    // ends S(8) above the window's bottom edge — less than the S(14) WindowPadding
-    // ImGui reserves there. ImGui measures content from the outer corner but
-    // CursorStartPos from one padding in, so a gap smaller than the padding makes
-    // ContentSize exceed the inner height and ScrollMax.y comes out at S(6): about
-    // 8px at 1440p, and exactly the "few pixels" the cards jumped by.
-    //
-    // S(52) gives the footer S(16) of real clearance — S(2) more than the padding,
-    // and in the same family as the S(12) of slack the plain pile browser has
-    // always had, which is why that one never jumped.
-    float label_h = S(20.f), head_h = S(34.f), foot_h = S(52.f), innerpad = S(14.f);
-    int   visible = 6;
-    float scroll_h = S(16.f);
-    float strip_w = visible * cardw + (visible - 1) * cpad;
-    float pw = strip_w + innerpad * 2.0f + kPanelWidthSlack;
+    const float cardh = S(140.0f), cardw = cardh * 0.685f, cpad = S(9.0f);
+    std::vector<int> counts;
+    for (auto& g : groups) counts.push_back((int)g.cards.size());
+    const prompt::Flow flow = prompt::Lay(counts, cardw, cardh, cpad, S(26.0f), S(22.0f), 6);
 
-    float content_w = 0.0f;
-    { bool first = true;
-      for (auto& g : groups) {
-          if (g.cards.empty()) continue;
-          if (!first) content_w += group_gap;
-          first = false;
-          content_w += (int)g.cards.size() * cardw + ((int)g.cards.size() - 1) * cpad;
-      } }
-    bool scrolls = content_w > strip_w + 1.0f;
-    float ph = head_h + label_h + cardh + (scrolls ? scroll_h : 0.0f) + foot_h + innerpad * 2.0f;
-    float px = mat_x_ + mat_w_ * 0.5f - pw * 0.5f;
-    float py = (sh - ph) * 0.5f;
-
-    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(pw, ph));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(innerpad, innerpad));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(6.f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x120E18, 0.97f));
-    ImGui::PushStyleColor(ImGuiCol_Border,  theme::U32(theme::HEX_GOLD, 0.65f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(2.0f));
-    // No mouse scrolling — see the note on ##selgrouped.
-    ImGui::Begin("##forcedeffbrowser", nullptr,
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoScrollWithMouse);
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 wp = ImGui::GetWindowPos();
-    ImVec2 ws = ImGui::GetWindowSize();
-
-    // Header: caption + how many distinct mandatory EFFECTS have a place in the
-    // order. Counting effects rather than picks keeps the readout honest when a
-    // repeated effect is on the table: ordering both copies of it still reads
-    // "1/1" rather than an incoherent "2/1".
-    char hdr[96];
-    std::snprintf(hdr, sizeof(hdr),
-                  required > 1 ? "Mandatory Effects — set the order  (%d/%d)"
-                               : "Mandatory Effect  (%d/%d)",
-                  count_groups(true), required);
-    ImGui::PushFont(fonts::Label);
-    dl->AddText(ImVec2(wp.x + innerpad + S(2.f), wp.y + S(8.f)),
-                theme::U32(theme::HEX_GOLD), hdr);
-    ImGui::PopFont();
-
-    // Only when a duplicate is actually present: say so, quietly, right-aligned
-    // on the header line. Without it the dimmed sibling below reads as a bug —
-    // "why has it gone grey, and why does Confirm work anyway?" — and the
-    // player has no way to know the panel has stopped requiring it.
-    if (required < total) {
-        const char* hint = "duplicate copies optional";
-        ImFont* hf = fonts::Caption ? fonts::Caption
-                                    : (fonts::Label ? fonts::Label : ImGui::GetFont());
-        float  hfs = S(12.0f);
-        ImVec2 hs  = hf->CalcTextSizeA(hfs, FLT_MAX, 0.0f, hint);
-        dl->AddText(hf, hfs,
-                    ImVec2(wp.x + ws.x - innerpad - hs.x, wp.y + S(11.f)),
-                    theme::U32(theme::HEX_GOLD, 0.55f), hint);
-    }
-
-    ImGui::SetCursorPos(ImVec2(innerpad, head_h + S(2.f)));
-    ImGui::BeginChild("##forcedscroll",
-                      ImVec2(ws.x - innerpad * 2.0f,
-                             label_h + cardh + (scrolls ? scroll_h : 0.0f) + S(6.f)),
-                      false, ImGuiWindowFlags_HorizontalScrollbar);
-    if (ImGui::IsWindowHovered() && io.MouseWheel != 0.0f) {
-        float sx = ImGui::GetScrollX();
-        ImGui::SetScrollX(sx - io.MouseWheel * (cardw + cpad));
-    }
+    // Effects are counted, not cards: ordering both copies of a repeated one still reads
+    // 1 / 1. Said when it comes up, or the dimmed copy looks like a mistake.
+    char have[24];
+    std::snprintf(have, sizeof(have), "%d / %d", count_groups(true), required);
+    const char* say = total == 1 ? "This effect must activate." : required == 1 ? "Click the card to use." : required < total ? "Click them in the order they activate. Second copies may be left out." : "Click them in the order they activate.";
+    prompt::Win w;
+    prompt::Begin(w, "##forcedeffbrowser", prompt::FlowW(flow), prompt::HeadH(0, say) + flow.view + prompt::FootH(),
+                  ImVec2(mat_x_ + mat_w_ * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f), required > 1 ? "Mandatory effects" : "Mandatory effect", have, 0, say);
+    const ImVec2 o = prompt::BeginFlow(w, flow, "##cards");
     ImDrawList* cdl = ImGui::GetWindowDrawList();
 
-    float x = 0.0f;
-    bool firstG = true;
     int uid = 0;
+    size_t gi = 0;
     for (auto& g : groups) {
+        const ImVec2 hp = flow.heads[gi++];
         if (g.cards.empty()) continue;
-        if (!firstG) x += group_gap;
-        firstG = false;
-
-        ImGui::SetCursorPos(ImVec2(x, 0.0f));
-        ImVec2 lpos = ImGui::GetCursorScreenPos();
-        ImGui::PushFont(fonts::Caption ? fonts::Caption : fonts::Label);
-        cdl->AddText(lpos, theme::U32(theme::HEX_GOLD, 0.85f), g.label);
-        ImGui::PopFont();
+        prompt::GroupHead(g.label, ImVec2(o.x + hp.x, o.y + hp.y), std::max(cardw + S(12.0f), g.cards.size() * (cardw + cpad) - cpad));
 
         for (auto& e : g.cards) {
-            ImGui::SetCursorPos(ImVec2(x, label_h));
-            ImVec2 cur = ImGui::GetCursorScreenPos();
+            const ImVec2 cur(o.x + flow.at[(size_t)uid].x, o.y + flow.at[(size_t)uid].y);
+            ImGui::SetCursorScreenPos(cur);
             ImGui::PushID(uid++);
             ImGui::InvisibleButton("##fc", ImVec2(cardw, cardh));
-            bool hov = ImGui::IsItemHovered();
+            const bool hov = ImGui::IsItemHovered();
+            if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             int tw = 0, th = 0; ImTextureID tex = textures::GetScaled(e.code, (int)cardh, &tw, &th);
             if (tex)
                 DrawCardFit(cdl, tex, tw, th, cur, ImVec2(cur.x + cardw, cur.y + cardh));
@@ -1660,160 +1305,20 @@ void ScreenDuel::RenderForcedEffectBrowser(App& app) {
                 else          forced_order_.push_back(ForcedPick{ e.code, e.desc, e.con, e.seq });
             }
             ImGui::PopID();
-            x += cardw + cpad;
         }
     }
 
-    ImGui::SetCursorPos(ImVec2(x, label_h + cardh));
-    ImGui::Dummy(ImVec2(1.f, 1.f));
-    ImGui::EndChild();
+    prompt::EndFlow(w, flow, o);
 
-    // Footer: Confirm, enabled once every distinct mandatory EFFECT has a place
-    // in the order — not every card. See the sibling note up top: two bodies of
-    // one hard-once-per-turn effect can only ever contribute one link, and the
-    // old card-count gate would never be satisfiable in that spot. No
-    // Pass/Decline button — a forced window can't be declined.
-    {
-        bool ready = !forced_order_.empty() && count_groups(true) == required;
-        ImGui::SetCursorPos(ImVec2(ws.x * 0.5f - S(70.f), ph - foot_h + S(6.f)));
-        if (!ready) ImGui::BeginDisabled();
-        ImGui::PushStyleColor(ImGuiCol_Button,        theme::U32(theme::HEX_CRIMSON, 0.90f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_CRIMSON_GLOW, 0.95f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  theme::U32(0x8C0E1E));
-        ImGui::PushStyleColor(ImGuiCol_Text,          theme::White());
-        if (kaidan::ui::skin::Button("Confirm", ImVec2(S(140.f), S(30.f)))) {
-            forced_queue_ = forced_order_;
-            forced_order_.clear();
-            forced_dispatch_active_ = true;
-        }
-        ImGui::PopStyleColor(4);
-        if (!ready) ImGui::EndDisabled();
+    // Ready once every distinct EFFECT has a place in the order, not every card: two bodies
+    // of one hard-once-per-turn effect only ever make one link. It can't be declined.
+    const bool ready = !forced_order_.empty() && count_groups(true) == required;
+    if (prompt::Foot(w, "Confirm", nullptr, ready)) {
+        forced_queue_ = forced_order_;
+        forced_order_.clear();
+        forced_dispatch_active_ = true;
     }
-
-    ImGui::End();
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Effect / chain Yes-No prompt (EdoPro-style)
-// ─────────────────────────────────────────────────────────────────────────────
-void ScreenDuel::RenderEffectPrompt(App& app) {
-    (void)app;
-    if (!effect_prompt_) return;
-
-    // Use the mode LOCKED when the prompt opened, not live engine state — so the
-    // window's content can't flip between "Pause Viewer" and the chain Activate
-    // prompt while it's on screen.
-    bool has_chain = effect_prompt_chain_;
-
-    ImGuiIO& io = ImGui::GetIO();
-    float sw = io.DisplaySize.x, sh = io.DisplaySize.y;
-
-    // Phase label for the header line.
-    const char* phase = "—";
-    switch (shown_phase_) {
-        case 0x01: phase = "Draw Phase";    break;
-        case 0x02: phase = "Standby Phase"; break;
-        case 0x04: phase = "Main Phase 1";  break;
-        case 0x08: case 0x10: case 0x20:
-        case 0x40: case 0x80: phase = "Battle Phase"; break;
-        case 0x100: phase = "Main Phase 2"; break;
-        case 0x200: phase = "End Phase";    break;
-    }
-
-    float pw, ph, px, py;
-    if (has_chain) {
-        // Activate Effect? — centered on the DUEL MAT, both axes. The mat is
-        // pushed right of the window center by the left sidebar, so popups using
-        // sw/2 sit too far left; mat_x_ + mat_w_/2 puts it dead-center on the
-        // playing field. Size matches the previous design (no shrink requested
-        // for this prompt).
-        pw = std::min(sw * 0.40f, S(460.f));
-        ph = S(150.f);
-        px = mat_x_ + mat_w_ * 0.5f - pw * 0.5f;
-        py = mat_y_ + mat_h_ * 0.5f - ph * 0.5f;
-    } else {
-        // Pause Viewer — X centered on the mat, Y stays at the previous top-of-
-        // screen position so the field below remains visible, shrunk by ~25%
-        // (size *= 0.75) so it's a smaller, less obtrusive pause card.
-        pw = std::min(sw * 0.40f, S(460.f)) * 0.75f;
-        ph = S(150.f) * 0.75f;
-        px = mat_x_ + mat_w_ * 0.5f - pw * 0.5f;
-        py = sh * 0.16f;   // same height as before
-    }
-
-    // Inner-content scale. The Pause Viewer is drawn 25% smaller than the chain
-    // Activate prompt: not just the window frame, but the text offsets, fonts,
-    // and button so the contents actually shrink with it (otherwise fixed-size
-    // text fills the smaller frame and it still looks full-size).
-    float us = has_chain ? 1.0f : 0.75f;
-
-    // Position the window only the first frame it appears, then leave it where
-    // the user drags it (the window has no NoMove flag, so the black area drags).
-    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(pw, ph), ImGuiCond_Appearing);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(18.f*us), S(14.f*us)));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(6.f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x140E1C, 0.97f));
-    ImGui::PushStyleColor(ImGuiCol_Border,  theme::Crimson());
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(2.0f));
-    ImGui::Begin("##effectprompt", nullptr,
-        ImGuiWindowFlags_NoDecoration |
-        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings);
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 wp = ImGui::GetWindowPos();
-    ImVec2 ws = ImGui::GetWindowSize();
-
-    // Header: chain uses the Label font; the smaller Pause Viewer uses the
-    // tighter Caption font so the title shrinks with the box.
-    ImFont* hdr_font = has_chain ? fonts::Label : (fonts::Caption ? fonts::Caption : fonts::Label);
-    if (hdr_font) ImGui::PushFont(hdr_font);
-    dl->AddText(ImVec2(wp.x + S(18.f*us), wp.y + S(12.f*us)),
-                theme::U32(theme::HEX_GOLD), has_chain ? phase : "Pause Viewer");
-    if (hdr_font) ImGui::PopFont();
-
-    ImFont* body_font = has_chain ? fonts::Body : (fonts::Caption ? fonts::Caption : fonts::Body);
-    if (body_font) ImGui::PushFont(body_font);
-    dl->AddText(ImVec2(wp.x + S(18.f*us), wp.y + S(44.f*us)), theme::U32(theme::HEX_WHITE),
-                has_chain ? "Activate a card or effect?"
-                          : "Game paused. OK to resume.");
-    if (body_font) ImGui::PopFont();
-
-    if (has_chain) {
-        // Yes / No buttons.
-        ImGui::SetCursorPos(ImVec2(S(40.f), ph - S(50.f)));
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::Crimson());
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_CRIMSON));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::U32(0x8C0E1E));
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::White());
-        if (kaidan::ui::skin::Button("Yes", ImVec2(S(150.f), S(34.f)))) {
-            effect_prompt_   = false;
-            effect_choosing_ = true;
-        }
-        ImGui::SameLine(0.0f, S(24.f));
-        if (kaidan::ui::skin::Button("No", ImVec2(S(150.f), S(34.f)))) {
-            effect_prompt_   = false;
-            effect_choosing_ = false;
-            engine::DeclineChain();
-        }
-        ImGui::PopStyleColor(4);
-    } else {
-        // Plain pause: single OK button to resume, scaled with the box.
-        ImGui::SetCursorPos(ImVec2(ws.x*0.5f - S(75.f*us), ph - S(50.f*us)));
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::Crimson());
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_CRIMSON));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::U32(0x8C0E1E));
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::White());
-        if (kaidan::ui::skin::Button("OK", ImVec2(S(150.f*us), S(34.f*us))))
-            effect_prompt_ = false;
-        ImGui::PopStyleColor(4);
-    }
-
-    ImGui::End();
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
+    prompt::End(w);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1920,234 +1425,6 @@ void ScreenDuel::RenderEffectTerminal(App& app) {
     // commits the order, however it was built. This function's only remaining
     // jobs are: reset state when the window closes (top of fn) and drain
     // forced_queue_ one pick per frame once Confirm has been pressed (above).
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Effect-confirm (Yes/No) and multi-option choice overlays
-// ─────────────────────────────────────────────────────────────────────────────
-void ScreenDuel::RenderEffectChoices(App& app) {
-    (void)app;
-    bool yn  = engine::AwaitingEffectYN();
-    // Dev captures: KAIDAN_DEV_EFFYN=<text> shows the Yes/No prompt with that text.
-    static const char* s_dev_yn = std::getenv("KAIDAN_DEV_EFFYN");
-    if (s_dev_yn && *s_dev_yn) yn = true;
-    bool opt = engine::AwaitingOption();
-    bool pos = engine::AwaitingPosition();
-    if (!yn && !opt && !pos) { effchoice_open_ = false; return; }
-
-    // A right-click anywhere on the screen answers "No" to a yes/no prompt — a quick
-    // way to decline without moving the mouse to the button. (Only for yes/no; the
-    // option and position pickers need an explicit choice.)
-    if (yn && !log_ate_rmb_ && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        engine::AnswerEffectYN(false);
-        effchoice_open_ = false;
-        return;
-    }
-
-    ImGuiIO& io = ImGui::GetIO();
-    float sw = io.DisplaySize.x;   // sh no longer needed: we center on the mat
-
-    // ── Battle-position picker (clickable card images, EdoPro-style) ─────────
-    // Instead of a text list, show the monster rendered in each allowed position
-    // — upright for Attack, turned sideways for Defense, card-back for face-down
-    // — as clickable tiles. Click a tile to choose that position.
-    if (pos) {
-        uint32_t code = engine::PositionCode();
-        uint8_t  mask = engine::PositionMask();
-        struct PItem { uint8_t bit; const char* label; bool rotated; bool facedown; };
-        PItem items[4]; int n = 0;
-        if (mask & 0x1) items[n++] = { 0x1, "Attack",            false, false };
-        if (mask & 0x4) items[n++] = { 0x4, "Defense",           true,  false };
-        if (mask & 0x8) items[n++] = { 0x8, "Set (Defense)",     true,  true  };
-        if (mask & 0x2) items[n++] = { 0x2, "Face-down Attack",  false, true  };
-        if (n == 0) { effchoice_open_ = false; return; }
-
-
-        // Uniform SQUARE tiles: a square content box of side `ch` makes the upright
-        // card and the rotated (defense) card fit at the SAME scale, so both render
-        // at identical pixel size — only the orientation differs. Window shrunk ~30%.
-        float ch  = std::min(io.DisplaySize.y * 0.34f, S(230.f)) * 0.70f;  // card box side
-        // Fetched after `ch` because the card back is now asked for at the size it
-        // is about to be drawn; `ch` is that size.
-        int bkw = 0, bkh = 0; ImTextureID back = CardBack(ch, &bkw, &bkh);
-        int tw = 0, th = 0;   ImTextureID ctex = textures::GetScaled(code, (int)ch, &tw, &th);
-        float pad = S(11.f), gap = S(20.f), labelh = S(24.f), headerH = S(40.f);
-        float tile = ch + pad * 2.f;                 // every tile is this square
-        float maxTileH = tile;
-        float totalW = n * tile + (n > 0 ? (n - 1) * gap : 0.f);
-
-        float winW = totalW + S(40.f);
-        float winH = headerH + maxTileH + labelh + S(34.f);
-        float px = mat_x_ + mat_w_ * 0.5f - winW * 0.5f;
-        float py = mat_y_ + mat_h_ * 0.5f - winH * 0.5f;
-
-        effchoice_open_ = true;
-        effchoice_x0_ = px; effchoice_y0_ = py;
-        effchoice_x1_ = px + winW; effchoice_y1_ = py + winH;
-
-        ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-        ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(6.f));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x140E1C, 0.98f));
-        ImGui::PushStyleColor(ImGuiCol_Border,  theme::Crimson());
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(2.0f));
-        ImGui::Begin("##positionpicker", nullptr,
-            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoResize |
-            ImGuiWindowFlags_NoSavedSettings);
-
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImVec2 wp = ImGui::GetWindowPos();
-
-        if (fonts::Label) ImGui::PushFont(fonts::Label);
-        dl->AddText(ImVec2(wp.x + S(18.f), wp.y + S(13.f)),
-                    theme::U32(theme::HEX_GOLD), "Select the battle position");
-        if (fonts::Label) ImGui::PopFont();
-
-        float rowCenterY = wp.y + headerH + maxTileH * 0.5f;
-        float x = wp.x + (winW - totalW) * 0.5f;
-        for (int i = 0; i < n; ++i) {
-            float tw_ = tile, th_ = tile;
-            float ty = rowCenterY - th_ * 0.5f;
-            ImVec2 tmin(x, ty), tmax(x + tw_, ty + th_);
-
-            ImGui::SetCursorScreenPos(tmin);
-            ImGui::PushID(i);
-            bool clicked = ImGui::InvisibleButton("##postile", ImVec2(tw_, th_));
-            bool hov = ImGui::IsItemHovered();
-            ImGui::PopID();
-
-            // Hover glow, then tile panel + rim (gold at rest, crimson-lit hot).
-            if (hov)
-                dl->AddRectFilled(ImVec2(tmin.x - S(5.f), tmin.y - S(5.f)),
-                                  ImVec2(tmax.x + S(5.f), tmax.y + S(5.f)),
-                                  theme::U32(theme::HEX_CRIMSON_GLOW, 0.22f), S(11.f));
-            dl->AddRectFilled(tmin, tmax, theme::U32(0x1A0E14, 0.94f), S(8.f));
-            dl->AddRect(tmin, tmax,
-                        theme::U32(hov ? theme::HEX_CRIMSON_GLOW : theme::HEX_GOLD, hov ? 1.0f : 0.8f),
-                        S(8.f), 0, S(hov ? 3.0f : 2.0f));
-
-            // Card art in the chosen orientation.
-            ImVec2 cmin(tmin.x + pad, tmin.y + pad), cmax(tmax.x - pad, tmax.y - pad);
-            ImTextureID tex = items[i].facedown ? back : ctex;
-            int txw = items[i].facedown ? bkw : tw;
-            int txh = items[i].facedown ? bkh : th;
-            if (items[i].rotated) DrawCardFitRotated(dl, tex, txw, txh, cmin, cmax);
-            else                  DrawCardFit(dl, tex, txw, txh, cmin, cmax);
-
-            // Centered label beneath the tile.
-            if (fonts::Caption) ImGui::PushFont(fonts::Caption);
-            ImVec2 ls = ImGui::CalcTextSize(items[i].label);
-            dl->AddText(ImVec2(tmin.x + tw_ * 0.5f - ls.x * 0.5f, tmax.y + S(5.f)),
-                        theme::U32(theme::HEX_WHITE), items[i].label);
-            if (fonts::Caption) ImGui::PopFont();
-
-            if (clicked) engine::ChoosePosition(items[i].bit);
-            x += tw_ + gap;
-        }
-
-        ImGui::End();
-        ImGui::PopStyleVar(3);
-        ImGui::PopStyleColor(2);
-        return;
-    }
-
-    int   nopt = opt ? engine::OptionCount() : 0;
-    float pw = std::min(sw * 0.42f, S(480.f));
-    float rows = opt ? (float)nopt : 1.0f;
-    float ph = S(96.f) + rows * S(42.f);
-    // The Yes/No question wraps inside the box instead of running off its right
-    // edge, and the box grows by however many lines that took.
-    std::string yn_q;
-    const float yn_wrap = pw - S(36.f);
-    if (yn) {
-        yn_q = strings::GetDesc(engine::EffectYNDesc());
-        if (s_dev_yn && *s_dev_yn) yn_q = s_dev_yn;
-        if (yn_q.empty()) yn_q = "Activate this effect?";
-        if (fonts::Body) ImGui::PushFont(fonts::Body);
-        const float line_h = ImGui::GetTextLineHeight();
-        const float text_h = ImGui::CalcTextSize(yn_q.c_str(), nullptr, false, yn_wrap).y;
-        if (fonts::Body) ImGui::PopFont();
-        if (text_h > line_h) ph += text_h - line_h;
-    }
-    // Center on the DUEL MAT (mat_x_ + mat_w_/2, mat_y_ + mat_h_/2). The window
-    // center sits left of the mat because of the sidebar, and sh*0.30 floated it
-    // into the upper third — both made the prompt look off-center.
-    float px = mat_x_ + mat_w_ * 0.5f - pw * 0.5f;
-    float py = mat_y_ + mat_h_ * 0.5f - ph * 0.5f;
-
-    // Publish this prompt's rect so the hold-left Pause-Viewer guard can suppress
-    // the pause ONLY when the cursor is over this box (not the whole screen).
-    effchoice_open_ = true;
-    effchoice_x0_ = px; effchoice_y0_ = py;
-    effchoice_x1_ = px + pw; effchoice_y1_ = py + ph;
-
-    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
-    // Always, not Appearing: the next question can need more lines than this one.
-    ImGui::SetNextWindowSize(ImVec2(pw, ph), ImGuiCond_Always);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(18.f), S(14.f)));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(6.f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::U32(0x140E1C, 0.98f));
-    ImGui::PushStyleColor(ImGuiCol_Border,  theme::Crimson());
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(2.0f));
-    ImGui::Begin("##effectchoices", nullptr,
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoSavedSettings);
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 wp = ImGui::GetWindowPos();
-
-    ImGui::PushStyleColor(ImGuiCol_Button, theme::Crimson());
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::U32(theme::HEX_CRIMSON));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::U32(0x8C0E1E));
-    ImGui::PushStyleColor(ImGuiCol_Text, theme::White());
-
-    if (yn) {
-        // "Activate this effect?" — name the card, and show the specific effect
-        // text from its desc when the card script supplied one.
-        const Card* cd = card_db::Find(engine::EffectYNCode());
-        if (fonts::Label) ImGui::PushFont(fonts::Label);
-        dl->AddText(ImVec2(wp.x + S(18.f), wp.y + S(12.f)),
-                    theme::U32(theme::HEX_GOLD),
-                    cd ? cd->name.c_str() : "Effect");
-        if (fonts::Label) ImGui::PopFont();
-        if (fonts::Body) ImGui::PushFont(fonts::Body);
-        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(wp.x + S(18.f), wp.y + S(42.f)),
-                    theme::U32(theme::HEX_WHITE), yn_q.c_str(), nullptr, yn_wrap);
-        if (fonts::Body) ImGui::PopFont();
-
-        ImGui::SetCursorPos(ImVec2(S(36.f), ph - S(48.f)));
-        if (kaidan::ui::skin::Button("Yes", ImVec2(S(160.f), S(34.f)))) engine::AnswerEffectYN(true);
-        ImGui::SameLine(0.0f, S(24.f));
-        if (kaidan::ui::skin::Button("No",  ImVec2(S(160.f), S(34.f)))) engine::AnswerEffectYN(false);
-    } else {
-        // Multi-option: one button per option.
-        if (fonts::Label) ImGui::PushFont(fonts::Label);
-        dl->AddText(ImVec2(wp.x + S(18.f), wp.y + S(12.f)),
-                    theme::U32(theme::HEX_GOLD), "Choose an effect");
-        if (fonts::Label) ImGui::PopFont();
-        ImGui::SetCursorPos(ImVec2(S(18.f), S(48.f)));
-        for (int k = 0; k < nopt; ++k) {
-            // Resolve the option's desc to real text; fall back to "Effect N".
-            std::string lbl = strings::GetDesc(engine::OptionDesc(k));
-            char fallback[32];
-            if (lbl.empty()) {
-                std::snprintf(fallback, sizeof(fallback), "Effect %d", k + 1);
-                lbl = fallback;
-            }
-            ImGui::PushID(k);   // distinct ID even if two options share text
-            if (kaidan::ui::skin::Button(lbl.c_str(), ImVec2(pw - S(36.f), S(34.f))))
-                engine::ChooseOption(k);
-            ImGui::PopID();
-            ImGui::Dummy(ImVec2(0, S(6.f)));
-        }
-    }
-
-    ImGui::PopStyleColor(4);
-    ImGui::End();
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
 }
 
 } // namespace kaidan
