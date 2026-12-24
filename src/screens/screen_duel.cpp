@@ -15371,7 +15371,8 @@ void ScreenDuel::Render(App& app) {
         // every window the moment it opens and silently skip your own optional
         // effects (e.g. an end-phase "send to GY" trigger). Forced windows can't
         // be passed at all — resolve them from the left Effect Terminal.
-        if (!engine::ChainForced() &&
+        // Nor while a Summon still plays and its banner has not come up yet.
+        if (!engine::ChainForced() && !QuestionHeld() &&
             BoardMouseClicked(ImGuiMouseButton_Right)) {
             engine::DeclineChain();
             lmb_hold_ = 0.0f;
@@ -15382,7 +15383,7 @@ void ScreenDuel::Render(App& app) {
     // selection) once you've picked what you want — or cancels the whole procedure
     // if you haven't picked anything yet. The core decides confirm vs cancel from
     // what's currently selected; we just send the -1 response.
-    if (engine::AwaitingCardSelect() && engine::CardSelectFinishable() &&
+    if (engine::AwaitingCardSelect() && engine::CardSelectFinishable() && !QuestionHeld() &&
         BoardMouseClicked(ImGuiMouseButton_Right)) {
         engine::FinishCardSelection();
         if (!engine::AwaitingCardSelect()) {
@@ -16824,8 +16825,8 @@ void ScreenDuel::Render(App& app) {
     // the window) so the sidebar doesn't pull it off-center, and rendered in the
     // Caption font with tight padding so it sits unobtrusively at the top edge
     // of the field — roughly 60% of the previous size.
-    // Not while a window lists the cards: it says the same.
-    if ((engine::AwaitingCardSelect() || engine::MaterialHoldActive()) && !select_grouped_ && !(browse_active_ && browse_select_)) {
+    // Not while a window lists the cards: it says the same. Nor over a Summon still playing.
+    if (((engine::AwaitingCardSelect() && !Arriving()) || engine::MaterialHoldActive()) && !select_grouped_ && !(browse_active_ && browse_select_)) {
         std::string cap = engine::SelectHintText();
         if (cap.empty()) cap = "Select card(s)";
         const std::string count = prompt::PickCount();
@@ -16862,7 +16863,7 @@ void ScreenDuel::Render(App& app) {
     // the field left the board looking idle and players didn't know they had to
     // pass it. Suppressed while the hold-left Activate prompt is up (it says the
     // same thing). Crimson-tinted to distinguish it from the gold select banner.
-    if (engine::AwaitingChain() && !engine::ChainForced() && !effect_prompt_ && !effchoice_open_) {   // mandatory ones have their window
+    if (engine::AwaitingChain() && !engine::ChainForced() && !effect_prompt_ && !effchoice_open_ && !Arriving()) {   // mandatory ones have their window
         // Text is deliberately terse. The old line spelled out the whole
         // interaction ("click a glowing card to activate, or right-click to
         // pass"), which made the banner a paragraph you had to read instead of

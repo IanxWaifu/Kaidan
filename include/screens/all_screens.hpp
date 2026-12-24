@@ -957,6 +957,9 @@ private:
     bool forced_dispatch_active_ = false;       // true while the queue is draining
     // Render the "activate this effect? Yes/No" and multi-option choice overlays.
     void RenderEffectChoices(App& app);
+    bool Arriving();                         // a Summon is still playing: questions wait
+    // Whether the last frame kept one back, for what is asked before this frame's fields are drawn.
+    bool QuestionHeld() const { return arrive_left_ > 0.0f && arrive_frame_ == ImGui::GetFrameCount() - 1; }
     void RenderAnnounce(App& app);   // coin/dice toss display + the declare and card-order prompts
     void RenderSort();                       // cards to be put in order
     bool RenderDeclare();                    // the open declare window; false when there is none
@@ -1480,6 +1483,8 @@ private:
     // on the board you can still hold-left to pause. Zero-area when no prompt.
     float effchoice_x0_ = 0, effchoice_y0_ = 0, effchoice_x1_ = 0, effchoice_y1_ = 0;
     bool  effchoice_open_ = false;
+    float arrive_left_ = 0.0f, arrive_for_ = 0.0f;   // Arriving(): how much longer, and for how long so far
+    int   arrive_frame_ = -100;
 
     int      toss_last_gen_ = 0;           // last toss generation we saw
 

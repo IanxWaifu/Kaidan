@@ -941,6 +941,7 @@ void ScreenDuel::RenderSelectGrouped(App& app) {
     // Hold the selection back while the excavation reveal is still flipping cards up
     // at the deck, so you pick AFTER seeing what was excavated.
     if (reveal_t_ >= 0.0f) return;
+    if (!held && Arriving()) return;                  // and until a Summon has finished playing
 
     struct Entry { uint32_t code; uint8_t loc; uint32_t seq; uint8_t con; };
     struct Group { uint8_t loc; const char* label; std::vector<Entry> cards; };
@@ -1120,7 +1121,7 @@ void ScreenDuel::RenderSelectGrouped(App& app) {
 // ─────────────────────────────────────────────────────────────────────────────
 void ScreenDuel::RenderForcedEffectBrowser(App& app) {
     (void)app;
-    if (!(engine::AwaitingChain() && engine::ChainForced())) return;
+    if (!(engine::AwaitingChain() && engine::ChainForced()) || Arriving()) return;
     const auto& opts = engine::ChainOptions();
 
     struct Entry { uint32_t code; uint64_t desc; uint8_t loc; uint32_t seq; uint8_t con; };

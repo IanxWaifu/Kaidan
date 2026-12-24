@@ -266,6 +266,7 @@ void ScreenDuel::RenderDeclared(ImDrawList* dl) {
 bool ScreenDuel::RenderDeclare() {
     const bool num = engine::AwaitingNumber(), att = engine::AwaitingAttribute(), rac = engine::AwaitingRace(), dec = engine::AwaitingDeclare();
     if (!num && !att && !rac && !dec) { if (g.open) g.Close(); return false; }
+    if (!g.open && Arriving()) return false;
     ImGuiIO& io = ImGui::GetIO();
     const bool fresh = !g.open;
     if (fresh) {
@@ -288,14 +289,14 @@ bool ScreenDuel::RenderDeclare() {
         title = most > 1 ? "Declare Attributes" : "Declare an Attribute";
         for (int b = 0; b < 7; ++b) if (engine::AttributeAvailable() >> b & 1) bits.push_back(b);
         cols = bits.size() <= 4 ? (int)bits.size() : 4;
-        tw = S(152.0f); th = S(58.0f);
+        tw = S(112.0f); th = S(44.0f);
     } else if (rac) {
         count = engine::RaceCount();
         title = count > 1 ? "Declare Types" : "Declare a Type";
         for (int b = 0; b < 64; ++b) if ((engine::RaceAvailable() >> b & 1) && TypeName(b)[0]) bits.push_back(b);
         std::sort(bits.begin(), bits.end(), [](int a, int b) { return std::strcmp(TypeName(a), TypeName(b)) < 0; });
         cols = bits.size() <= 4 ? (int)bits.size() : bits.size() <= 12 ? 4 : 5;
-        tw = S(136.0f); th = S(34.0f);
+        tw = S(118.0f); th = S(32.0f);
     } else if (num) {
         title = level ? "Declare a Level" : "Declare a number";
         const int n = engine::NumberCount();
@@ -376,15 +377,15 @@ bool ScreenDuel::RenderDeclare() {
             const ImU32 ink = theme::U32(theme::HEX_DP_INK, ga);
             if (att) {
                 const AttrLook& k = kAttr[bits[(size_t)i]];
-                const float is = S(40.0f), ts = S(19.0f);
-                const float lw = Label()->CalcTextSizeA(ts, FLT_MAX, 0.0f, k.name).x, x0 = a.x + S(10.0f);
+                const float is = S(28.0f), ts = S(16.0f);
+                const float lw = Label()->CalcTextSizeA(ts, FLT_MAX, 0.0f, k.name).x, x0 = a.x + S(8.0f);
                 if (const ImTextureID tex = textures::GetUICrisp(k.icon, is))
                     gl->AddImage(tex, ImVec2(x0, my - is * 0.5f), ImVec2(x0 + is, my + is * 0.5f));
-                const float left = x0 + is + S(6.0f), space = b.x - S(8.0f) - left;
+                const float left = x0 + is + S(5.0f), space = b.x - S(7.0f) - left;
                 skin::FitTextOneLine(gl, Label(), ts, ImVec2(left + std::max(0.0f, (space - lw) * 0.5f), my - ts * 0.5f), ink, k.name, space);
             } else if (rac) {
                 const char* nm = TypeName(bits[(size_t)i]);
-                const float ts = S(16.0f), space = tw - S(12.0f), lw = std::min(space, Body()->CalcTextSizeA(ts, FLT_MAX, 0.0f, nm).x);
+                const float ts = S(15.0f), space = tw - S(10.0f), lw = std::min(space, Body()->CalcTextSizeA(ts, FLT_MAX, 0.0f, nm).x);
                 skin::FitTextOneLine(gl, Body(), ts, ImVec2((a.x + b.x - lw) * 0.5f, my - ts * 0.5f), ink, nm, space);
             } else {
                 char t[24]; std::snprintf(t, sizeof(t), "%llu", (unsigned long long)engine::NumberOption(i));

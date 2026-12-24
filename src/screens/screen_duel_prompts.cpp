@@ -308,6 +308,22 @@ void ScreenDuel::RenderEffectPrompt(App& app) {
     prompt::End(w);
 }
 
+// A question about a card waits for the card: no window opens over a Summon that is still
+// playing, nor over the first moment of it standing there.
+bool ScreenDuel::Arriving() {
+    const int now = ImGui::GetFrameCount();
+    if (arrive_frame_ == now) return arrive_left_ > 0.0f;
+    if (arrive_frame_ != now - 1) arrive_left_ = arrive_for_ = 0.0f;
+    arrive_frame_ = now;
+    bool on = ritual_cutin_t_ >= 0.0f || fusion_cutin_t_ >= 0.0f || synchro_cutin_t_ >= 0.0f || link_cutin_t_ >= 0.0f || xyz_cutin_t_ >= 0.0f || dfx::ArrivalOn();
+    for (const MoveAnim& m : move_anims_) on |= m.dst_loc == 0x04 && !m.ghost && !m.under && m.t < m.dur;
+    const float dt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
+    arrive_for_ = on ? arrive_for_ + dt : 0.0f;
+    if (on && arrive_for_ < 6.0f) arrive_left_ = 0.30f;            // never for good, whatever is stuck
+    else arrive_left_ = std::max(0.0f, arrive_left_ - dt);
+    return arrive_left_ > 0.0f;
+}
+
 // Yes/No, a choice of effects, a battle position.
 void ScreenDuel::RenderEffectChoices(App& app) {
     (void)app;
@@ -317,6 +333,13 @@ void ScreenDuel::RenderEffectChoices(App& app) {
     if (s_dev_yn && *s_dev_yn) yn = true;
     const bool opt = engine::AwaitingOption(), pos = engine::AwaitingPosition();
     if (!yn && !opt && !pos) { effchoice_open_ = false; return; }
+
+    // Still the open question, so the field keeps out of it, but with no window yet.
+    if (Arriving()) {
+        effchoice_open_ = true;
+        effchoice_x0_ = effchoice_y0_ = 0.0f; effchoice_x1_ = effchoice_y1_ = -1.0f;
+        return;
+    }
 
     // A right-click anywhere answers No. The other two need an answer of their own.
     if (yn && !log_ate_rmb_ && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
@@ -341,9 +364,9 @@ void ScreenDuel::RenderEffectChoices(App& app) {
         Pos it[4]; int n = 0;
         for (const Pos& p : kAll) if (mask & p.bit) it[n++] = p;
         if (n == 0) { effchoice_open_ = false; return; }
-        const float box = S(150.0f), in = S(12.0f), tw = box + in * 2.0f, th = box + in * 2.0f + S(26.0f), gap = S(10.0f);
+        const float box = S(118.0f), in = S(10.0f), tw = box + in * 2.0f, th = box + in * 2.0f + S(26.0f), gap = S(10.0f);
         const float row = n * tw + (n - 1) * gap;
-        prompt::Begin(w, "##positionpicker", std::max(row, S(360.0f)) + pad * 2.0f, prompt::HeadH(code, nullptr) + th + pad, mid, "Choose a battle position", nullptr, code, nullptr);
+        prompt::Begin(w, "##positionpicker", std::max(row, S(300.0f)) + pad * 2.0f, prompt::HeadH(code, nullptr) + th + pad, mid, "Choose a battle position", nullptr, code, nullptr);
         publish(w);
         if (w.on_card) next_hover_ = code;
         for (int i = 0; i < n; ++i) {
@@ -373,10 +396,14 @@ void ScreenDuel::RenderEffectChoices(App& app) {
         const char* head = c ? (own ? "Use this effect?" : "Your call") : nullptr;
         if (!c && q.empty()) q = "Go ahead?";
         const float ns = S(q.empty() ? 20.0f : 16.0f);
-        // The card on the left, as large as there is room for, and the question beside it.
-        const float W = S(c ? 520.0f : 420.0f), iw = c ? S(102.0f) : 0.0f, ih = iw * 86.0f / 59.0f;
-        const float tx = pad + (c ? iw + S(18.0f) : 0.0f), room = W - tx - pad, qs = S(18.0f);
-        const float text = (c ? S(56.0f) : 0.0f) + (q.empty() ? 0.0f : TextH(prompt::Body(), qs, q.c_str(), room));
+        // The card on the left and the question beside it. It keeps small, to leave the field in
+        // sight, and only a long question makes it wider.
+        const float iw = c ? S(64.0f) : 0.0f, ih = iw * 86.0f / 59.0f, qs = S(17.0f);
+        const float tx = pad + (c ? iw + S(14.0f) : 0.0f);
+        float W = S(c ? 364.0f : 320.0f);
+        if (!q.empty() && TextH(prompt::Body(), qs, q.c_str(), W - tx - pad) > qs * 5.5f) W = S(450.0f);
+        const float room = W - tx - pad;
+        const float text = (c ? S(50.0f) : 0.0f) + (q.empty() ? 0.0f : TextH(prompt::Body(), qs, q.c_str(), room));
         prompt::Begin(w, "##effectyn", W, pad + std::max(ih, text) + prompt::FootH(), mid, nullptr, nullptr, 0, nullptr);
         publish(w);
         const float x = w.p.x + tx, y = w.p.y + pad;
@@ -390,7 +417,7 @@ void ScreenDuel::RenderEffectChoices(App& app) {
             skin::DpSectionHead(room, head);
             skin::FitTextOneLine(w.dl, prompt::Body(), ns, ImVec2(x, y + S(26.0f)), theme::U32(q.empty() ? theme::HEX_DP_INK : theme::HEX_DP_MUTED), c->name.c_str(), room, 0.75f);
         }
-        if (!q.empty()) w.dl->AddText(prompt::Body(), qs, ImVec2(x, y + (c ? S(56.0f) : 0.0f)), theme::U32(theme::HEX_DP_INK), q.c_str(), nullptr, room);
+        if (!q.empty()) w.dl->AddText(prompt::Body(), qs, ImVec2(x, y + (c ? S(50.0f) : 0.0f)), theme::U32(theme::HEX_DP_INK), q.c_str(), nullptr, room);
         const int hit = prompt::Foot(w, "Yes", "No", true);
         prompt::End(w);
         if (hit) engine::AnswerEffectYN(hit == 1);
@@ -401,17 +428,22 @@ void ScreenDuel::RenderEffectChoices(App& app) {
     const uint32_t code = engine::AskingCard();
     const Card* c = code ? card_db::Find(code) : nullptr;
     const int n = engine::OptionCount();
-    const float W = S(520.0f), in = S(16.0f), ts = S(17.0f), gap = S(8.0f), room = W - pad * 2.0f - in * 2.0f - S(12.0f);
+    const float in = S(14.0f), ts = S(17.0f), gap = S(6.0f), foot = S(14.0f);
+    float W = S(364.0f), room = 0.0f, all = 0.0f;
     std::vector<std::string> text; std::vector<float> rh;
-    float all = 0.0f;
     for (int i = 0; i < n; ++i) {
         text.push_back(Question(engine::OptionDesc(i), c));
         if (text.back().empty()) text.back() = "Effect " + std::to_string(i + 1);
-        rh.push_back(std::max(S(44.0f), TextH(prompt::Body(), ts, text.back().c_str(), room) + S(22.0f)));
+        room = W - pad * 2.0f - in * 2.0f - S(12.0f);
+        if (TextH(prompt::Body(), ts, text.back().c_str(), room) > ts * 3.5f) W = S(450.0f);     // long ones get more room
+    }
+    room = W - pad * 2.0f - in * 2.0f - S(12.0f);
+    for (int i = 0; i < n; ++i) {
+        rh.push_back(std::max(S(35.0f), TextH(prompt::Body(), ts, text[(size_t)i].c_str(), room) + S(16.0f)));
         all += rh.back() + (i ? gap : 0.0f);
     }
     const float most = ImGui::GetIO().DisplaySize.y * 0.62f, view = std::min(all, most);
-    prompt::Begin(w, "##effectchoices", W, prompt::HeadH(c ? code : 0, nullptr) + view + pad, mid, "Choose an effect", nullptr, c ? code : 0, nullptr);
+    prompt::Begin(w, "##effectchoices", W, prompt::HeadH(c ? code : 0, nullptr) + view + foot, mid, "Choose an effect", nullptr, c ? code : 0, nullptr);
     publish(w);
     if (w.on_card) next_hover_ = code;
     ImGui::SetCursorScreenPos(ImVec2(w.p.x + pad, w.top));
@@ -446,7 +478,7 @@ void ScreenDuel::RenderSort() {
     static int s_held = -1;
     static ImVec2 s_grab;
     // It waits for the cards to be turned over, so they are seen before they are ordered.
-    const int n = engine::AwaitingSort() && reveal_t_ < 0.0f ? engine::SortCount() : 0;
+    const int n = engine::AwaitingSort() && reveal_t_ < 0.0f && !Arriving() ? engine::SortCount() : 0;
     if (n <= 0) { s_order.clear(); s_held = -1; return; }
 
     const bool chain = engine::SortIsChain();

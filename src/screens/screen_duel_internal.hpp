@@ -341,6 +341,7 @@ namespace dfx {
     // a Spell, magenta for a Trap.
     enum class Moment : uint8_t { Negate, Target, Stronger, Weaker, Defend, Strike, Taken, Set, Ambush, Manifest, Astral, AstralUnder, CastMonster, CastSpell, CastTrap };
     void StartMoment(Moment kind, uint32_t key, float dur = 0.0f, bool mine = true, uint32_t code = 0);
+    bool ArrivalOn();                                // a monster is still making its entrance
     bool MomentsOn();                                // is any running
     void MomentQuad(uint32_t key, const ImVec2 q[4]);  // each frame: where that card is, in screen order
     float MomentAge(Moment kind, uint32_t key);      // seconds in, -1 = not running

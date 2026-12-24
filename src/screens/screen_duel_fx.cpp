@@ -1326,6 +1326,10 @@ void MomentQuad(uint32_t key, const ImVec2 q[4]) {
     }
     EquipQuad(key, q);
 }
+bool ArrivalOn() {
+    for (const XMoment& m : g_moments) if (m.kind == Moment::Ambush || m.kind == Moment::Manifest || m.kind == Moment::Astral) return true;
+    return false;
+}
 bool MomentsOn() { return !g_moments.empty() || !g_equips_fx.empty(); }
 float MomentAge(Moment kind, uint32_t key) {
     for (const XMoment& m : g_moments) if (m.key == key && m.kind == kind) return m.t;
