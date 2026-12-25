@@ -23,6 +23,7 @@
 #include "replay.hpp"         // the Replays browser, and starting one
 #include "updater.hpp"        // the "update available" notice
 #include "ui/repo_install.hpp"  // standard repositories: prompt, page, download box
+#include "ui/whats_new.hpp"
 #include "net/repo_sync.hpp"     // an update waits for a card sync to finish
 #include "util/open_path.hpp" // "Open folder" in the Replays browser
 
@@ -1747,85 +1748,8 @@ void ScreenMainMenu::Render(App& app) {
     CenterText(dl, fonts::Caption, v_sz, center_x, sh - S(40.0f),
                theme::U32(theme::HEX_MIST_LIT), vtxt, v_sp);
 
-    // ── Update notice ─────────────────────────────────────────────────────────
-    // Bottom-right, only when there is something to do: an update to download,
-    // one downloading, one ready to apply, or one too far ahead to patch.
-    {
-        const updater::Status us = updater::State();
-        const bool show = us.phase == updater::Phase::Available ||
-                          us.phase == updater::Phase::Downloading ||
-                          us.phase == updater::Phase::Ready ||
-                          us.phase == updater::Phase::NeedsInstaller;
-        if (show) {
-            const float pw = S(300.0f), ph = S(92.0f);
-            const ImVec2 p0(sw - pw - S(24.0f), sh - ph - S(64.0f));
-            const ImVec2 p1(p0.x + pw, p0.y + ph);
-            dl->AddRectFilled(p0, p1, theme::U32(theme::HEX_BLACK, 0.72f), S(6.0f));
-            dl->AddRect(p0, p1, theme::U32(theme::HEX_DP_GOLD, 0.55f), S(6.0f), 0, S(1.2f));
-            // A card sync still running holds the update back: the restart
-            // would cut the sync off half-written, and the download would
-            // share its bandwidth. The panel says so, and its button waits.
-            const bool syncing = net::repo_sync::IsBusy();
-            char l1[96], l2[96] = "";
-            if (us.phase == updater::Phase::Ready)
-                std::snprintf(l1, sizeof(l1), "Update v%s is ready", us.latest.c_str());
-            else if (us.phase == updater::Phase::Downloading)
-                std::snprintf(l1, sizeof(l1), "Updating to v%s", us.latest.c_str());
-            else if (us.phase == updater::Phase::NeedsInstaller)
-                std::snprintf(l1, sizeof(l1), "Version %s is out", us.latest.c_str());
-            else
-                std::snprintf(l1, sizeof(l1), "Update v%s available", us.latest.c_str());
-            if (us.phase == updater::Phase::Downloading && us.bytes_total > 0)
-                std::snprintf(l2, sizeof(l2), "Downloading... %d%%",
-                              (int)(100.0 * (double)us.bytes_done / (double)us.bytes_total));
-            else if (us.phase == updater::Phase::Available && us.bytes_total > 0)
-                std::snprintf(l2, sizeof(l2), "%.1f MB download", (double)us.bytes_total / (1024.0 * 1024.0));
-            else if (us.phase == updater::Phase::NeedsInstaller)
-                std::snprintf(l2, sizeof(l2), "Too big a jump to patch - get the new installer");
-            else if (us.phase == updater::Phase::Ready && updater::AutoCheck() &&
-                     !updater::AutoRestartAllowed())
-                // Downloaded after the player had gone into a duel or lobby:
-                // no restart sprung on them now, it goes in at the next launch.
-                std::snprintf(l2, sizeof(l2), "Installs the next time you open Kaidan");
-            else if (us.phase == updater::Phase::Ready)
-                std::snprintf(l2, sizeof(l2), "Kaidan will close and reopen on v%s", us.latest.c_str());
-            else if (!us.notes.empty())
-                std::snprintf(l2, sizeof(l2), "%.60s", us.notes.c_str());
-            if (syncing && (us.phase == updater::Phase::Available || us.phase == updater::Phase::Ready))
-                std::snprintf(l2, sizeof(l2), "Waiting for the card sync to finish");
-            ImFont* ff = fonts::Body ? fonts::Body : ImGui::GetFont();
-            dl->AddText(ff, S(16.0f), ImVec2(p0.x + S(14.0f), p0.y + S(10.0f)),
-                        theme::U32(theme::HEX_DP_GOLD_HI, 1.0f), l1);
-            if (l2[0])
-                dl->AddText(ff, S(13.0f), ImVec2(p0.x + S(14.0f), p0.y + S(32.0f)),
-                            theme::U32(theme::HEX_DP_MUTED, 1.0f), l2);
-            const float bw = pw - S(28.0f), bh = S(28.0f);
-            const ImVec2 bp(p0.x + S(14.0f), p1.y - bh - S(10.0f));
-            if (us.phase == updater::Phase::Downloading) {
-                const float k = us.bytes_total > 0 ? (float)((double)us.bytes_done / (double)us.bytes_total) : 0.0f;
-                dl->AddRectFilled(bp, ImVec2(bp.x + bw, bp.y + S(8.0f)), theme::U32(theme::HEX_DP_GOLD, 0.15f), S(4.0f));
-                dl->AddRectFilled(bp, ImVec2(bp.x + bw * (k < 0 ? 0 : (k > 1 ? 1 : k)), bp.y + S(8.0f)),
-                                  theme::U32(theme::HEX_DP_GOLD_HI, 0.9f), S(4.0f));
-            } else {
-                ImGui::SetCursorScreenPos(bp);
-                const char* label = us.phase == updater::Phase::Ready ? "Restart to Update"
-                                  : us.phase == updater::Phase::NeedsInstaller ? "Open Download Page"
-                                  : "Download Update";
-                const bool hold = syncing && us.phase != updater::Phase::NeedsInstaller;
-                if (hold) ImGui::BeginDisabled();
-                const bool clicked = ui::skin::DpButton("upd_btn", label, bw, bh, true);
-                if (hold) ImGui::EndDisabled();
-                if (clicked && !hold) {
-                    if (us.phase == updater::Phase::Available) updater::StartDownload();
-                    else if (us.phase == updater::Phase::Ready) {
-                        if (updater::RestartToApply()) app.RequestQuit();
-                    } else {
-                        platform::OpenWithDefaultApp("https://github.com/IanxWaifu/kaidan-releases/releases/latest");
-                    }
-                }
-            }
-        }
-    }
+    // The corner, bottom left: updates to the game and to the cards.
+    if (ui::whats_new::DrawCorner(dl, sw, sh)) app.RequestQuit();
 
     // ── Card downloads ───────────────────────────────────────────────────────
     // Top-left, only while a repository is bringing files down: one bar each.
@@ -1877,7 +1801,8 @@ void ScreenMainMenu::Render(App& app) {
     // ── Standard card repositories ────────────────────────────────────────────
     // The once-per-launch "install the common repositories?" prompt and the
     // install page it opens. Held back while another dialog is up.
-    ui::repo_install::Frame(sw, sh, quit_dialog_ || s_rp_open);
+    ui::repo_install::Frame(sw, sh, quit_dialog_ || s_rp_open || ui::whats_new::IsOpen());
+    ui::whats_new::Frame(sw, sh);
 }
 
 // Escape on the menu asks to quit (App::RouteEscape). The prompt closes itself

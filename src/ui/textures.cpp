@@ -4965,6 +4965,51 @@ ImTextureID GetFieldArt(uint32_t card_id, int* out_w, int* out_h, ImVec2* uv0, I
     return t;
 }
 
+// The hue most of its colour lies in, made bright. Grey pictures give a pale light.
+static bool ToneOfFile(const std::string& path, bool framed, float rgb[3]) {
+    std::vector<unsigned char> px; int w = 0, h = 0;
+    if (path.empty() || !DecodeFileRGBA(path, px, w, h)) return false;
+    int x0 = 0, y0 = 0, x1 = w, y1 = h;
+    if (framed && std::fabs((float)w / (float)h - 813.0f / 1185.0f) < 0.05f) { x0 = w * 99 / 813; x1 = w * 716 / 813; y0 = h * 218 / 1185; y1 = h * 835 / 1185; }
+    const int step = std::max(1, std::min(x1 - x0, y1 - y0) / 96);
+    double bin[24][4] = {}, all[3] = {}, n = 0.0;
+    for (int y = y0; y < y1; y += step)
+        for (int x = x0; x < x1; x += step) {
+            const unsigned char* p = &px[((size_t)y * (size_t)w + (size_t)x) * 4];
+            const float r = p[0], g = p[1], b = p[2], mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b)), c = mx - mn;
+            all[0] += r; all[1] += g; all[2] += b; n += 1.0;
+            if (c < 12.0f) continue;
+            float hue = mx == r ? (g - b) / c : mx == g ? 2.0f + (b - r) / c : 4.0f + (r - g) / c;
+            if (hue < 0.0f) hue += 6.0f;
+            const double k = (double)c * c;
+            double* q = bin[std::min(23, (int)(hue * 4.0f))];
+            q[0] += r * k; q[1] += g * k; q[2] += b * k; q[3] += k;
+        }
+    if (n <= 0.0) return false;
+    int best = 0; double most = -1.0;
+    for (int i = 0; i < 24; ++i) { const double k = bin[i][3] + 0.6 * (bin[(i + 1) % 24][3] + bin[(i + 23) % 24][3]); if (k > most) { most = k; best = i; } }
+    double s[4] = {};
+    for (int d = -1; d <= 1; ++d) for (int c = 0; c < 4; ++c) s[c] += bin[(best + d + 24) % 24][c];
+    for (int c = 0; c < 3; ++c) rgb[c] = (float)(s[3] > n * 60.0 ? s[c] / s[3] : all[c] / n);
+    const float mx = std::max(1.0f, std::max(rgb[0], std::max(rgb[1], rgb[2])));
+    for (int c = 0; c < 3; ++c) rgb[c] *= 255.0f / mx;
+    return true;
+}
+bool FieldTone(uint32_t card_id, float rgb[3]) {
+    struct Tone { float rgb[3] = { 0, 0, 0 }; std::atomic<int> state{ 0 }; };      // 0 being worked out, 1 known, 2 none
+    static std::unordered_map<uint32_t, std::shared_ptr<Tone>> s_tones;             // render thread only; a worker holds just its own entry
+    std::shared_ptr<Tone>& t = s_tones[card_id];
+    if (!t) {
+        t = std::make_shared<Tone>();
+        const std::string own = FindFieldArt(card_id), path = own.empty() ? CardArtPath(card_id) : own;
+        const bool framed = own.empty();
+        std::thread([t = t, path, framed]() { t->state = ToneOfFile(path, framed, t->rgb) ? 1 : 2; }).detach();
+    }
+    if (t->state != 1) return false;
+    for (int c = 0; c < 3; ++c) rgb[c] = t->rgb[c];
+    return true;
+}
+
 void TrimExternal() { g_ext_trim = true; }
 
 bool HasExternal(const char* path) {

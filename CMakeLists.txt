@@ -175,6 +175,7 @@ add_executable(kaidan-client WIN32
     src/file_scan.cpp
     src/prefs.cpp
     src/profile.cpp
+    src/boards.cpp
     src/replay.cpp
     src/dev_net.cpp
     src/duel_state.cpp
@@ -205,6 +206,7 @@ add_executable(kaidan-client WIN32
     src/ui/rps_clash.cpp
     src/ui/gold_glyph.cpp
     src/ui/repo_install.cpp
+    src/ui/whats_new.cpp
     src/ui/host_dialog.cpp
     src/ui/card_editor.cpp
     src/ui/aux_window.cpp

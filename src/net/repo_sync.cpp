@@ -11,6 +11,8 @@
 #include <filesystem>
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <sqlite3.h>
 #include <unordered_map>
 #include <vector>
 
@@ -671,8 +673,48 @@ static bool ShouldTrack(const std::string& path) {
            ends_with("strings.conf");
 }
 
+// ── What a sync changed ──────────────────────────────────────────────────────
+// The cards of the databases it replaces, read before and after: a hash of each one's
+// numbers and one of its words is enough to say what became of it.
+static std::string DisplayName(const RepoConfig& rc);
+struct CardRow { std::string name, all; size_t stats = 0, text = 0; };
+using CardRows = std::unordered_map<uint32_t, CardRow>;
+static void ReadRows(const fs::path& path, CardRows& out) {
+    std::error_code ec;
+    if (!fs::exists(path, ec)) return;
+    sqlite3* db = nullptr;
+    const std::u8string u = path.u8string();
+    if (sqlite3_open_v2(reinterpret_cast<const char*>(u.c_str()), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) { if (db) sqlite3_close(db); return; }
+    sqlite3_stmt* q = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT d.id, t.name, t.desc, d.type, d.atk, d.def, d.level, d.race, d.attribute, d.setcode "
+                               "FROM datas d JOIN texts t ON t.id = d.id", -1, &q, nullptr) == SQLITE_OK) {
+        auto text = [&](int c) { const unsigned char* s = sqlite3_column_text(q, c); return std::string(s ? reinterpret_cast<const char*>(s) : ""); };
+        while (sqlite3_step(q) == SQLITE_ROW) {
+            CardRow r; r.name = text(1);
+            const std::string desc = text(2);
+            r.text = std::hash<std::string>{}(r.name + '\n' + desc);
+            std::string n; for (int c = 3; c <= 9; ++c) n += std::to_string(sqlite3_column_int64(q, c)) + ',';
+            r.stats = std::hash<std::string>{}(n);
+            r.all = r.name + '\x1f' + n + '\x1f' + desc;
+            out[(uint32_t)sqlite3_column_int64(q, 0)] = std::move(r);
+        }
+    }
+    sqlite3_finalize(q);
+    sqlite3_close(db);
+}
+static bool EndsWith(const std::string& s, const char* suf) { const size_t n = std::strlen(suf); return s.size() >= n && s.compare(s.size() - n, n, suf) == 0; }
+// The passcode a script or picture is named for ("c12345.lua", "12345.jpg"), 0 = none.
+static uint32_t FileCard(const std::string& path) {
+    const size_t a = path.find_last_of('/') + 1, dot = path.find_last_of('.');      // npos + 1 = 0
+    if (dot == std::string::npos || dot <= a) return 0;
+    std::string s = path.substr(a, dot - a);
+    if (EndsWith(path, ".lua")) { if (s.empty() || s[0] != 'c') return 0; s.erase(0, 1); }
+    if (s.empty() || s.size() > 10 || s.find_first_not_of("0123456789") != std::string::npos) return 0;
+    return (uint32_t)std::strtoull(s.c_str(), nullptr, 10);
+}
+
 static SyncStats SyncOne(const RepoConfig& rc, size_t max_workers) {
-    SyncStats st; st.folder = rc.folder;
+    SyncStats st; st.folder = rc.folder; st.name = DisplayName(rc);
     if (!SafeUrlPart(rc.owner) || !SafeUrlPart(rc.repo) || !SafeRelPath(rc.branch) ||
         !SafeRelPath(rc.folder) || rc.folder.find_first_of("/\\") != std::string::npos) {
         st.error = "repository entry has an unsafe name"; return st;
@@ -721,6 +763,11 @@ static SyncStats SyncOne(const RepoConfig& rc, size_t max_workers) {
         if (it.fetch) jobs.push_back(items.size());
         items.push_back(std::move(it));
     }
+    st.fresh = on_disk.empty();
+    CardRows before, after;
+    if (!st.fresh)
+        for (size_t j : jobs)
+            if (EndsWith(items[j].te->path, ".cdb")) ReadRows(fs::path("repositories") / rc.folder / items[j].te->path, before);
     // For the download box's percentage.
     WithProg(rc.folder, [&](Progress& p) { p.listed = true; p.total = (int)jobs.size(); p.done = 0; });
     auto tick = [&]() { WithProg(rc.folder, [](Progress& p) { ++p.done; }); };
@@ -793,6 +840,32 @@ static SyncStats SyncOne(const RepoConfig& rc, size_t max_workers) {
         }
     }
     SaveManifest(rc.folder, newManifest);
+    if (st.updated > 0) {
+        for (size_t j : jobs)
+            if (items[j].ok && EndsWith(items[j].te->path, ".cdb")) ReadRows(fs::path("repositories") / rc.folder / items[j].te->path, after);
+        if (st.fresh) st.total = (int)after.size();
+        else {
+            std::map<uint32_t, CardChange> got;                      // by passcode, so a set stays together
+            auto mark = [&](uint32_t id, uint8_t what) -> CardChange& { CardChange& c = got[id]; c.id = id; c.what |= what; return c; };
+            for (const auto& [id, r] : after) {
+                const auto was = before.find(id);
+                if (was == before.end()) mark(id, kCardNew).name = r.name;
+                else if (was->second.text != r.text || was->second.stats != r.stats) {
+                    CardChange& c = mark(id, (uint8_t)((was->second.text != r.text ? kCardText : 0) | (was->second.stats != r.stats ? kCardStats : 0)));
+                    c.name = r.name; c.was = was->second.all; c.now = r.all;
+                }
+            }
+            // A database that failed to come down is still the old one: nothing in it is gone.
+            if (st.failed == 0) for (const auto& [id, r] : before) if (!after.count(id)) ++st.removed;
+            for (size_t j : jobs)
+                if (items[j].ok && !EndsWith(items[j].te->path, ".cdb"))
+                    if (const uint32_t id = FileCard(items[j].te->path)) {
+                        CardChange& c = mark(id, EndsWith(items[j].te->path, ".lua") ? kCardEffect : kCardArt);
+                        if (const auto r = after.find(id); r != after.end()) c.name = r->second.name;
+                    }
+            for (auto& [id, c] : got) st.cards.push_back(std::move(c));
+        }
+    }
     st.ok = true;
     return st;
 }

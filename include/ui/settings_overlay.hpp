@@ -290,6 +290,7 @@ enum class CardAnim : int {
     Ambush, Manifest, Astral, LinkArrows, BossAura, AttrAttack, LockBreak, Stolen, BoardWipe,
     RankUp, CoLink, Pierce, WinningBlow,
     Milled, Activation,
+    CounterTrap, FieldMood,
     COUNT
 };
 bool CardAnimOn(CardAnim a);

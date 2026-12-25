@@ -93,8 +93,19 @@ bool TakeReloadRequest();
 // one-shot copy), and when it finished (seconds since the app started; < 0 =
 // no sync has finished yet).
 
+// One card a sync brought or changed, and what about it.
+enum : uint8_t { kCardNew = 1, kCardText = 2, kCardStats = 4, kCardEffect = 8, kCardArt = 16 };
+// was / now: the card as the database had it before and has it since, when that differs:
+// name \x1f type,atk,def,level,race,attribute,setcode \x1f text (the numbers as stored).
+struct CardChange { uint32_t id = 0; uint8_t what = 0; std::string name, was, now; };
+
 struct SyncStats {
     std::string folder;
+    std::string name;            // as the player sees it
+    bool fresh = false;          // nothing of it was on disk before
+    int  total = 0;              // cards in its databases, for a fresh one
+    int  removed = 0;            // cards its databases no longer have
+    std::vector<CardChange> cards;     // new and changed ones; empty for a fresh one
     int checked   = 0;   // .cdb/.lua files seen in the repo's tree
     int updated   = 0;   // files actually (re)downloaded this pass
     int failed    = 0;   // changed files that could not be fetched or written (retried next sync)

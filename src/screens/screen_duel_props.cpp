@@ -14,6 +14,8 @@
 #include "audio/sfx.hpp"
 #include "duel_engine.hpp"
 #include "duel_state.hpp"
+#include "card.hpp"
+#include "card_db.hpp"
 #include "ui/fonts.hpp"
 #include "ui/theme.hpp"
 #include "ui/textures.hpp"
@@ -326,6 +328,8 @@ struct Link {
     int no; uint32_t code; uint8_t con; bool neg = false;
     bool gone = false;                                       // off the chain, though it may still be showing
     bool rang = false;                                       // its resolving has been heard
+    bool slam = false;                                       // a Counter Trap: it comes straight down on the one before it
+    float struck = -1.0f;                                    // since one came down on this
     float t = 0.0f;                                          // since it arrived (held below 0 while it waits its turn)
     float out = -1.0f;                                       // since it resolved
     float depth = 0.0f, face = 0.0f, grey = 0.0f;            // eased: how far down the pile, turned to you, negated
@@ -335,6 +339,7 @@ float g_jolt = 1.0f;                                         // since something 
 constexpr float kLinkIn = 0.56f, kLinkOut = 0.46f, kLinkFall = 0.62f;
 constexpr float kLinkStay = 1.05f;                           // the least a card is up before it may leave
 
+int   g_struck = 0;                                          // the link a Counter Trap has just come down on (dfx::CounterStruck)
 float g_blow = 0.0f;                                         // how hard that was
 bool  g_adopt = false;                                       // take the chain as it stands: no arrivals
 constexpr float kLinkWait = 0.34f;                           // the ring lands on the card first, then this one sets off
@@ -380,7 +385,8 @@ void CardRing(ImDrawList* dl, const Card3D& k, float at, float half, ImU32 col) 
 
 namespace dfx {
 
-void ChainStackClear() { g_links.clear(); g_jolt = 1.0f; g_blow = 0.0f; g_adopt = true; g_call_t = -1.0f; g_call_adopt = true; }
+int  CounterStruck() { const int n = g_struck; g_struck = 0; return n; }
+void ChainStackClear() { g_struck = 0; g_links.clear(); g_jolt = 1.0f; g_blow = 0.0f; g_adopt = true; g_call_t = -1.0f; g_call_adopt = true; }
 
 uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
     const auto& live = engine::ChainLinks();
@@ -398,6 +404,8 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
                 for (const Link& k : g_links) if (k.out < 0.0f && k.t < 0.0f) wait = std::min(wait, k.t - 0.16f);
                 Link n{ cl.link, cl.code, cl.controller };
                 n.t = g_adopt ? kLinkStay : wait;
+                if (const Card* cd = card_db::Find(cl.code))
+                    n.slam = (cd->type_raw & (TYPE_TRAP | TYPE_COUNTER)) == (TYPE_TRAP | TYPE_COUNTER) && settings::CardAnimOn(settings::CardAnim::CounterTrap);
                 g_links.push_back(n);
                 have = &g_links.back();
             }
@@ -441,13 +449,16 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
         const bool up = k.no == solving && k.out < 0.0f;
         k.face += ((up || k.out >= 0.0f ? 1.0f : 0.0f) - k.face) * follow;
         k.grey += ((k.neg ? 1.0f : 0.0f) - k.grey) * follow;
-        const float wt = LinkWeight(k.no), since = k.t - kLinkHit;
+        const float wt = k.slam ? 1.0f : LinkWeight(k.no), since = k.t - kLinkHit;
         const bool hit = was < kLinkHit && k.t >= kLinkHit;
-        if (hit) { g_jolt = 0.0f; g_blow = wt; sfx::PlayChainCardCue(k.no); }
+        if (hit) {
+            g_jolt = 0.0f; g_blow = k.slam ? 2.6f : wt; sfx::PlayChainCardCue(k.slam ? std::max(k.no, 4) : k.no);
+            if (k.slam) { g_struck = k.no - 1; for (Link& o : g_links) if (o.no == k.no - 1 && o.out < 0.0f) o.struck = 0.0f; }
+        }
 
         // The first settles into place; the heavier ones gather speed all the way down.
         const float in = Clamp01(k.t / kLinkIn), drop = Clamp01(k.t / kLinkHit);
-        const float e = Mix(1.0f - (1.0f - in) * (1.0f - in) * (1.0f - in), std::pow(drop, 2.1f), std::min(1.0f, wt * 1.4f));
+        const float e = k.slam ? 0.10f * Ease(0.0f, 0.55f, drop) + 0.90f * std::pow(drop, 5.0f) : Mix(1.0f - (1.0f - in) * (1.0f - in) * (1.0f - in), std::pow(drop, 2.1f), std::min(1.0f, wt * 1.4f));
         const float shrink = std::pow(0.905f, k.depth);
         const float rise = sh * 0.051f * (1.0f - std::pow(0.79f, k.depth)) / 0.21f;
         float x = fx, y = fy - rise, sc = shrink, a = Clamp01(k.t / 0.12f) * Clamp01(9.5f - k.depth);
@@ -459,8 +470,16 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
         float yaw = -0.292f * side + 0.035f * std::sin(now * 0.7f + k.no * 0.9f), pitch = 0.115f, roll = 0.025f * side;
         // Arriving: thrown in from above, turning over once, and it lands on the pile.
         const float back = 1.0f - e;
-        yaw += back * kPi * side; pitch += back * 0.30f; roll += back * 0.24f * side;
-        sc *= 1.0f + (0.42f + 0.38f * wt) * back; y -= back * sh * (0.085f + 0.035f * wt); x -= back * sh * (0.050f + 0.030f * wt);
+        if (k.slam) {                                        // a Counter Trap is held up over it, face on, and brought down
+            yaw *= 1.0f - 0.8f * back; pitch += back * -0.42f; roll += back * 0.10f * side;
+            sc *= 1.0f + 0.95f * back; y -= back * sh * 0.135f; x -= back * sh * 0.052f;
+        } else {
+            yaw += back * kPi * side; pitch += back * 0.30f; roll += back * 0.24f * side;
+            sc *= 1.0f + (0.42f + 0.38f * wt) * back; y -= back * sh * (0.085f + 0.035f * wt); x -= back * sh * (0.050f + 0.030f * wt);
+        }
+        // Struck by one: driven down and tipped back, and slow to come up again.
+        const float hurt = k.struck < 0.0f ? 0.0f : Ease(0.0f, 0.035f, k.struck) * (1.0f - Ease(0.12f, 0.80f, k.struck));
+        if (k.struck >= 0.0f) { k.struck += dt; y += sh * 0.016f * hurt; sc *= 1.0f - 0.070f * hurt; roll -= 0.085f * hurt * side; pitch += 0.20f * hurt; }
         // ...where the later links give under the blow, then spring up at you and settle.
         if (wt > 0.0f && since > 0.0f && since < 0.70f)
             sc *= 1.0f + wt * (0.20f * std::exp(-since * 6.0f) * std::sin(std::min(since * 13.0f, kPi)) - 0.07f * std::exp(-since * 30.0f));
@@ -499,13 +518,24 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
         // link, and an aura hangs round the card and thins away behind it. Light only.
         const float beat = 0.46f + 0.18f * wt, linger = 0.85f + 0.35f * wt;
         if (wt > 0.0f && since > 0.0f && since < linger && k.out < 0.0f) {
-            const auto light = [&](float s) { return mine ? Col(48, 112, 255, s) : Col(255, 34, 38, s); };
+            const auto light = [&](float s) { if (k.slam) s *= 0.28f; return mine ? Col(48, 112, 255, s) : Col(255, 34, 38, s); };
             const float u = Clamp01(since / beat), run = 1.0f - (1.0f - u) * (1.0f - u), fade = (1.0f - u) * (1.0f - u) * a;
             const float v = since / linger, hang = Ease(0.0f, 0.10f, v) * (1.0f - v) * (1.0f - v) * a;
             zonefx::Additive(dl, true);
             CardHalo(dl, c, sh * (0.030f + 0.044f * wt) * (0.70f + 0.30f * run), 0.0f, ImVec2(0, 0), light((0.30f + 0.26f * wt) * hang));
             CardHalo(dl, c, sh * (0.012f + 0.022f * wt), 0.0f, ImVec2(0, 0), light((0.42f + 0.32f * wt) * fade));
             CardRing(dl, c, sh * (0.004f + (0.016f + 0.028f * wt) * run), sh * (0.010f + 0.016f * wt) * (0.6f + 0.4f * run), light((0.24f + 0.24f * wt) * fade));
+            zonefx::Additive(dl, false);
+        }
+        // A Counter Trap lands in its own light, thrown out over the whole pile.
+        if (k.slam && since > 0.0f && since < 1.25f && k.out < 0.0f) {
+            const float u = Clamp01(since / 0.62f), run = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u), fade = (1.0f - u) * (1.0f - u) * a, hang = std::pow(1.0f - Clamp01(since / 1.25f), 2.0f) * a, flash = std::exp(-since * 13.0f) * a;
+            zonefx::Additive(dl, true);
+            SoftDisc(dl, c.c, sh * (0.150f + 0.060f * run), Col(150, 16, 96, 0.80f * hang));
+            SoftDisc(dl, c.c, sh * 0.135f, Col(255, 96, 188, 0.40f * flash));
+            CardHalo(dl, c, sh * 0.046f, 0.0f, ImVec2(0, 0), Col(214, 34, 140, 0.62f * hang));
+            CardRing(dl, c, sh * (0.006f + 0.085f * run), sh * (0.016f + 0.022f * run), Col(236, 48, 156, 0.56f * fade));
+            CardRing(dl, c, sh * (0.002f + 0.044f * run), sh * 0.012f, Col(255, 150, 214, 0.26f * fade));
             zonefx::Additive(dl, false);
         }
         // The slab: its far side first, so a sliver of edge shows down the side turned away.
@@ -516,7 +546,7 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
         bool sleeve = false;
         if (!tex) { tex = ui::NoteBack(textures::GetUICrisp(settings::CardBackTexture(), h, &tw, &th)); sleeve = true; }
         // Older links sit a little in the dark of the pile.
-        const float lit = (0.66f + 0.34f * std::max(0.0f, std::fabs(cy) * 1.06f - 0.06f)) * (1.0f - 0.075f * std::min(4.0f, k.depth)) * (1.0f - 0.52f * k.grey);
+        const float lit = (0.66f + 0.34f * std::max(0.0f, std::fabs(cy) * 1.06f - 0.06f)) * (1.0f - 0.075f * std::min(4.0f, k.depth)) * (1.0f - 0.52f * k.grey) * (1.0f - 0.45f * hurt);
         if (tex) {
             const float m = cy < 0.0f ? 1.0f : 0.0f;
             const ImVec2 q[4] = { c.At(-c.hw, -c.hh), c.At(c.hw, -c.hh), c.At(c.hw, c.hh), c.At(-c.hw, c.hh) }, uv[4] = { ImVec2(m, 0), ImVec2(1 - m, 0), ImVec2(1 - m, 1), ImVec2(m, 1) };
@@ -538,6 +568,15 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
             const float lr = mine ? 116.0f : 255.0f, lg = mine ? 172.0f : 92.0f, lb = mine ? 255.0f : 92.0f;
             dl->AddPolyline(f, 4, Col(Mix(lr, 255, g), Mix(lg, 214, g), Mix(lb, 138, g), a * (0.62f - 0.45f * k.grey)), ImDrawFlags_Closed, std::max(1.0f, S(1.1f)));
         }
+        // The blow runs through the one it answers as light in its cracks, and is gone.
+        if (hurt > 0.01f && cy > 0.3f)
+            if (const ImTextureID cr = textures::GetUIScaled("fx/fracture", (int)(h * 1.6f))) {
+                const ImVec2 f[4] = { c.At(-c.hw, -c.hh), c.At(c.hw, -c.hh), c.At(c.hw, c.hh), c.At(-c.hw, c.hh) };
+                const ImVec2 t0(0.75f - 0.115f, 0.5f - 0.33f), t1(0.75f + 0.115f, 0.5f + 0.33f);
+                zonefx::Additive(dl, true);
+                dl->AddImageQuad(cr, f[0], f[1], f[2], f[3], t0, ImVec2(t1.x, t0.y), t1, ImVec2(t0.x, t1.y), Col(255, 96, 190, std::min(1.0f, 1.3f * hurt) * a));
+                zonefx::Additive(dl, false);
+            }
         if (k.grey > 0.02f && cy > 0.3f)
             if (ImTextureID no = textures::GetUICrisp("status_negated", w * 0.62f)) {
                 const float r = c.hw * 0.62f;
@@ -553,7 +592,7 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
             const float rest = c.hw * 1.06f, big = rest * pop, na = a * Ease(0.0f, 0.07f, nu);
             ImVec2 at = c.At(c.hw * (side > 0.0f ? -0.78f : k.no > 9 ? 0.66f : 0.78f), -c.hh * 0.80f);
             at.x = std::min(at.x, sw - big * 0.34f);           // never over the edge of the screen
-            const float pu = Clamp01(since / (0.46f + 0.18f * wt)), glow = wt * (1.0f - pu) * (1.0f - pu) * a;
+            const float pu = Clamp01(since / (0.46f + 0.18f * wt)), glow = (k.slam ? 0.55f : wt) * (1.0f - pu) * (1.0f - pu) * a;
             if (glow > 0.004f) {
                 const float run = 1.0f - (1.0f - pu) * (1.0f - pu);
                 zonefx::Additive(dl, true);

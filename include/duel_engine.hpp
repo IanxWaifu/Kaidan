@@ -13,6 +13,7 @@
 // scriptReader can find them.
 // ─────────────────────────────────────────────────────────────────────────────
 #include <cstdint>
+#include "boards.hpp"
 #include <string>
 #include <vector>
 #include <deque>
@@ -441,10 +442,10 @@ bool      AttackWaits();
 uint32_t  AttackStoppedId();
 // How long the duel holds for these animations, in seconds (0 = no longer than usual):
 // an attacker thrown back, a change of control, an equip, a change of battle position.
-struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; float blow = 0; bool set_first = false; float show = 0; float mill = 0; float unset = 0; };      // together: cards one effect destroys go at once; set_first: see AttackWaits; show: multiplies RevealTime and kConfirmTime (0 = no wait)
+struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; float blow = 0; bool set_first = false; float show = 0; float mill = 0; float unset = 0; float home = 0; };      // together: cards one effect destroys go at once; set_first: see AttackWaits; show: multiplies RevealTime and kConfirmTime (0 = no wait)
 void      SetAnimHolds(const AnimHolds& h);
 // Is this message buffer nothing but cards that go together as one event? 1: on the field and
-// destroyed by an effect. 2: sent off a Deck or Extra Deck to a pile. 0: neither.
+// destroyed by an effect. 2: sent off a Deck or Extra Deck to a pile. 3: back to a hand. 4: back into a Deck. 0: neither.
 int       RunKind(const uint8_t* bytes, uint32_t len, int* cards = nullptr);
 
 
@@ -839,9 +840,18 @@ inline float RevealRead(int) { return 0.42f; }
 static constexpr float kRevealTurn = 0.46f, kRevealBack = 0.38f;
 inline float RevealTime(int n) { return RevealStep(n) * (float)(n - 1) + kRevealTurn + RevealRead(n) + kRevealBack; }
 // Cards sent off a Deck: each turns over in the air on its way, the next close behind it.
-inline float MillStep(int n) { return n <= 1 ? 0.0f : std::min(0.16f, 1.5f / (float)(n - 1)); }
+// The more there are, the faster it runs: one is turned over and laid down, ten spill. When the
+// i-th of them goes, how long it is in the air, and how much of a spill it is part of (0..1).
+inline float MillAt(int i, int n) {
+    const float least = std::min(0.045f, 0.9f / (float)std::max(1, n));
+    float at = 0.0f, step = 0.15f;
+    for (int k = 0; k < i; ++k) { at += std::max(least, step); step *= 0.84f; }
+    return at;
+}
+inline float MillSpill(int i, int n) { return n <= 2 ? 0.0f : std::min(1.0f, (float)(n - 2) / 8.0f) * std::min(1.0f, 0.35f + (float)i / 6.0f); }
 static constexpr float kMillFly = 0.66f;
-inline float MillTime(int n) { return MillStep(n) * (float)(n - 1) + kMillFly + 0.10f; }
+inline float MillAir(int i, int n) { return kMillFly * (1.0f - 0.24f * MillSpill(i, n)); }
+inline float MillTime(int n) { return n <= 0 ? 0.0f : MillAt(n - 1, n) + MillAir(n - 1, n) + 0.10f; }
 static constexpr int   kRevealMax = 12;
 static constexpr float kConfirmTurn = 0.34f, kConfirmTime = 1.05f;        // a Set card shown and put back
 struct ConfirmReveal { uint8_t controller; uint8_t location; uint32_t sequence; uint32_t code; };
@@ -911,6 +921,7 @@ struct MoveRecord {
     // effect just flies to its pile as before. Without this the client only ever
     // saw "a card appeared in the graveyard" and every trip there looked alike.
     uint32_t reason = 0;
+    double   at = 0.0;          // when it was told, on a steady clock (seconds); 0 = already shown (TakeHandMove)
     // The position the card held BEFORE it moved (POS_FACEUP_ATTACK 0x1,
     // POS_FACEDOWN_ATTACK 0x2, POS_FACEUP_DEFENSE 0x4, POS_FACEDOWN_DEFENSE 0x8).
     // The card-crack ghost needs it: a defending monster was lying sideways and a
@@ -924,6 +935,10 @@ bool FindRecentMove(uint32_t code, uint8_t to_location, MoveRecord& out);
 // The same for one player's side only. Several copies of a card can arrive together:
 // skip = how many of them have already been told apart, newest first.
 bool FindRecentMove(uint32_t code, uint8_t to_location, uint8_t to_con, int skip, MoveRecord& out);
+// The move that has just put this card in a hand, each given out once: two copies going back
+// together each come from their own zone, and a later draw is never taken for an old return.
+// code 0 = a card in a hidden hand.
+bool TakeHandMove(uint32_t code, uint8_t to_con, MoveRecord& out);
 
 // DEV ONLY (KAIDAN_DEV_FXLIVE, see screen_duel.cpp): state the screen's effects
 // read, set by hand so a capture can stage them. Nothing in a duel calls these.
@@ -955,6 +970,9 @@ void DevFxPick(uint64_t desc, uint32_t code, uint8_t con, uint8_t loc, uint32_t 
 // message stream, so anything driven off this fires for both.
 uint32_t HandShuffleGen(int player);
 uint32_t DeckShuffleGen(int player);
+// True once for a shuffle that came with cards going back into that Deck: the engine left its
+// sound to the screen, which plays it as they are in.
+bool TakeQuietShuffle(int player);
 // Bumped by MSG_SHUFFLE_SET_CARD: the core has re-labelled WHICH face-down zone
 // holds which Set card. Nothing moved — see the note at the call site in
 // screen_duel.cpp for why the field pass has to be told, and what it does about it.
@@ -1232,5 +1250,12 @@ void Process();
 
 // Tear down the current duel and free core resources.
 void EndDuel();
+
+// Saved boards (see boards.hpp). Test Duels only, and only while it is the player's move in
+// a Main or Battle Phase with nothing pending; otherwise WhyNoBoard says what is in the way.
+const char* WhyNoBoard();                      // nullptr = it can be saved now
+bool TakeBoard(boards::Board& out);
+struct BoardLoad { bool ok = false, same = false; int done = 0, total = 0; };   // same = it came out as it was saved
+BoardLoad PutBoard(const boards::Board& b);
 
 } // namespace kaidan::engine

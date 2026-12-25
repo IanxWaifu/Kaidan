@@ -210,8 +210,11 @@ namespace dfx {
     void LandPuff(float cx, float cy, float w, float h, bool side, int kind, float power = 0.35f);
     // Shards and embers falling away from a card as its crack finishes.
     void CrackShards(float cx, float cy, float w, float h);
-    void BreakCard(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float crack, float part, uint32_t seed);
-    void BreakChips(const ImVec2 q[4], float c0, float c1, uint32_t seed);   // splinters as the fracture jumps
+    // u, v: where on the card the fracture starts (< 0 = near its middle). push: how hard its
+    // pieces are thrown along (ux,uy).
+    struct BreakHow { float u = -1.0f, v = -1.0f, ux = 0.0f, uy = 0.0f, push = 0.0f; };
+    void BreakCard(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float crack, float part, uint32_t seed, const BreakHow& how = {});
+    void BreakChips(const ImVec2 q[4], float c0, float c1, uint32_t seed, const BreakHow& how = {});   // splinters as the fracture jumps
     // Sparks off a hit. (ux,uy) is the unit attack direction; pass 0,0 when it
     // is not known and they fly radially instead. `size` = the splat's half-extent.
     void HitSparks(float cx, float cy, float size, float ux, float uy);
@@ -263,7 +266,7 @@ namespace dfx {
     // TL,TR,BR,BL), u = 0..1, tilt = how foreshortened the table is (1 = from above).
     // A quiet turn (a card shown and put back, laid out off the Deck, or closed) has no light:
     // `turn` is how far round it is, 0 = its back up, 1 = its face, and `air` its height in widths.
-    struct FlipView { ImVec2 q[4]; float u, tilt; uint32_t seed; float turn = -1.0f, air = 0.0f, alpha = 1.0f; };
+    struct FlipView { ImVec2 q[4]; float u, tilt; uint32_t seed; float turn = -1.0f, air = 0.0f, alpha = 1.0f; bool heavy = false; };     // heavy: a Flip Summon
     float QuadTilt(const ImVec2 q[4]);                                    // tilt, read off the card's own shape on the table (upright)
     bool FlipUnder(ImDrawList* dl, const FlipView& v, ImVec2 out[4]);     // before the card; out = where it is; false = its back shows
     void FlipCard(ImDrawList* dl, ImTextureID tex, const FlipView& v, const ImVec2 out[4], bool front, bool flip180,
@@ -319,6 +322,13 @@ namespace dfx {
 
     // A token filling in from a smoke outline. t = 0..1.
     void SmokeForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float t, float dt);
+    void SmokeGo(uint32_t code, const ImVec2 q[4], bool flip180);            // a Token leaving: back into smoke
+    void Updraft(const ImVec2 q[4], float tilt, float toward);               // off its zone, back to the hand: dust lifted after it
+    void SweepShadow(ImDrawList* dl, const ImVec2 q[4], float up);           // ...and what it leaves on the table as it rises
+    void Slam(const ImVec2 q[4], float power, float tilt);                    // a heavy card coming down: dust from under it
+    void TableMood(ImDrawList* dl, const ImVec2 c[4], const float rgb[3], float k, bool over);      // the light a Field Spell gives the table
+    void CounterPulse(float x, float y, float r, float tilt);                 // where the card a Counter Trap answers lies
+    int  CounterStruck();                                                     // once: the link a Counter Trap has just come down on, 0 = none
     // The ribbon of light behind a card on its way back to a hand or Deck. Call it
     // before drawing the card; `key` tells one card's ribbon from another's.
     void ReturnTrail(ImDrawList* dl, uint32_t key, float cx, float cy, float w, float dt, int look = 0);     // 0 gold, 1 dusk, 2 pale
@@ -459,6 +469,7 @@ namespace dfx {
     void Spear(ImDrawList* dl, const SpearView& v);
     // The blow that ends the duel, landing at (x,y); the view leans in on (x,y) before it.
     void FinalLean(float k, float x, float y);
+    void PushIn(float k, float x, float y);                  // a direct attack: the view drawn a little toward (x,y), k = 0..1
     void FinalBlow(float x, float y, float card_h, float tilt, uint32_t attr);
     void FinalStop();
     float FinalAge();                                        // seconds since it landed, < 0 = none

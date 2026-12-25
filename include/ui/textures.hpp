@@ -367,6 +367,9 @@ void PreloadExternalAsync(const char* path);
 // uv0..uv1 set to its art box. A picture that is not a framed card is used whole.
 // 0 until it has loaded.
 ImTextureID GetFieldArt(uint32_t card_id, int* out_w, int* out_h, ImVec2* uv0, ImVec2* uv1);
+// The colour of that picture as a light, 0-255 each: worked out once per card on a worker.
+// False until it is known, or when there is no picture.
+bool FieldTone(uint32_t card_id, float rgb[3]);
 
 // Is this path resident RIGHT NOW, with a usable texture? Pure cache probe: it
 // never loads, never queues, never evicts, and never charges a budget.

@@ -5,7 +5,7 @@
 ;     ISCC.exe /DAppVersion=0.1.0 installer\kaidan.iss
 ;
 ; ── Where the game goes, and why ─────────────────────────────────────────────
-; Kaidan writes next to itself: configs, decks, replays, the thumbnail cache,
+; Kaidan writes next to itself: configs, decks, replays, boards, the thumbnail cache,
 ; synced card repositories, card editor exports. Program Files is read-only for
 ; a normal user, so the game is installed PER USER, into
 ;     %LOCALAPPDATA%\Programs\Kaidan TCG
@@ -16,7 +16,7 @@
 ; Running a newer setup over an existing install upgrades it in place. AppId
 ; below must NEVER change — it is how Windows knows a new setup is the same
 ; game. Only files the installer ships are replaced; the player's decks,
-; replays, settings, profile and synced repositories are never touched, and
+; replays, saved boards, settings, profile and synced repositories are never touched, and
 ; uninstalling leaves them behind too.
 
 #ifndef AppVersion

@@ -18,6 +18,7 @@
 #include "audio/sfx.hpp"
 #include "util/open_path.hpp"   // crash report folder
 #include "replay.hpp"
+#include "ui/whats_new.hpp"
 #include "prefs.hpp"        // prefs::Tick / Flush — deferred settings writes
 #include "duel_state.hpp"
 #include "card_db.hpp"
@@ -845,6 +846,7 @@ bool App::Init() {
     // initialised above, and no card or string data. It is a settings-file read
     // plus a directory scan of assets/background/.
     settings::InitPrefs();
+    ui::whats_new::Init();
     lap("settings::InitPrefs");
 
     // ── Card database + string tables, on a worker ───────────────────────────
@@ -2691,6 +2693,7 @@ void App::Run() {
         {
             std::vector<net::repo_sync::SyncStats> results;
             if (net::repo_sync::TakeResult(results)) {
+                ui::whats_new::OnSync(results);        // what the corner of the menu tells of
                 bool any_updated = false;
                 for (auto& r : results) if (r.ok && r.updated > 0) any_updated = true;
                 if (any_updated)

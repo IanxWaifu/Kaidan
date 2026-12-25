@@ -560,6 +560,13 @@ static float PaceSeconds(uint8_t type) {
 static bool OffTheDeck(uint8_t from, uint8_t to, uint32_t why) {
     return (from == LOCATION_DECK || from == LOCATION_EXTRA) && (to == LOCATION_GRAVE || to == LOCATION_REMOVED) && !(why & REASON_MATERIAL);
 }
+// Off the field to a hand, or from anywhere in sight into a Deck.
+static bool GoesBack(uint8_t from, uint8_t to, uint32_t why) {
+    if (to == LOCATION_HAND) return from == LOCATION_MZONE || from == LOCATION_SZONE;
+    return (from == LOCATION_MZONE || from == LOCATION_SZONE || from == LOCATION_HAND || from == LOCATION_GRAVE || from == LOCATION_REMOVED) &&
+           (to == LOCATION_DECK || (to == LOCATION_EXTRA && (why & 0x9u) == 0));
+}
+static float HomeTime(int n, bool deck) { return deck ? g_holds.home * 1.25f + 0.07f * (float)std::min(n - 1, 8) : g_holds.home + 0.08f * (float)(n - 1); }
 struct NextBuffer { bool full = false; int status = 0; std::vector<uint8_t> bytes; };
 NextBuffer               g_set_aside;
 int                      g_run_count = 0;                // cards in the run so far, 0 = none under way
@@ -582,6 +589,7 @@ static int RunKindOf(const uint8_t* m, uint32_t len, int* cards) {
             if ((from == LOCATION_MZONE || from == LOCATION_SZONE) && to != LOCATION_MZONE && to != LOCATION_SZONE && !(to & 0x80) &&
                 (why & REASON_DESTROY) && (why & REASON_EFFECT) && !(why & REASON_BATTLE)) k = 1;
             else if (OffTheDeck(from, to, why)) k = 2;
+            else if (GoesBack(from, to, why)) k = to == LOCATION_HAND ? 3 : 4;
             if (!k || (kind && kind != k)) return 0;
             kind = k; ++n_cards;
         } else if (PaceSeconds(b[0]) > 0.0f || (b[0] >= 10 && b[0] <= 26) || (b[0] >= MSG_ANNOUNCE_RACE && b[0] <= MSG_ANNOUNCE_NUMBER)) return 0;
@@ -589,7 +597,7 @@ static int RunKindOf(const uint8_t* m, uint32_t len, int* cards) {
     if (cards) *cards = n_cards;
     return kind;
 }
-static float RunHold(int n, int kind) { return kind == 2 ? MillTime(n) * g_holds.mill : n < 2 ? PaceSeconds(MSG_MOVE) : n == 2 ? 0.50f : 0.80f; }
+static float RunHold(int n, int kind) { return kind == 2 ? MillTime(n) * g_holds.mill : kind > 2 ? HomeTime(n, kind == 4) : n < 2 ? PaceSeconds(MSG_MOVE) : n == 2 ? 0.50f : 0.80f; }
 #endif
 // Hold the duel at least this long after the messages at hand.
 static void HoldFor(float s) {
@@ -1779,7 +1787,139 @@ void FeedRelayedLine(const std::string& hex, bool is_response) {
 // to the host instead, who feeds them to ITS real core via the inbox below.
 // This one indirection is what lets all ~40 existing response call sites work
 // unmodified for a networked guest.
+//  Saved boards 
+// Everything the core is told in a Test Duel is kept, with what it had asked, so that the
+// same duel can be played to it again (see boards.hpp).
+static bool                 g_board_log = false;     // this duel is being kept
+static boards::Board        g_board;                 // it, so far
+static std::vector<uint8_t> g_ask;                   // the last thing the core asked
+static boards::Step         g_parked;                // "Summon to the field", waiting for its command to go
+static struct { const boards::Board* from = nullptr; size_t next = 0; bool on = false; } g_again;    // one being played again
+static int FindCoreSeqByCode(uint8_t con, uint16_t location, uint32_t code);
+
+static void ParkSummon(uint8_t con, uint16_t loc, uint16_t seq, uint8_t pos, uint32_t zone, uint32_t code) {
+    OCG_KaidanSetDebugSummon(g_duel, con, loc, seq, pos, zone);
+    g_parked = boards::Step{};
+    g_parked.summon = true; g_parked.con = con; g_parked.loc = loc; g_parked.seq = seq; g_parked.pos = pos; g_parked.zone = zone; g_parked.code = code;
+}
+static uint32_t Le32(const std::vector<uint8_t>& v, size_t at) {
+    return at + 4 <= v.size() ? (uint32_t)v[at] | (uint32_t)v[at + 1] << 8 | (uint32_t)v[at + 2] << 16 | (uint32_t)v[at + 3] << 24 : 0u;
+}
+// Where the entries of a question's list start, how many there are and how long each is. For
+// a phase's commands `list` is the command. Each entry starts with the card: code, side, place, number.
+static bool AskRows(const std::vector<uint8_t>& q, int list, size_t& at, uint32_t& n, size_t& size) {
+    static const size_t idle[6] = { 10, 10, 7, 10, 10, 19 }, battle[2] = { 19, 8 };
+    if (q.empty()) return false;
+    if (q[0] == MSG_SELECT_IDLECMD || q[0] == MSG_SELECT_BATTLECMD) {
+        const bool main = q[0] == MSG_SELECT_IDLECMD;
+        if (list < 0 || list >= (main ? 6 : 2)) return false;
+        at = 2;
+        for (int k = 0; ; ++k) {
+            n = Le32(q, at); at += 4; size = main ? idle[k] : battle[k];
+            if (at + (size_t)n * size > q.size()) return false;
+            if (k == list) return true;
+            at += n * size;
+        }
+    }
+    const size_t head = q[0] == MSG_SELECT_CHAIN ? 12 : q[0] == MSG_SELECT_CARD ? 11 : 0;
+    if (!head || q.size() < head + 4) return false;
+    n = Le32(q, head); at = head + 4;
+    size = n ? (q.size() - at) / n : 0;
+    return n == 0 || size >= 10;
+}
+// The entry of `now` that is the one numbered `ix` in `was`: the same card in the same place
+// with the same effect, or the nearest to it. -1 = that card is not in it.
+static int AskMatch(const std::vector<uint8_t>& was, const std::vector<uint8_t>& now, int list, uint32_t ix, const std::vector<uint32_t>& taken = {}) {
+    size_t a0, as, b0, bs; uint32_t an, bn;
+    if (!AskRows(was, list, a0, an, as) || !AskRows(now, list, b0, bn, bs) || ix >= an || as != bs) return -1;
+    const uint8_t* a = was.data() + a0 + ix * as;
+    const size_t desc = was[0] == MSG_SELECT_CHAIN ? 14 : as == 19 ? 10 : 0;
+    int best = -1, score = -1;
+    for (uint32_t k = 0; k < bn; ++k) {
+        const uint8_t* b = now.data() + b0 + k * bs;
+        if (std::memcmp(a, b, 4) != 0 || std::find(taken.begin(), taken.end(), k) != taken.end()) continue;
+        int s = 0;
+        if (std::memcmp(a + 4, b + 4, 2) == 0) s += 8;
+        if (desc && as >= desc + 8 && std::memcmp(a + desc, b + desc, 8) == 0) s += 4;
+        if (as >= 10 ? std::memcmp(a + 6, b + 6, 4) == 0 : a[6] == b[6]) s += 2;
+        if (k == ix) s += 1;
+        if (s > score) { score = s; best = (int)k; }
+    }
+    return best;
+}
+static std::vector<uint8_t> AnswerInt(int32_t v) { const uint8_t* p = (const uint8_t*)&v; return std::vector<uint8_t>(p, p + 4); }
+// That step's answer to what is being asked now. The same question gets the same answer; one
+// that has changed since (the card's script was edited) gets the same card.
+static bool StepAnswer(const boards::Step& s, std::vector<uint8_t>& out) {
+    if (s.ask.empty() || g_ask.empty() || s.ask[0] != g_ask[0]) return false;
+    out = s.ans;
+    if (s.ask == g_ask) return true;
+    if (s.ask.size() < 2 || g_ask.size() < 2 || s.ask[1] != g_ask[1]) return false;      // the other player is asked
+    const int32_t v = (int32_t)Le32(s.ans, 0);
+    switch (s.ask[0]) {
+        case MSG_SELECT_IDLECMD: case MSG_SELECT_BATTLECMD: {
+            const int cmd = v & 0xFFFF;
+            if (cmd >= (s.ask[0] == MSG_SELECT_IDLECMD ? 6 : 2)) return true;            // a phase, a draw, a shuffle
+            const int k = AskMatch(s.ask, g_ask, cmd, (uint32_t)v >> 16);
+            if (k < 0) return false;
+            out = AnswerInt(k << 16 | cmd);
+            return true;
+        }
+        case MSG_SELECT_CHAIN: {
+            if (v < 0) return g_ask.size() > 3 && !g_ask[3];
+            const int k = AskMatch(s.ask, g_ask, 0, (uint32_t)v);
+            if (k < 0) return false;
+            out = AnswerInt(k);
+            return true;
+        }
+        case MSG_SELECT_CARD: {
+            if (v != 0 || s.ans.size() < 8) return true;
+            const uint32_t n = Le32(s.ans, 4);
+            if (s.ans.size() != 8 + (size_t)n * 4) return false;
+            std::vector<uint32_t> got;
+            for (uint32_t i = 0; i < n; ++i) {
+                const int k = AskMatch(s.ask, g_ask, 0, Le32(s.ans, 8 + i * 4), got);
+                if (k < 0) return false;
+                got.push_back((uint32_t)k);
+                std::memcpy(out.data() + 8 + i * 4, &got.back(), 4);
+            }
+            return true;
+        }
+        case MSG_SELECT_OPTION: {
+            for (int k = 0; 3 + (size_t)k * 8 + 8 <= g_ask.size(); ++k)
+                if (v >= 0 && 3 + (size_t)v * 8 + 8 <= s.ask.size() && std::memcmp(&s.ask[3 + (size_t)v * 8], &g_ask[3 + (size_t)k * 8], 8) == 0) { out = AnswerInt(k); return true; }
+            return s.ask.size() == g_ask.size();
+        }
+        default: return s.ask.size() == g_ask.size();
+    }
+}
+static bool NextAnswer(std::vector<uint8_t>& out) {
+    while (g_again.next < g_again.from->steps.size()) {
+        const boards::Step& s = g_again.from->steps[g_again.next];
+        if (StepAnswer(s, out)) {
+            ++g_again.next;
+            if (s.summon) {
+                const int at = s.ask == g_ask ? -1 : FindCoreSeqByCode(s.con, s.loc, s.code);
+                ParkSummon(s.con, s.loc, at >= 0 ? (uint16_t)at : s.seq, s.pos, s.zone, s.code);
+            }
+            return true;
+        }
+        // A chance to respond that only one of the two has is passed over.
+        if (s.ask[0] == MSG_SELECT_CHAIN && (int32_t)Le32(s.ans, 0) < 0) { ++g_again.next; continue; }
+        if (g_ask.size() > 3 && g_ask[0] == MSG_SELECT_CHAIN && !g_ask[3]) { out = AnswerInt(-1); return true; }
+        return false;
+    }
+    return false;
+}
+
 static void EngineSetResponse(const void* buffer, uint32_t length) {
+    std::vector<uint8_t> again;
+    if (g_again.on && g_net_role == NetRole::Solo) {
+        // Whatever this client would answer by itself, the board's own answer goes.
+        if (NextAnswer(again)) { buffer = again.data(); length = (uint32_t)again.size(); }
+        else                   g_again.on = false;
+    }
+    if (!buffer) return;
     if (g_net_role == NetRole::Guest) {
         if (g_net_send_response) {
             std::vector<uint8_t> tagged;
@@ -1799,6 +1939,13 @@ static void EngineSetResponse(const void* buffer, uint32_t length) {
         return;
     }
     if (!g_duel) return;
+    if (g_board_log) {
+        boards::Step s = std::move(g_parked);
+        s.ask = g_ask;
+        s.ans.assign((const uint8_t*)buffer, (const uint8_t*)buffer + length);
+        g_board.steps.push_back(std::move(s));
+    }
+    g_parked = boards::Step{};
     OCG_DuelSetResponse(g_duel, buffer, length);
     // A response is now queued on our core for the CURRENT window — whoever it
     // belonged to. Clear the "waiting on the guest" flag so Process()'s entry
@@ -2024,6 +2171,8 @@ bool StartDuel(const StartOptions& opts) {
     OCG_DuelOptions options{};   // zero-init everything
     std::random_device rd;
     uint64_t seed = opts.seed ? opts.seed : (((uint64_t)rd() << 32) | rd());
+    const boards::Board* const again = g_again.on ? g_again.from : nullptr;       // a saved board: just as it was dealt
+    if (again) seed = again->seed;
     options.seed[0] = seed;
     options.seed[1] = seed ^ 0x9E3779B97F4A7C15ull;
     options.seed[2] = seed * 6364136223846793005ull;
@@ -2116,7 +2265,9 @@ bool StartDuel(const StartOptions& opts) {
     // so draws come out in a random order (the core keeps our add-order).
     std::vector<uint32_t> p0_main = opts.main_deck, p0_extra = opts.extra_deck;
     std::vector<uint32_t> p1_main = opts.opp_main,  p1_extra = opts.opp_extra;
-    if (!opts.no_shuffle) {
+    if (again) {
+        p0_main = again->dealt[0]; p0_extra = again->dealt[1]; p1_main = again->dealt[2]; p1_extra = again->dealt[3];
+    } else if (!opts.no_shuffle) {
         std::mt19937 shuf{ std::random_device{}() };
         std::shuffle(p0_main.begin(),  p0_main.end(),  shuf);
         std::shuffle(p1_main.begin(),  p1_main.end(),  shuf);
@@ -2210,6 +2361,15 @@ bool StartDuel(const StartOptions& opts) {
         ri.starting_hand = opts.starting_hand;
         ri.is_test       = opts.is_test;
         replay::BeginRecording(ri);
+    }
+
+    g_board = boards::Board{};
+    g_ask.clear(); g_parked = boards::Step{};
+    g_board_log = opts.is_test && !opts.is_tag && g_net_role == NetRole::Solo;
+    if (g_board_log) {
+        g_board.seed = seed; g_board.lp = opts.start_lp; g_board.hand = opts.starting_hand; g_board.no_opponent = opts.no_opponent;
+        g_board.dealt[0] = p0_main; g_board.dealt[1] = p0_extra; g_board.dealt[2] = p1_main; g_board.dealt[3] = p1_extra;
+        g_board.built[0] = opts.main_deck; g_board.built[1] = opts.extra_deck; g_board.built[2] = opts.opp_main; g_board.built[3] = opts.opp_extra;
     }
 
     OCG_StartDuel(g_duel);
@@ -2827,7 +2987,7 @@ void SummonToFieldIdle(uint8_t con, uint16_t location, uint16_t sequence,
                        uint8_t position, uint32_t zone) {
 #if defined(KAIDAN_HAVE_OCGCORE)
     if (!IdleIsLocal() || !g_duel) return;
-    OCG_KaidanSetDebugSummon(g_duel, con, location, sequence, position, zone);
+    ParkSummon(con, location, sequence, position, zone, 0);
     ELOG("[engine] idle choice: TEST SUMMON con=%u loc=%u seq=%u pos=%u zone=0x%X\n",
          con, location, sequence, position, zone);
     SendIdleResponse(10, 0);
@@ -2912,7 +3072,7 @@ void SummonToFieldIdleByCode(uint8_t con, uint16_t location, uint32_t code,
     if (!IdleIsLocal() || !g_duel) return;
     int seq = FindCoreSeqByCode(con, location, code);
     uint16_t use_seq = (seq >= 0) ? (uint16_t)seq : fallback_seq;
-    OCG_KaidanSetDebugSummon(g_duel, con, location, use_seq, position, zone);
+    ParkSummon((uint8_t)con, location, use_seq, position, zone, code);
     ELOG("[engine] idle choice: TEST SUMMON BYCODE code=%u con=%u loc=%u seq=%u"
          " (resolved=%d) pos=%u zone=0x%X\n",
          code, con, location, use_seq, seq, position, zone);
@@ -3355,7 +3515,8 @@ const std::vector<ConfirmReveal>& ConfirmReveals() { return g_confirm_reveals; }
 uint32_t DeckTopReveal(int player) { return g_deck_top_code[player & 1]; }
 uint32_t MatchKillCode() { return g_match_kill_code; }
 
-void DevFxMove(const MoveRecord& mr) { g_recent_moves.push_back(mr); }
+static double MoveClock();
+void DevFxMove(const MoveRecord& mr) { g_recent_moves.push_back(mr); g_recent_moves.back().at = MoveClock(); }
 void DevFxLp(int player, LpChange why) { NoteLpChange(player, why); }
 void DevFxAttack(int con, int seq, int target_seq) {
     g_attack_active = true; ++g_attack_id; g_atk_stage = 0;
@@ -3415,6 +3576,13 @@ void DevFxPick(uint64_t desc, uint32_t code, uint8_t con, uint8_t loc, uint32_t 
 bool FindRecentMove(uint32_t code, uint8_t to_location, MoveRecord& out) {
     for (auto it = g_recent_moves.rbegin(); it != g_recent_moves.rend(); ++it)
         if (it->code == code && it->to_loc == to_location) { out = *it; return true; }
+    return false;
+}
+static double MoveClock() { return 1.0 + std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+bool TakeHandMove(uint32_t code, uint8_t to_con, MoveRecord& out) {
+    const double now = MoveClock();
+    for (MoveRecord& r : g_recent_moves)
+        if (r.at > 0.0 && now - r.at < 3.0 && r.to_loc == 0x02 && r.to_con == to_con && (r.code == code || !code || !r.code)) { out = r; r.at = 0.0; return true; }
     return false;
 }
 bool FindRecentMove(uint32_t code, uint8_t to_location, uint8_t to_con, int skip, MoveRecord& out) {
@@ -3802,6 +3970,8 @@ namespace { uint32_t g_hand_shuffle_gen[2] = {0, 0};
 
 uint32_t HandShuffleGen(int player) { return g_hand_shuffle_gen[player & 1]; }
 uint32_t DeckShuffleGen(int player) { return g_deck_shuffle_gen[player & 1]; }
+static bool g_quiet_shuffle[2] = {};
+bool TakeQuietShuffle(int player) { const bool q = g_quiet_shuffle[player & 1]; g_quiet_shuffle[player & 1] = false; return q; }
 uint32_t SetShuffleGen(int player)  { return g_set_shuffle_gen[player & 1]; }
 
 
@@ -5215,7 +5385,7 @@ void Process() {
         }
         int run_cards = 0;
         const int  run_kind = msg && len ? RunKindOf((const uint8_t*)msg, len, &run_cards) : 0;
-        const bool in_run = (run_kind == 1 && g_holds.together) || (run_kind == 2 && g_holds.mill > 0.0f);
+        const bool in_run = (run_kind == 1 && g_holds.together) || (run_kind == 2 && g_holds.mill > 0.0f) || (run_kind > 2 && g_holds.home > 0.0f);
         if (msg && len && g_run_count > 0 && (!in_run || run_kind != g_run_kind)) {
             // The run is over: let it be seen before going on.
             const float left = RunHold(g_run_count, g_run_kind) - std::chrono::duration<float>(std::chrono::steady_clock::now() - g_run_at).count();
@@ -5282,7 +5452,7 @@ void Process() {
             // Play the "set" cue at most once per buffer, whether it came via MSG_SET
             // (hand Set) or a face-down MoveToField (which only sends MSG_MOVE).
             bool sfx_set = false;
-            int  milled = 0;                                     // cards this buffer has sent off a Deck
+            int  milled = 0; int homed = 0;                                     // cards this buffer has sent off a Deck
             // Bitmask of MDuel summon stingers already fired in this buffer, one
             // bit per sfx::SummonKind. A Pendulum Summon emits one MSG_SPSUMMONING
             // PER monster in a single buffer, so up to five copies of the ~1.7s
@@ -5325,6 +5495,7 @@ void Process() {
                     (type >= MSG_ANNOUNCE_RACE && type <= MSG_ANNOUNCE_NUMBER)) {
                     prompt_emitted = true;
                     ++g_prompt_serial;   // identifies THIS prompt on both clients
+                    if (g_board_log) g_ask.assign(msg_start, msg_start + std::min<size_t>(mlen, (size_t)(r.end - msg_start)));
                 }
                 // Remember any SELECT_* message so if we stall on AWAITING we can
                 // report which prompt we failed to handle. (Types 10-21 are the
@@ -5351,6 +5522,10 @@ void Process() {
                 // below re-stamp it when they arm a new window, and this line runs
                 // BEFORE them, so a fresh prompt is never invalidated by itself.
                 if (type != MSG_RETRY) g_retry_valid_type = 0;
+                else if (g_board_log) {              // refused: it was never answered
+                    if (!g_board.steps.empty()) g_board.steps.pop_back();
+                    g_again.on = false;
+                }
 
                 // ── Sound effects keyed off the message type ─────────────────
                 // These are one-shot audio cues (EdoPro-style). The board parse
@@ -5365,7 +5540,7 @@ void Process() {
                     case MSG_SET:           /* no SFX here — the MOVE handler below
                                                 already cues every Set uniformly */ break;
                     case MSG_CHAINING:      sfx::Play(sfx::Id::Activate);      break;
-                    case MSG_SHUFFLE_DECK:  sfx::Play(sfx::Id::Shuffle);       break;
+                    case MSG_SHUFFLE_DECK:  if (!homed) sfx::Play(sfx::Id::Shuffle); break;      // else once the cards going back are in it (TakeQuietShuffle)
                     case MSG_SHUFFLE_HAND:
                         // NO sound. The core auto-shuffles a hand whenever a card in
                         // it was revealed (core.shuffle_hand_check → shuffle(p,
@@ -5905,6 +6080,8 @@ void Process() {
                         if (kBattleDestroyHold > g_pace_dur) g_pace_dur = kBattleDestroyHold;
                     }
                     if (OffTheDeck(ploc, cloc, reason)) HoldFor(MillTime(++milled) * g_holds.mill);
+                    // Back to the hand off the field: it is let go up before the duel goes on.
+                    if (g_holds.home > 0.0f && GoesBack(ploc, cloc, reason)) HoldFor(HomeTime(++homed, cloc != LOCATION_HAND));
                     // A face-down card landing on the field from OFF the field is a Set.
                     // MSG_SET already covers hand Sets; effect MoveToField only emits this
                     // MOVE, so cue the "set" sound here too (once per buffer, and never
@@ -5952,6 +6129,7 @@ void Process() {
                         // ...and how it was sitting, so the crack ghost can be
                         // drawn sideways for a defender / face-down for a set.
                         mr.from_pos = ppos;
+                        mr.at       = MoveClock();
                         g_recent_moves.push_back(mr);
                         if (g_recent_moves.size() > 64) g_recent_moves.erase(g_recent_moves.begin());
                     }
@@ -7850,6 +8028,7 @@ void Process() {
                     uint8_t sdplayer = pr.u8();
                     g_deck_top_code[sdplayer & 1] = 0;
                     g_deck_shuffle_gen[sdplayer & 1]++;
+                    if (homed) g_quiet_shuffle[sdplayer & 1] = true;
                     ELOG("[engine]     SHUFFLE_DECK: player %u\n", sdplayer);
                 } else if (type == MSG_DECK_TOP) {
                     // The identity of a specific top-of-Deck card becomes public
@@ -8347,6 +8526,107 @@ void Process() {
     RefreshFieldStats();
 #endif
 }
+
+//  Saved boards: taking one, and putting it back 
+#if defined(KAIDAN_HAVE_OCGCORE)
+// Everything of the board that can be seen, in words. Two boards that say the same are the same.
+static std::string BoardSays() {
+    std::ostringstream o;
+    const duel::State& st = duel::Current();
+    o << "turn " << st.turn << ' ' << st.active << ' ' << st.phase << '\n';
+    for (int p = 0; p < 2; ++p) {
+        const duel::Board& b = st.players[p];
+        o << "life " << p << ' ' << b.life << " deck " << b.deck.size() << " extra " << b.extra.size() << '\n';
+        auto one = [&](const char* where, int k, const duel::CardInst& c) {
+            if (!c.id) return;
+            o << where << p << ' ' << k << ' ' << c.id << ' ' << (c.face_up ? 1 : 0) << (c.defense ? 1 : 0) << (c.negated ? 1 : 0) << ' ' << c.cur_atk << ' ' << c.cur_def;
+            for (uint32_t m : c.overlays) o << " x" << m;
+            for (uint32_t m : c.astralay) o << " a" << m;
+            for (const auto& n : c.counters) o << " c" << n.first << '=' << n.second;
+            o << '\n';
+        };
+        for (int k = 0; k < duel::Board::kMonsterZones; ++k) one("monster ", k, b.monster[k]);
+        for (int k = 0; k < duel::Board::kExtraMonster; ++k) one("monster ", 5 + k, b.extra_mon[k]);
+        for (int k = 0; k < duel::Board::kSpellZones; ++k)   one("spell ", k, b.spell[k]);
+        one("spell ", 5, b.field);
+        for (int k = 0; k < 2; ++k)                          one("spell ", 6 + k, b.pzone[k]);
+        auto pile = [&](const char* where, const std::vector<duel::CardInst>& v) { o << where << p; for (const auto& c : v) o << ' ' << c.id; o << '\n'; };
+        pile("hand ", b.hand); pile("grave ", b.grave); pile("banish ", b.banish);
+    }
+    return o.str();
+}
+const char* WhyNoBoard() {
+    if (!g_duel || !g_board_log || g_duel_end.over) return "Only a Test Duel that is still going can be saved.";
+    if (g_pace_paused || g_set_aside.full || !(g_awaiting_idle || g_awaiting_battle)) return "Finish what is going on first, then save it from a Main Phase or a Battle Phase.";
+    return nullptr;
+}
+bool TakeBoard(boards::Board& out) {
+    if (WhyNoBoard()) return false;
+    out = g_board;
+    const duel::State& st = duel::Current();
+    out.turn = st.turn;
+    for (int p = 0; p < 2; ++p) {
+        const duel::Board& b = st.players[p];
+        out.life[p] = b.life;
+        out.shown[p].clear();
+        auto add = [&](const duel::CardInst& c) { if (c.id) out.shown[p].push_back(c.id); };
+        for (const auto& c : b.extra_mon) add(c);
+        for (const auto& c : b.monster)   add(c);
+        add(b.field);
+        for (const auto& c : b.spell)     add(c);
+        for (const auto& c : b.pzone)     add(c);
+    }
+    out.digest = BoardSays();
+    return true;
+}
+BoardLoad PutBoard(const boards::Board& from) {
+    BoardLoad r;
+    if (g_net_role != NetRole::Solo) return r;
+    const boards::Board b = from;                 // it may be the one in play
+    r.total = (int)b.steps.size();
+    StartOptions o;
+    o.main_deck = b.built[0]; o.extra_deck = b.built[1]; o.opp_main = b.built[2]; o.opp_extra = b.built[3];
+    o.starting_hand = b.hand; o.start_lp = b.lp; o.no_opponent = b.no_opponent; o.is_test = true;
+    o.no_shuffle = g_have_opts && g_last_opts.no_shuffle;             // for a Restart after it
+    const bool quiet = sfx::Suspended();
+    sfx::SetSuspended(true);
+    SetLogMuted(true);
+    g_again.from = &b; g_again.next = 0; g_again.on = true;
+    r.ok = StartDuel(o);
+    for (int spin = 0; r.ok && g_again.on && !g_duel_end.over && spin < 200000; ++spin) {
+        if (g_pace_paused) { PaceTick(3600.0f); continue; }
+        if (g_again.next >= b.steps.size()) break;
+        if (!CoreAwaitingAnswer()) { const size_t was = g_board.steps.size(); Process(); if (!g_pace_paused && !CoreAwaitingAnswer() && g_board.steps.size() == was) break; continue; }
+        std::vector<uint8_t> ans;
+        const size_t was = g_again.next;
+        if (!NextAnswer(ans)) break;
+        g_again.next = was;                       // EngineSetResponse takes it
+        g_awaiting_idle = g_awaiting_battle = g_awaiting_chain = g_awaiting_place = g_awaiting_effyn = g_awaiting_position = g_awaiting_option = false;
+        g_awaiting_number = g_awaiting_attrib = g_awaiting_race = g_awaiting_declare = g_declare_refused = g_awaiting_sort = g_awaiting_cardsel = false;
+        g_cardsel_unselect = g_cardsel_finishable = g_cardsel_cancelable = false;
+        g_cardsel_mode = SELMODE_NORMAL;
+        g_card_choices.clear(); g_card_selected.clear();
+        g_select_hint.clear(); g_select_hint_desc = 0;
+        const uint8_t none = 0;
+        EngineSetResponse(&none, 1);
+        Process();
+    }
+    r.done = (int)std::min(g_again.next, b.steps.size());
+    g_again.on = false; g_again.from = nullptr; g_again.next = 0;
+    while (g_pace_paused) PaceTick(3600.0f);
+    RefreshFieldStats();
+    SetLogMuted(false);
+    sfx::SetSuspended(quiet);
+    r.same = r.ok && r.done == r.total && BoardSays() == b.digest;
+    DebugLog("[board] %s: %d of %d steps, %s\n", b.name.c_str(), r.done, r.total, r.same ? "the same" : "not the same");
+    if (r.ok && !r.same) DebugLog("[board] was:\n%s[board] is:\n%s", b.digest.c_str(), BoardSays().c_str());
+    return r;
+}
+#else
+const char* WhyNoBoard() { return "This build has no rules core."; }
+bool TakeBoard(boards::Board&) { return false; }
+BoardLoad PutBoard(const boards::Board&) { return {}; }
+#endif
 
 void EndDuel() {
 #if defined(KAIDAN_HAVE_OCGCORE)

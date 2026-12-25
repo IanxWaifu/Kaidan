@@ -1,4 +1,5 @@
 #pragma once
+#include "boards.hpp"
 #include "screens/screen.hpp"
 #include "ui/host_dialog.hpp"
 #include "ui/rps.hpp"
@@ -1079,6 +1080,15 @@ private:
     // position MASK, so the core runs its standard MSG_SELECT_POSITION prompt (and
     // then its normal zone picker) — no custom position/zone UI needed.
     bool     sys_summon_browse_  = false;
+    // Saved boards (see boards.hpp): which window is up (1 save, 2 load), what is in it, and
+    // the one to put back at the start of the next frame.
+    int      board_ui_ = 0;
+    bool     board_new_ = false;
+    char     board_name_[64] = {};
+    std::string board_err_, board_ask_, board_put_, board_last_;
+    std::vector<boards::Board> board_list_;
+    void     OpenBoards(int which);
+    void     RenderBoards(float sh);
     // (sys_summon_scroll_ lived here. RenderSysSummonBrowser scrolls with a
     // BeginChild instead, so it was zeroed on open and read by nothing. Round 223.)
     uint32_t next_hover_ = 0;
@@ -1101,6 +1111,9 @@ private:
         float  src_x = -1.0f, src_y = -1.0f;
         bool   orb = false;         // on its way as an orb: not drawn until it is in
         bool   rift = false;        // out of banishment: not drawn until the rift has opened
+        bool   swept = false;       // off the field: swept up off its zone, and over to the hand
+        bool   s_back = false, s_side = false, s_flip = false;     // how it lay there
+        ImVec2 q[4] = {};           // ...and where, its own corners
     };
     // A card flying from one place to another (e.g. hand → graveyard).
     struct MoveAnim {
@@ -1112,6 +1125,8 @@ private:
         float    dur;        // duration
         bool     face_up;
         bool     defense = false;   // render sideways (defense monster)
+        float    spill = 0.0f;      // off a Deck along with many: how much of a spill (0..1)
+        bool     last = false;      // ...and the last of them
         bool     flip180 = false;   // opponent-owned card → art faces away (180°)
         // Draw this card AT ITS SOURCE while `t` is still negative, instead of
         // not drawing it at all.
@@ -1145,7 +1160,10 @@ private:
         // How it is Summoned, if it has a way of its own: 1 Ambush (in shadow), 2 Manifest
         // (it does not travel: it rises out of mist in its zone). An Astral Summon, the moment
         // monsters connect: 3 the one on top, 4 one going under it (both as a piece of night).
-        uint8_t  look = 0;           // 7: sent off a Deck, turning over in the air on its way
+        uint8_t  look = 0;           // 7: sent off a Deck, turning over in the air on its way; 8: swept up and put back into one
+        ImVec2   q[4] = {}, base[2] = {};   // look 8: how it lay (its own corners), and that place's right and down
+        float    lay = 0.0f;         // ...how far round it was lying there
+        bool     swaps = false, off_field = false;   // ...it was on the other side of the field; it was on the field at all
         uint8_t  src_loc = 0, src_con = 0;   // that Deck
         bool     shown = false;      // it was lying there face-up already
         bool     formed = false;     // it is in its zone, and is becoming the card
@@ -1694,8 +1712,13 @@ private:
         bool     flip180;         // opponent-owned → art faces away
         float    tx = 0.0f, ty = 0.0f;   // the pile its pieces are drawn to
         uint32_t key = 0;                // the zone it stood in, (controller << 16) | (location << 8) | sequence
+        int      pair = 0;               // it broke on another that breaks too: 1 the attacker, 2 its target
+        float    ux = 0.0f, uy = 0.0f;   // ...and is thrown back this way
+        ImVec2   at[4] = {};             // where the attacker was as they met
     };
     std::vector<CardCrack> card_cracks_;
+    struct TokenSeen { uint32_t code = 0; bool defense = false; int frame = -10; };
+    TokenSeen token_seen_[2][7];         // the Tokens on the field, to see one off when it leaves
     // Queued once per duel: both FX sheets are large enough that a synchronous
     // decode at the first hit would drop a frame, so they stream in on a worker.
     bool fx_sheets_preloaded_ = false;
