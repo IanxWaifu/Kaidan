@@ -6,6 +6,11 @@
 namespace kaidan::ui {
 struct ChangeEntry { const char* version; const char* date; const char* text; };
 static const ChangeEntry kChangelog[] = {
+    { "0.4.1", "Dec 25, 2026",
+      "**Chain preview fixed**\n"
+      "- When a card forces another card to activate, the forced card now shows in the chain preview at the side. Before, the preview stayed on the first card or showed nothing.\n"
+      "- Forced cards also get their pop-up, glow, sound and battle log line, like any other activation.\n"
+      "- A new chain that starts right after another can no longer show the old card's picture.\n" },
     { "0.4.0", "Dec 25, 2026",
       "**Recent Updates**\n"
       "- A new button on the main menu shows what each version changed, and which cards your repositories added or updated.\n"

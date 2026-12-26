@@ -267,6 +267,9 @@
   #ifndef MSG_REMOVE_CARDS
     #define MSG_REMOVE_CARDS      190
   #endif
+  #ifndef HINT_CARD
+    #define HINT_CARD            10
+  #endif
   #ifndef HINT_SELECTMSG
     #define HINT_SELECTMSG        3
   #endif
@@ -864,7 +867,34 @@ const char* ChainModeName(ChainMode m) {
 // Each entry is a card currently on the chain with its link number, so the UI
 // can overlay the chain image + number on that card until the chain resolves.
 std::vector<ChainLink>      g_chain_links;
+std::vector<ChainLink>      g_forced;           // see ForcedActivations
+std::vector<ChainLink>      g_turned_up;        // Spell & Trap Zone cards the resolving link has turned face-up or put there
+uint32_t                    g_link_uid = 0;     // the last one given out; never starts over
 int                         g_chain_solving = 0;       // the link resolving now, 0 = none
+// A card the resolving link turned up, and then the script names it: it has activated that card
+// itself. Naming a card without that (a Continuous effect applying, say) is nothing to show.
+static void NoteTurnedUp(uint32_t code, uint8_t con, uint32_t seq) {
+    if (!g_chain_solving) return;
+    ChainLink c{};
+    c.code = code; c.controller = con & 1; c.location = 0x08; c.sequence = seq; c.link = g_chain_solving; c.forced = true;
+    g_turned_up.push_back(c);
+}
+static void NoteForced(uint32_t code) {
+    if (!g_chain_solving) return;
+    for (size_t k = g_turned_up.size(); k-- > 0; ) {
+        if (g_turned_up[k].code != code) continue;
+        ChainLink c = g_turned_up[k];
+        g_turned_up.erase(g_turned_up.begin() + (long)k);
+        const Card* cd = card_db::Find(code);
+        c.act_flags = cd && (cd->type_raw & (TYPE_SPELL | TYPE_TRAP)) ? ACT_FLAG_ACTIVATE_EFFECT | ACT_FLAG_HAS_OPERATION | ACT_FLAG_SPELL_TRAP : ACT_FLAG_ACTIVATE_EFFECT;
+        c.uid = ++g_link_uid;
+        g_forced.push_back(c);
+        sfx::Play(sfx::Id::Activate);
+        HoldFor(g_chain_card_pace ? ChainCardHold(2) : 0.5f);
+        ELOG("[engine]     FORCED: code=%u by link %d, con%u 08[seq%u]\n", code, c.link, c.controller, c.sequence);
+        return;
+    }
+}
 bool                        g_ritual_picked = false;   // it has had a Ritual Monster picked to Summon
 // ── Player restrictions (MSG_PLAYER_HINT) ────────────────────────────────────
 // Indexed by CORE seat. Declared out here beside g_chain_links — i.e. OUTSIDE
@@ -2073,7 +2103,7 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_net_inbox.clear();
     g_net_response_inbox.clear();
     g_remote_prompt = false;   // a duel that ended with this set deadlocked the next
-    g_chain_links.clear(); g_chain_solving = 0; g_ritual_picked = false; g_resolve_called = false;
+    g_chain_links.clear(); g_forced.clear(); g_turned_up.clear(); g_chain_solving = 0; g_ritual_picked = false; g_resolve_called = false;
     // Player restrictions are refcounted by ADD/REMOVE pairs from the core, and a
     // fresh duel never sends the REMOVEs for the old one — so the counts have to
     // be dropped here or a restriction from last duel would sit in the panel
@@ -3360,6 +3390,7 @@ void DeclineChain() {
 }
 
 const std::vector<ChainLink>& ChainLinks() { return g_chain_links; }
+const std::vector<ChainLink>& ForcedActivations() { return g_forced; }
 
 const std::vector<PlayerHint>& PlayerHints(int player) {
     static const std::vector<PlayerHint> kNone;
@@ -3536,7 +3567,7 @@ void DevFxNegate(int con, int loc, int seq) { g_negate_pulses.push_back({ (uint8
 void DevFxChain(int con, uint32_t code, int loc, int seq) {
     ChainLink cl{};
     cl.code = code; cl.controller = (uint8_t)con; cl.location = (uint8_t)loc; cl.sequence = (uint32_t)seq;
-    cl.link = (int)g_chain_links.size() + 1;
+    cl.link = (int)g_chain_links.size() + 1; cl.uid = ++g_link_uid;
     if (cl.link == 1) g_resolve_called = false;
     g_chain_links.push_back(cl);
 }
@@ -5939,6 +5970,8 @@ void Process() {
                         g_select_hint.clear(); g_select_hint_desc = 0;
                         HoldFor(0.55f);
                         ELOG("[engine]     HINT DECLARED p%d kind=%d value=%llu\n", dd.seat, (int)dd.kind, (unsigned long long)dd.value);
+                    } else if (htype == HINT_CARD) {
+                        NoteForced((uint32_t)hdesc);
                     } else if (htype == HINT_ZONE) {
                         // Kaidan custom: a script asking for a zone animation.
                         // Cosmetic only — see ZONEFX_* in constant.lua.
@@ -5981,6 +6014,7 @@ void Process() {
                         NoteSeen(code, ccon);
                         if ((pcon & 1) != (ccon & 1) && ploc) NoteSeen(code, pcon);
                     }
+                    if (cloc == LOCATION_SZONE && ploc != LOCATION_SZONE && (cpos & 0x05u)) NoteTurnedUp(code, ccon, cseq);
 
                     // ── Prune stale equip / target links ─────────────────────
                     // A card leaving its zone ends any link naming that zone, and the
@@ -6208,6 +6242,7 @@ void Process() {
                          code, con, loc, seq, ppos, cpos);
                     duel::EngineSetPosition(con & 1, loc, (int)seq, (int)cpos);
                     if (cpos & 0x05u) NoteSeen(code, con);
+                    if ((ppos & 0x0Au) && (cpos & 0x05u) && (loc & 0x7F) == LOCATION_SZONE) NoteTurnedUp(code, con, seq);
                     HoldFor((ppos & 0x0Au) && (cpos & 0x05u) ? (loc & 0x7F) == LOCATION_SZONE ? g_holds.unset : std::max(g_holds.turn, g_holds.flip) : g_holds.turn);
                 } else if (type == MSG_FLIPSUMMONING) {
                     // A monster is being Flip Summoned. Payload: code(4) +
@@ -6745,6 +6780,7 @@ void Process() {
                     cl.link = (int)link;
                     cl.desc = desc;   // effect text id — drives the previewer highlight
                     cl.act_flags = aflags;
+                    cl.uid = ++g_link_uid;
                     g_chain_links.push_back(cl);
                     NoteSeen(code, con);
                     if (link <= 1) g_resolve_called = false;
@@ -6761,7 +6797,7 @@ void Process() {
                     ELOG("[engine]     CHAINING: code=%u link=%u loc=%02X seq=%u con=%u aflags=%02X\n",
                          code, link, loc, seq, con, aflags);
                 } else if (type == MSG_CHAIN_SOLVING) {
-                    g_chain_solving = (int)pr.u8();
+                    g_chain_solving = (int)pr.u8(); g_turned_up.clear();
                     NoteSolving(g_chain_solving);
                     g_ritual_picked = false;
                 } else if (type == MSG_CHAIN_SOLVED) {
@@ -6769,6 +6805,8 @@ void Process() {
                     // A chain link finished resolving. The link number is a single
                     // byte here (payload is 1 byte).
                     uint8_t link = pr.u8();
+                    g_forced.erase(std::remove_if(g_forced.begin(), g_forced.end(), [&](const ChainLink& f) { return f.link == (int)link; }), g_forced.end());
+                    g_turned_up.clear();
                     for (size_t k = 0; k < g_chain_links.size(); ++k)
                         if (g_chain_links[k].link == (int)link) {
                             g_chain_links.erase(g_chain_links.begin() + k);
@@ -6778,7 +6816,7 @@ void Process() {
                          link, g_chain_links.size());
                 } else if (type == MSG_CHAIN_END) {
                     // Whole chain finished — clear any stragglers.
-                    g_chain_links.clear();
+                    g_chain_links.clear(); g_forced.clear(); g_turned_up.clear();
                     g_chain_solving = 0; g_ritual_picked = false; g_resolve_called = false;
                     // …and the targets that chain named. They used to outlive it:
                     // g_target_cards was only ever overwritten by the NEXT

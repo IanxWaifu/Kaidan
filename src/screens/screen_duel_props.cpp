@@ -326,6 +326,8 @@ void SoftDisc(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
 // ── The chain stack ─────────────────────────────────────────────────────────
 struct Link {
     int no; uint32_t code; uint8_t con; bool neg = false;
+    uint32_t uid = 0;                                        // which activation it is: the numbers start over with every chain
+    bool forced = false;                                     // activated by the link under it: no number of its own
     bool gone = false;                                       // off the chain, though it may still be showing
     bool rang = false;                                       // its resolving has been heard
     bool slam = false;                                       // a Counter Trap: it comes straight down on the one before it
@@ -389,22 +391,25 @@ int  CounterStruck() { const int n = g_struck; g_struck = 0; return n; }
 void ChainStackClear() { g_struck = 0; g_links.clear(); g_jolt = 1.0f; g_blow = 0.0f; g_adopt = true; g_call_t = -1.0f; g_call_adopt = true; }
 
 uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
-    const auto& live = engine::ChainLinks();
+    static std::vector<engine::ChainLink> live;
+    live = engine::ChainLinks();
+    live.insert(live.end(), engine::ForcedActivations().begin(), engine::ForcedActivations().end());
     const bool shown = settings::CardAnimOn(settings::CardAnim::ChainStack);
     engine::SetChainCardPace(shown);
     // From the first link on: an effect with nothing chained to it is shown too.
     if (shown)
         for (const auto& cl : live) {
             Link* have = nullptr;
-            for (Link& k : g_links) if (k.no == cl.link && k.out < 0.0f && !k.gone) { have = &k; break; }
+            for (Link& k : g_links) if (k.uid == cl.uid) { have = &k; break; }
             if (!have) {
                 // Anything still lingering from the chain before makes way.
                 for (Link& k : g_links) if (k.gone && k.out < 0.0f) k.out = 0.0f;
                 float wait = -kLinkWait;
                 for (const Link& k : g_links) if (k.out < 0.0f && k.t < 0.0f) wait = std::min(wait, k.t - 0.16f);
-                Link n{ cl.link, cl.code, cl.controller };
+                Link n{ cl.link + (cl.forced ? 1 : 0), cl.code, cl.controller };
+                n.uid = cl.uid; n.forced = cl.forced;
                 n.t = g_adopt ? kLinkStay : wait;
-                if (const Card* cd = card_db::Find(cl.code))
+                if (const Card* cd = cl.forced ? nullptr : card_db::Find(cl.code))
                     n.slam = (cd->type_raw & (TYPE_TRAP | TYPE_COUNTER)) == (TYPE_TRAP | TYPE_COUNTER) && settings::CardAnimOn(settings::CardAnim::CounterTrap);
                 g_links.push_back(n);
                 have = &g_links.back();
@@ -418,14 +423,17 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
     for (Link& k : g_links) {
         if (k.out >= 0.0f) { k.out += dt; continue; }
         bool on = false;
-        for (const auto& cl : live) if (cl.link == k.no) { on = true; break; }
+        for (const auto& cl : live) if (cl.uid == k.uid) { on = true; break; }
         if (!on) k.gone = true;
         // One that came and went in a moment still stays long enough to be seen.
-        if (k.gone && k.t >= kLinkStay) k.out = 0.0f;
+        // One that activated another lets that go first.
+        bool after = false;
+        for (const Link& o : g_links) after |= o.forced && o.uid > k.uid && o.out < 0.14f;
+        if (k.gone && k.t >= kLinkStay && !after) k.out = 0.0f;
     }
     g_links.erase(std::remove_if(g_links.begin(), g_links.end(),
                   [](const Link& k) { return k.t < 0.0f ? k.out >= 0.0f : k.out > (k.neg ? kLinkFall : kLinkOut); }), g_links.end());
-    std::sort(g_links.begin(), g_links.end(), [](const Link& a, const Link& b) { return a.no < b.no; });
+    std::sort(g_links.begin(), g_links.end(), [](const Link& a, const Link& b) { return a.uid < b.uid; });
 
     // The newest stands in front at the foot of the pile; each one before it a step up
     // and back, so its name and the top of its art stay in sight.
@@ -439,21 +447,22 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
     for (size_t i = 0; i < g_links.size(); ++i) {            // oldest first: the back of the pile
         Link& k = g_links[i];
         int d = 0;
-        for (const Link& o : g_links) if (o.no > k.no && o.out < 0.0f && o.t > 0.0f) ++d;
+        bool made = false;                                   // it has a card out that it activated: that one is up, not this
+        for (const Link& o : g_links) if (o.uid > k.uid && o.out < 0.0f && o.t > 0.0f) { ++d; made |= o.forced; }
         const bool fresh = k.t <= 0.0f;
         const float was = k.t;
         k.t += dt;
         if (k.t <= 0.0f) { textures::GetScaled(k.code, (int)h, nullptr, nullptr); continue; }
         if (fresh) k.depth = 0.0f;
         k.depth += ((float)d - k.depth) * follow;
-        const bool up = k.no == solving && k.out < 0.0f;
+        const bool up = k.out < 0.0f && (k.forced ? k.t > kLinkIn + 0.12f : k.no == solving && !made);
         k.face += ((up || k.out >= 0.0f ? 1.0f : 0.0f) - k.face) * follow;
         k.grey += ((k.neg ? 1.0f : 0.0f) - k.grey) * follow;
         const float wt = k.slam ? 1.0f : LinkWeight(k.no), since = k.t - kLinkHit;
         const bool hit = was < kLinkHit && k.t >= kLinkHit;
         if (hit) {
             g_jolt = 0.0f; g_blow = k.slam ? 2.6f : wt; sfx::PlayChainCardCue(k.slam ? std::max(k.no, 4) : k.no);
-            if (k.slam) { g_struck = k.no - 1; for (Link& o : g_links) if (o.no == k.no - 1 && o.out < 0.0f) o.struck = 0.0f; }
+            if (k.slam) { g_struck = k.no - 1; for (Link& o : g_links) if (!o.forced && o.no == k.no - 1 && o.out < 0.0f) o.struck = 0.0f; }
         }
 
         // The first settles into place; the heavier ones gather speed all the way down.
@@ -587,7 +596,7 @@ uint32_t ChainStack(ImDrawList* dl, float sw, float sh, float dt, bool hover) {
         // It bursts out on the same beat as the card lands, with a pulse of its own gold light
         // that grows along with the card's.
         const float nu = Clamp01(since / (0.28f + 0.14f * wt));
-        if (since > 0.0f && k.out < 0.0f) {
+        if (since > 0.0f && k.out < 0.0f && !k.forced) {
             const float pop = 1.0f + (0.50f + 0.45f * wt) * std::sin(std::sqrt(nu) * kPi) * (1.0f - nu * 0.5f);
             const float rest = c.hw * 1.06f, big = rest * pop, na = a * Ease(0.0f, 0.07f, nu);
             ImVec2 at = c.At(c.hw * (side > 0.0f ? -0.78f : k.no > 9 ? 0.66f : 0.78f), -c.hh * 0.80f);

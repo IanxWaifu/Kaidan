@@ -1035,6 +1035,7 @@ private:
         // initialisations of this struct elsewhere list the members positionally
         // and stop before this one.
         uint8_t  act_flags  = 0;
+        uint32_t uid        = 0;   // ChainLink::uid, 0 = not matched to an activation yet
     };
     std::vector<EffectSpotlight> effect_spotlights_;
     // Spotlight a just-fired CHAIN activation. Call AFTER
@@ -1794,7 +1795,7 @@ private:
     size_t console_seen_ = 0;     // last-rendered console line count (for auto-scroll)
     // Highest chain link already given its own "Effect: X" log row (resets when
     // the chain empties, since the next chain numbers from 1 again).
-    int    log_top_link_ = 0;
+    uint32_t log_top_uid_ = 0;
     void PushLog(const std::string& text, int kind, int actor,
                  uint32_t code = 0, uint64_t desc = 0, const duel::CardInst* inst = nullptr);
     void UpdateBattleLog();          // diff state → append entries
@@ -1900,7 +1901,7 @@ private:
     // card's art pops up at the mat centre with a flash, holds, then fades out.
     uint32_t announce_code_     = 0;
     float    announce_t_        = -1.0f;   // <0 = inactive; else seconds since trigger
-    int      announce_top_link_ = 0;       // highest chain link already announced
+    uint32_t announce_top_uid_  = 0;       // the newest activation already announced (ChainLink::uid)
     void RenderActivationPopup(ImDrawList* dl);
 
     // In-place activation glow (EdoPro is_highlighting): a brief cyan glowing

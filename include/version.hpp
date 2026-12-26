@@ -6,6 +6,6 @@
 // Bump it for every release; an update can only ever move it forward.
 #define KAIDAN_VER_MAJOR 0
 #define KAIDAN_VER_MINOR 4
-#define KAIDAN_VER_PATCH 0
-#define KAIDAN_VER_STR   "0.4.0"
+#define KAIDAN_VER_PATCH 1
+#define KAIDAN_VER_STR   "0.4.1"
 #define KAIDAN_STAGE     "BETA"

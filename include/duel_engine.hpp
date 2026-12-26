@@ -697,11 +697,17 @@ struct ChainLink {
                           // never pass through a player click.
     uint8_t  act_flags = 0;  // ACT_FLAG_* above; 0 on an unpatched core
     bool     negated   = false;  // its activation or effect was negated
+    uint32_t uid       = 0;      // no two activations share one; link numbers start over with every chain
+    bool     forced    = false;  // see ForcedActivations
 };
 
 // All cards currently on the chain (empty when no chain is building/resolving).
 const std::vector<ChainLink>& ChainLinks();
 int ChainSolvingLink();   // the link resolving now, 0 = none
+// Cards the resolving link has activated itself (Bait Doll): the script turns the card up and
+// runs its effect there and then, so it never gets a link. `link` is the one that did it, and
+// they go when it does.
+const std::vector<ChainLink>& ForcedActivations();
 // Staged captures only.
 void DevFxChain(int con, uint32_t code, int loc, int seq);
 void DevFxSolve(int link, int stage);   // 0 negate, 1 solving, 2 solved

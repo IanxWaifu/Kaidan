@@ -89,7 +89,7 @@ void ScreenDuel::ResetBattleLog() {
     log_seen_count_  = 0;
     log_primed_      = false;
     log_shown_phase_ = -1;
-    log_top_link_    = 0;
+    log_top_uid_     = 0;
     log_lit_.clear(); log_hover_tag_ = log_pin_tag_ = 0;
     for (int p = 0; p < 2; ++p) {
         for (int i = 0; i < 7; ++i) log_mon_[p][i] = 0;
@@ -260,16 +260,14 @@ void ScreenDuel::UpdateBattleLog() {
     // ── Effect activations (chain links) ─────────────────────────────────────
     // Each NEW chain link gets its own row, carrying the activating card's code
     // AND its effect's desc — so clicking the row previews the card with that
-    // exact effect's text highlighted. Links are numbered from 1 per chain, so
-    // the high-water mark resets once the chain fully resolves and empties.
+    // exact effect's text highlighted. Link numbers start over with every
+    // chain, so what has been written is told by uid.
     {
-        const auto& links = engine::ChainLinks();
-        if (links.empty()) {
-            log_top_link_ = 0;
-        } else {
-            int top = log_top_link_;
-            for (const auto& cl : links) {
-                if (cl.code == 0 || cl.link <= log_top_link_) continue;
+        {
+            uint32_t top = log_top_uid_;
+            for (const auto* v : { &engine::ChainLinks(), &engine::ForcedActivations() })
+            for (const auto& cl : *v) {
+                if (cl.code == 0 || cl.uid <= log_top_uid_) continue;
                 if (log_primed_) {
                     // A Spell/Trap CARD's activation (not a later effect of a
                     // face-up Continuous card) reads once, as "Activated X":
@@ -307,9 +305,9 @@ void ScreenDuel::UpdateBattleLog() {
                                 cl.code, cl.desc, inst && inst->id == cl.code ? inst : nullptr);
                     }
                 }
-                if (cl.link > top) top = cl.link;
+                if (cl.uid > top) top = cl.uid;
             }
-            log_top_link_ = top;
+            log_top_uid_ = top;
         }
     }
     // Phase change (uses the latched display phase computed in RenderField).
@@ -1637,12 +1635,13 @@ void ScreenDuel::SpotlightChainActivation(uint32_t code, uint64_t desc, uint8_t 
     // way the chain-order badge above matches it: (location, sequence, controller),
     // never code alone (two copies of the same card could both be mid-chain).
     uint8_t bl = (uint8_t)(location & 0x7F);
-    int link = -1;
+    int link = -1; uint32_t uid = 0;
     for (auto& cl : engine::ChainLinks())
         if ((cl.location & 0x7F) == bl && cl.sequence == sequence && cl.controller == controller) {
-            link = cl.link; break;
+            link = cl.link; uid = cl.uid; break;
         }
     EffectSpotlight sp{ code, desc, bl, sequence, controller, link, (float)ImGui::GetTime(), false };
+    sp.uid = uid;
     // Replace any existing entry for this EXACT card instance (re-activating the
     // same physical copy just refreshes its timer) — otherwise append. Each
     // still-open chain link gets its OWN entry, so forming link 2 while link 1
@@ -1700,7 +1699,8 @@ void ScreenDuel::UpdateEffectSpotlight() {
                 }
                 if (e.link >= 0) {
                     if (age < kMinShowDur) return false;   // guarantee a moment on screen
-                    for (auto& cl : chain_links) if (cl.link == e.link) return false;  // still open
+                    for (const auto* v : { &chain_links, &engine::ForcedActivations() })
+                        for (auto& cl : *v) if (e.uid ? cl.uid == e.uid : cl.link == e.link) return false;  // still open
                     return true;   // that exact link resolved — drop it
                 }
                 return age >= kIdleGlowDur;

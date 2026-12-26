@@ -15782,9 +15782,8 @@ void ScreenDuel::Render(App& app) {
             announce_t_ = -1.0f;
             hl_t_ = -1.0f;
             g_casts.clear();
-            announce_top_link_ = 0;
-            for (const auto& cl : engine::ChainLinks())
-                if (cl.link > announce_top_link_) announce_top_link_ = cl.link;
+            for (const auto* v : { &engine::ChainLinks(), &engine::ForcedActivations() })
+                for (const auto& cl : *v) announce_top_uid_ = std::max(announce_top_uid_, cl.uid);
             target_seen_id_ = engine::TargetAnimId();
             atk_swing_id_   = engine::AttackAnimId();
             atk_swing_done_ = true;
@@ -16754,12 +16753,15 @@ void ScreenDuel::Render(App& app) {
     // A new chain link forming = a card effect activating. Pop that card up at
     // the mat centre (the engine pauses here for pacing, so it stays readable).
     {
-        const auto& links = engine::ChainLinks();
+        // Told apart by uid, never by number: a card activated as a chain ends starts the next at 1 again.
+        static std::vector<engine::ChainLink> links;
+        links = engine::ChainLinks();
+        links.insert(links.end(), engine::ForcedActivations().begin(), engine::ForcedActivations().end());
         const engine::ChainLink* top = nullptr;
         for (const auto& cl : links)
-            if (!top || cl.link > top->link) top = &cl;
-        if (top && top->link > announce_top_link_ && top->code != 0) {
-            announce_top_link_ = top->link;
+            if (!top || cl.uid > top->uid) top = &cl;
+        if (top && top->uid > announce_top_uid_ && top->code != 0) {
+            announce_top_uid_  = top->uid;
             announce_code_     = top->code;
             announce_t_        = 0.0f;          // (re)start the pop-up
             const bool casts = settings::CardAnimOn(settings::CardAnim::Activation);
@@ -16779,7 +16781,6 @@ void ScreenDuel::Render(App& app) {
             hl_sequence_   = top->sequence;
             hl_t_          = 0.0f;
         }
-        if (links.empty()) announce_top_link_ = 0;   // chain done → ready for the next
 
         // ── Auto-spotlight engine-driven chain links ─────────────────────────
         // Mandatory/auto triggers (e.g. "If this card is Normal or Special
@@ -16799,7 +16800,14 @@ void ScreenDuel::Render(App& app) {
             for (auto& e : effect_spotlights_)
                 if (e.location == bl && e.sequence == cl.sequence &&
                     e.controller == cl.controller) { have = &e; break; }
+            // Left there by an earlier activation in the same place, which is over.
+            if (have && have->uid && have->uid != cl.uid &&
+                std::none_of(links.begin(), links.end(), [&](const engine::ChainLink& o) { return o.uid == have->uid; })) {
+                effect_spotlights_.erase(effect_spotlights_.begin() + (have - effect_spotlights_.data()));
+                have = nullptr;
+            }
             if (have) {
+                if (!have->uid) have->uid = cl.uid;
                 if (have->link < 0) have->link = cl.link;   // adopt the core's number
                 if (have->desc == 0) have->desc = cl.desc;  // and its effect text id
                 // ...and its activation-shape flags. Unconditional rather than
@@ -16812,7 +16820,7 @@ void ScreenDuel::Render(App& app) {
                 EffectSpotlight nsp{
                     cl.code, cl.desc, bl, cl.sequence, cl.controller,
                     cl.link, (float)ImGui::GetTime(), false };
-                nsp.act_flags = cl.act_flags;
+                nsp.act_flags = cl.act_flags; nsp.uid = cl.uid;
                 effect_spotlights_.push_back(nsp);
             }
         }
