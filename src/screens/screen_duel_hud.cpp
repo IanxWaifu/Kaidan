@@ -149,6 +149,12 @@ void ScreenDuel::UpdateBattleLog() {
         }
         return nullptr;
     };
+    // A card put in a hand, drawn ones aside: from the field it returns, from anywhere else it is added.
+    auto handRow = [&](const engine::MoveRecord& r, bool see) -> std::string {
+        const std::string nm = see ? nameOf(r.code) : std::string("a card");
+        if (r.from_loc != 0x04 && r.from_loc != 0x08) return "Added " + nm + " to hand";
+        return (see ? nm : std::string("A card")) + " returned to hand";
+    };
     for (int p = 0; p < 2; ++p) {
         auto& pl = st.players[p];
         const int actor = (p == engine::LocalSeat()) ? 1 : 2;   // 1 = you, 2 = opponent
@@ -216,15 +222,29 @@ void ScreenDuel::UpdateBattleLog() {
             }
             log_field_[p] = pl.field.id;
         }
-        // Hand draws (hand growing).
+        // Put in the hand by an effect. Named only to those who may know it.
+        int put = 0;
+        for (const engine::MoveRecord& r : engine::RecentMoves()) {
+            if (r.uid <= log_move_uid_ || r.to_loc != 0x02 || r.to_con != p || (r.from_loc == 0x02 && r.from_con == p)) continue;
+            ++put;
+            if (!log_primed_ || !settings::LogMovesShown()) continue;
+            const bool see = engine::HandMoveSeen(r);
+            // Its place in the hand is only pointed at in your own: the other player's is not known.
+            const CardInst* inst = nullptr;
+            if (see && actor == 1 && !engine::IsSpectator())
+                for (const CardInst& c : pl.hand) if (c.id == r.code) inst = &c;
+            PushLog(handRow(r, see), see ? kindOf(r.code) : 0, actor, see ? r.code : 0, 0, inst);
+            if (!see) duel_log_.back().move_uid = r.uid;
+        }
+        // Hand draws (what else the hand grew by).
         int hn = (int)pl.hand.size();
         if (log_hand_n_[p] < 0) log_hand_n_[p] = hn;
         else {
             // Filtered at the EMIT site, not at the draw site: the log keeps
             // only its last 48 entries, so a row that was recorded and then
             // hidden would still push a real one out of the window.
-            if (log_primed_ && hn > log_hand_n_[p] && settings::LogDrawsShown()) {
-                int n = hn - log_hand_n_[p];
+            if (log_primed_ && hn - put > log_hand_n_[p] && settings::LogDrawsShown()) {
+                int n = hn - put - log_hand_n_[p];
                 char b[96]; std::snprintf(b, sizeof(b), "Drew %d card%s",
                     n, n > 1 ? "s" : "");
                 PushLog(b, 0, actor);
@@ -353,6 +373,15 @@ void ScreenDuel::UpdateBattleLog() {
     //   - yes → rewrite it, make it clickable, and stop asking. The promotion is a
     //     latch: what you were shown stays shown.
     for (LogEntry& e : duel_log_) {
+        if (e.move_uid != 0) {                    // put in a hand unseen, and shown since
+            const engine::MoveRecord* r = nullptr;
+            for (const engine::MoveRecord& m : engine::RecentMoves()) if (m.uid == e.move_uid) r = &m;
+            if (r && engine::HandMoveSeen(*r)) {
+                e.text = handRow(*r, true); e.text_height = 0; e.layout_font = nullptr;
+                e.kind = kindOf(r->code); e.code = r->code; e.move_uid = 0;
+                engine::DebugLog("[battlelog] (now shown) %s\n", e.text.c_str());
+            } else if (!r || r->shut) e.move_uid = 0;
+        }
         if (e.set_code == 0) continue;
         const duel::CardInst* c = FieldCellAt((int)e.set_con, e.set_loc, e.set_seq);
         if (!c || c->id != e.set_code) { e.set_code = 0; continue; }
@@ -365,6 +394,7 @@ void ScreenDuel::UpdateBattleLog() {
         e.hidden = false;
     }
 
+    if (!engine::RecentMoves().empty()) log_move_uid_ = std::max(log_move_uid_, engine::RecentMoves().back().uid);
     log_primed_ = true;
 }
 

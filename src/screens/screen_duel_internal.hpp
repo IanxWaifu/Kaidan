@@ -324,6 +324,8 @@ namespace dfx {
     void SmokeForm(ImDrawList* dl, ImTextureID tex, const ImVec2 q[4], bool flip180, float t, float dt);
     void SmokeGo(uint32_t code, const ImVec2 q[4], bool flip180);            // a Token leaving: back into smoke
     void Updraft(const ImVec2 q[4], float tilt, float toward);               // off its zone, back to the hand: dust lifted after it
+    void FoundLight(ImDrawList* dl, const ImVec2 q[4], float w, float k, uint32_t seed);     // searched: the light on a card out of the Deck
+    void TuckShade(ImDrawList* dl, const ImVec2& a, const ImVec2& b, const ImVec2& c, const ImVec2& d, float k);     // dark along a-b, gone at c-d
     void SweepShadow(ImDrawList* dl, const ImVec2 q[4], float up);           // ...and what it leaves on the table as it rises
     void Slam(const ImVec2 q[4], float power, float tilt);                    // a heavy card coming down: dust from under it
     void TableMood(ImDrawList* dl, const ImVec2 c[4], const float rgb[3], float k, bool over);      // the light a Field Spell gives the table

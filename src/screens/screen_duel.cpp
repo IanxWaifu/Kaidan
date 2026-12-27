@@ -1551,6 +1551,10 @@ static std::vector<LandFx> g_land_fx;
 static const float kLandFxDur = 0.24f;
 // The Deck's jostle when a card is put back into it; -1 = still.
 static float g_deck_bump[2] = { -1.0f, -1.0f };
+// From a Deck's top card down to the mat it stands on, on the screen.
+static ImVec2 g_deck_side[2];
+// A card added from the Deck: sliding out from among the others, then over to the hand.
+static const float kFindOut = 0.32f, kFindGo = 0.46f, kFindStep = 0.20f;
 static const float kDeckBumpDur = 0.36f;
 // The Field Spell art on the mat. The newest face-up Field Spell owns the whole
 // mat; when it leaves, one that is still face-up comes back. Kept as a short pile of
@@ -1602,7 +1606,8 @@ static std::vector<FaceFlip> g_face_flips;
 // drawn over every zone: queued by the cells, drawn once they are all down.
 static ImVec2 FxCentre(const ImVec2 q[4]) { return ImVec2((q[0].x + q[1].x + q[2].x + q[3].x) * 0.25f, (q[0].y + q[1].y + q[2].y + q[3].y) * 0.25f); }
 // A card carried through the air: `q0` is how it lay, (bx0, by0) that place's right and down,
-// (bx1, by1) those of where it is going. `lay` turns it in its own plane, `roll` over sideways;
+// (bx1, by1) those of where it is going. `lay` turns it in its own plane, `roll` over sideways,
+// the edge that came up going on over to the other side;
 // `keep` is how much is left of what its place's perspective adds to its shape.
 static void SweepShape(const ImVec2 q0[4], const ImVec2& bx0, const ImVec2& by0, const ImVec2& bx1, const ImVec2& by1, const ImVec2& at,
                        float go, float lay0, float lay, float roll, float r, float big, float keep, ImVec2 o[4]) {
@@ -1611,10 +1616,17 @@ static void SweepShape(const ImVec2 q0[4], const ImVec2& bx0, const ImVec2& by0,
     const ImVec2 bx(bx0.x + (bx1.x - bx0.x) * go, bx0.y + (bx1.y - bx0.y) * go), by(by0.x + (by1.x - by0.x) * go, by0.y + (by1.y - by0.y) * go);
     const float lc = std::cos(lay), ls = std::sin(lay), l0c = std::cos(lay0), l0s = std::sin(lay0), rc = std::cos(roll), rs = std::sin(roll);
     for (int k = 0; k < 4; ++k) {
-        const float near_ = 1.0f + 0.10f * (kx[k] * 2.0f) * rs, sx = kx[k] * std::fabs(rc), sy = ky[k] * r;
+        const float near_ = 1.0f + 0.10f * (kx[k] * 2.0f) * (rc < 0.0f ? -rs : rs), sx = kx[k] * std::fabs(rc), sy = ky[k] * r;
         const float X = sx * lc - sy * ls, Y = (sx * ls + sy * lc) / r, X0 = kx[k] * l0c - sy * l0s, Y0 = (kx[k] * l0s + sy * l0c) / r;
         const ImVec2 left(q0[k].x - c0.x - (bx0.x * X0 + by0.x * Y0), q0[k].y - c0.y - (bx0.y * X0 + by0.y * Y0));
         o[k] = ImVec2(at.x + (bx.x * X + by.x * Y) * big * near_ + left.x * keep, at.y + (bx.y * X + by.y * Y) * big * near_ + left.y * keep);
+    }
+}
+// A card of the Deck pushed out over its edge, `s` of its own length, still lying as the Deck does.
+static void SlideOut(const ImVec2 q[4], float s, ImVec2 o[4]) {
+    for (int k = 0; k < 4; ++k) {
+        const ImVec2 &a = q[k == 0 || k == 3 ? 0 : 1], &b = q[k == 0 || k == 3 ? 3 : 2];
+        o[k] = ImVec2(q[k].x + (b.x - a.x) * s, q[k].y + (b.y - a.y) * s);
     }
 }
 static void QuadBase(const ImVec2 q[4], ImVec2& bx, ImVec2& by) {
@@ -1627,7 +1639,7 @@ static const float kFlipUpDur = 1.02f, kUnsetDur = 0.62f;       // a monster; a 
 struct FlipDraw { dfx::FlipView v; uint32_t id; int foil; bool flip180, peek, over = false; };     // over: above the piles' numbers too
 static std::vector<FlipDraw> g_flip_draws;
 // The Deck's top card as it turns over on the pile (seen < 0: nothing shown yet, so take it as it stands).
-struct TopTurn { uint32_t code = 0; bool up = false; float t = 1.0f; int seen = -1; };
+struct TopTurn { uint32_t code = 0; bool up = false; float t = 1.0f; int seen = -1; int frame = -9; };      // frame: the last one it lay there face-up
 static TopTurn g_top_turn[2];
 // Out of the Graveyard: how long the climb takes, and how far up the card gets.
 static const float kRiseDur = 0.92f, kRiseUp = 0.62f;
@@ -3650,7 +3662,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                                // The damage comes with the blow, not after it; one that has to go through a monster first gets there later.
                                !atk_swing_on_ ? 0.0f : MayKillSet() || (g_kill && g_through) ? kKillWait - 0.09f : g_kill ? kKillWait - 0.19f : 0.0f, true, 1.0f / sp, hold(settings::CardAnim::Milled, 1.0f / sp),
                                hold(settings::CardAnim::FlipUp, kUnsetDur * dfx::kFlipLand / sp),
-                               hold(settings::CardAnim::ReturnHome, 0.40f / sp) });       // its effect starts as it touches down
+                               hold(settings::CardAnim::ReturnHome, 0.40f / sp), hold(settings::CardAnim::Search, (kFindOut + kFindGo * 0.92f) / sp) });       // its effect starts as it touches down
     }
     UpdateAttackSwing();
     // Roll the hand-card blocker: this frame starts collecting, and every zone
@@ -4878,7 +4890,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         for (int p = 0; p < 2; ++p) {
             const uint32_t dg = engine::DeckShuffleGen(p);
             const bool going_in = std::any_of(move_anims_.begin(), move_anims_.end(), [&](const MoveAnim& m) { return m.look == 8 && m.dst_loc == 0x01 && m.dst_con == p && m.t < m.dur; });
-            if (dg != deck_shuf_gen_[p] && !going_in) {      // not before what goes back is in it
+            const bool coming_out = std::any_of(draw_anims_.begin(), draw_anims_.end(), [&](const DrawAnim& a) { return a.out > 0.0f && a.t < a.out && (a.way > 0.0f) == (p == engine::LocalSeat()); });
+            if (dg != deck_shuf_gen_[p] && !going_in && !coming_out) {      // not before what goes back is in it
                 deck_shuf_gen_[p] = dg;
                 const bool told = !engine::TakeQuietShuffle(p);
                 if (!told && !g_entry_hold) sfx::Play(sfx::Id::Shuffle);
@@ -8309,6 +8322,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         }
         // Nothing stands on the zone until the first card has landed there.
         const bool stands = (count > 0 || waiting > 0) && pn >= 0.5f;
+        if (browse_loc == 0x01 && browse_player >= 0) g_deck_side[browse_player & 1] = ImVec2(0.0f, 0.0f);
         // Cards still FLYING into this pile are already counted in v (the state
         // updates the instant the engine moves them), so while they're airborne
         // the visible top must be the card UNDERNEATH them — not a blank face.
@@ -8341,6 +8355,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             const float x = (mn.x + mx.x) * 0.5f + jx, y = (mn.y + mx.y) * 0.5f;
             const ImVec2 q[4] = { ImVec2(x - hw, y - hh), ImVec2(x + hw, y - hh), ImVec2(x + hw, y + hh), ImVec2(x - hw, y + hh) };
             ui::PileSides(dl, side_tex, kPileUV, q, ImVec2(-jx, vdir * step * (float)layers), pn);
+            if (browse_loc == 0x01 && browse_player >= 0) g_deck_side[browse_player & 1] = ImVec2(0.0f, vdir * step * (float)layers);
         } else if (stands && g_pv_on) {
             // 3D: the pile rises off the mat as a TOWER — taller with more cards, like
             // EdoPro's deck/extra. Draw its sides from the mat to the peak, and lift the zone quad so the TOP card / background /
@@ -8366,6 +8381,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             foot_of(g_pv_q[0], g_pv_q[1], g_pv_q[2], g_pv_q[3], 0.0f);
             for (int i = 0; i < 4; ++i) { g_pv_q[i].x += leanx + jx; g_pv_q[i].y -= lift; }  // peak
             ui::PileSides(dl, side_tex, kPileUV, g_pv_q, ImVec2(-(leanx + jx), lift), pn);
+            if (browse_loc == 0x01 && browse_player >= 0) g_deck_side[browse_player & 1] = ImVec2(-leanx, lift);
         }
 
         // ── Top of the pile (the interactive face) ───────────────────────────
@@ -8409,7 +8425,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                     const int left = (int)duel::Current().players[browse_player & 1].deck.size();
                     if (tt.up != (reveal != 0)) { tt.up = reveal != 0; tt.t = tt.seen < 0 || (!tt.up && left < tt.seen) ? 1.0f : 0.0f; }     // drawn or moved away: it has gone, it does not turn back
                     tt.seen = left;
-                    if (reveal) tt.code = reveal;
+                    if (reveal) { tt.code = reveal; tt.frame = ImGui::GetFrameCount(); }
                     if (tt.t < 1.0f) {
                         FlipDraw fd;
                         int ftw = 0, fth = 0;
@@ -9745,8 +9761,33 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 // deck, loc 0x01) keep the default deck-pile start.
                 {
                     engine::MoveRecord mr;
-                    if (engine::TakeHandMove(hand[i].id, (uint8_t)player, mr) &&
-                        (mr.from_loc & 0x7F) != 0x01) {
+                    const bool told = engine::TakeHandMove(hand[i].id, (uint8_t)player, mr);
+                    const int  from = mr.from_con & 1;
+                    // Added from the Deck, not drawn: it slides out from among the others. One that
+                    // lay on top for all to see is simply taken from there.
+                    if (told && mr.from_loc == 0x01 && g_pile_top_ok[0][from] && settings::CardAnimOn(settings::CardAnim::Search) &&
+                        !(g_top_turn[from].code == mr.code && ImGui::GetFrameCount() - g_top_turn[from].frame < 3 &&
+                          mr.from_seq >= duel::Current().players[from].deck.size())) {
+                        const ImVec2* top = g_pile_top_q[0][from];
+                        const ImVec2  side = g_deck_side[from];
+                        const float   deep = 0.35f;                  // how far down in the Deck
+                        const bool    last = duel::Current().players[from].deck.empty();
+                        a.way = from == me ? 1.0f : -1.0f;          // towards its player, clear of the Graveyard
+                        for (int k = 0; k < 4; ++k) a.in[k] = ImVec2(top[k].x + side.x * deep, top[k].y + side.y * deep);
+                        if (last) a.hid = -1.0f;                     // nothing left to hide it
+                        else if (side.y * a.way < 0.0f) a.hid = deep * std::fabs(side.y) / std::max(1.0f, top[3].y - top[0].y);
+                        if (a.way < 0.0f)                            // and never up over the Life Points
+                            a.way = -std::clamp((std::min(a.in[0].y, a.in[1].y) - g_lpbar_bottom - S(3.0f)) / std::max(1.0f, a.in[3].y - a.in[0].y), 0.5f, 1.0f);
+                        SlideOut(a.in, a.way, a.q);
+                        a.src_x = FxCentre(a.q).x; a.src_y = FxCentre(a.q).y;
+                        a.swept = a.s_back = true;
+                        const float sp = settings::CardSpeedScale();
+                        a.out = kFindOut / sp; a.dur = (kFindOut + kFindGo) / sp;
+                        a.t = 0.0f;                                  // one at a time, however they were told
+                        for (const DrawAnim& o : draw_anims_)
+                            if (o.out > 0.0f && (o.way < 0.0f) == (a.way < 0.0f) && o.t < kFindStep / sp) a.t = std::min(a.t, o.t - kFindStep / sp);
+                    }
+                    else if (told && (mr.from_loc & 0x7F) != 0x01) {
                         float zx, zy;
                         if (zone_src(mr.from_con, mr.from_loc, mr.from_seq, zx, zy)) {
                             a.src_x = zx; a.src_y = zy;
@@ -10744,9 +10785,9 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         auto swept_rise = [](float u) { return TurnEase(u / 0.40f) * (1.0f - TurnEase((u - 0.36f) / 0.64f)); };
         auto swept_go   = [](float u) { return TurnEase((u - 0.06f) / 0.94f); };
         for (const DrawAnim& a : draw_anims_)
-            if (a.swept && a.player == player && a.t > 0.0f && a.t < a.dur) {
-                const float u = a.t / a.dur, go = swept_go(u);
-                if (go < 0.75f) dfx::SweepShadow(dl, a.q, hcw * 0.50f * swept_rise(u) * (1.0f - go / 0.75f));
+            if (a.swept && a.player == player && a.t > a.out && a.t < a.dur) {
+                const float u = (a.t - a.out) / (a.dur - a.out), go = swept_go(u), off = a.out > 0.0f ? 0.28f : 0.75f;
+                if (go < off) dfx::SweepShadow(dl, a.q, hcw * 0.50f * swept_rise(u) * (1.0f - go / off));
             }
 
         for (int i = 0; i < n; ++i) {
@@ -10819,11 +10860,40 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             // It comes up off the table flat and is carried straight over to the hand, coming
             // upright and turning over on the way if it has to. Until its turn it lies where it lay.
             if (a->swept) {
-                const float u = std::clamp(p, 0.0f, 1.0f);
+                const bool  found = a->out > 0.0f;
+                const float u = found ? std::clamp((a->t - a->out) / (a->dur - a->out), 0.0f, 1.0f) : std::clamp(p, 0.0f, 1.0f);
+                const uint32_t mark = 7u + (uint32_t)a->src_x * 31u + (uint32_t)a->src_y + (found ? 977u * (uint32_t)(a->hand_index + 1) : 0u);
                 const bool  to_face = face_up && (!engine::IsSpectator() || (a->hand_index >= 0 && a->hand_index < n && hand[a->hand_index].pub));
                 const bool  turns = a->s_back == to_face;                    // the other side of it shows there
+                if (found && a->t < a->out) {
+                    // Still sliding out: only what is past the Deck's edge can be seen.
+                    if (a->t < 0.0f) continue;
+                    int tw = 0, th = 0;
+                    if (to_face) CardArt(hch, a->id, &tw, &th);              // asked for now, so it is there when it turns over
+                    const ImTextureID back = CardBack(hch, &tw, &th);
+                    const float x = a->t / a->out, s = a->way < 0.0f ? x * x * (2.6f - 1.6f * x) : x * x * (2.0f - x), seen = std::clamp(s * std::fabs(a->way) - a->hid, 0.0f, 1.0f);
+                    if (seen < 0.004f) continue;
+                    ImVec2 c[4];
+                    SlideOut(a->in, a->way * s, c);
+                    const float v0 = a->way < 0.0f ? 0.0f : 1.0f - seen, v1 = a->way < 0.0f ? seen : 1.0f;
+                    auto along = [&](int i, int j, float v) { return ImVec2(c[i].x + (c[j].x - c[i].x) * v, c[i].y + (c[j].y - c[i].y) * v); };
+                    const ImVec2 o[4] = { along(0, 3, v0), along(1, 2, v0), along(1, 2, v1), along(0, 3, v1) };
+                    const ImVec2 uv[4] = { ImVec2(0, v0), ImVec2(1, v0), ImVec2(1, v1), ImVec2(0, v1) };
+                    dfx::FoundLight(dl, o, w, s, mark);
+                    if (back) {
+                        if (a->way > 0.0f || seen >= 1.0f) ui::CardEdge(dl, back, uv, o, IM_COL32_WHITE);
+                        dl->AddImageQuad(back, o[0], o[1], o[2], o[3], uv[0], uv[1], uv[2], uv[3]);
+                    } else dl->AddQuadFilled(o[0], o[1], o[2], o[3], theme::U32(0x1A1226));
+                    if (a->hid >= 0.0f && seen < 1.0f) {                     // the Deck's shade on it
+                        const float d = std::min(seen, 0.16f);
+                        if (a->way < 0.0f) dfx::TuckShade(dl, o[3], o[2], along(1, 2, v1 - d), along(0, 3, v1 - d), std::min(1.0f, (1.0f - seen) * 4.0f));
+                        else               dfx::TuckShade(dl, o[0], o[1], along(1, 2, v0 + d), along(0, 3, v0 + d), std::min(1.0f, (1.0f - seen) * 4.0f));
+                    }
+                    continue;
+                }
                 ImVec2 zq[4];
-                standing_quad(a->src_x, a->src_y, cw, ch, true, a->id, a->s_back, false, zq);
+                if (found) for (int k = 0; k < 4; ++k) zq[k] = a->q[k];
+                else standing_quad(a->src_x, a->src_y, cw, ch, true, a->id, a->s_back, false, zq);
                 ImVec2 bx0, by0;
                 QuadBase(zq, bx0, by0);
                 const float fa = fl_arc ? fl_ang : 0.0f, fc = std::cos(fa), fs = std::sin(fa), r = hch / std::max(1.0f, hcw), tilt = dfx::QuadTilt(zq);
@@ -10832,13 +10902,19 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                 const float go = swept_go(u), dirx = c1.x >= c0.x ? 1.0f : -1.0f, dist = std::sqrt((c1.x - c0.x) * (c1.x - c0.x) + (c1.y - c0.y) * (c1.y - c0.y));
                 const float rise = swept_rise(u), wave = std::sin(go * 3.14159265f);
                 const float lay0 = (a->s_side ? -1.5707963f : 0.0f) + (a->s_flip && player == me ? 3.14159265f : 0.0f);
-                const float lay = lay0 * (1.0f - TurnEase((u - 0.14f) / 0.66f)) + dirx * 0.07f * wave;
+                const float lay = lay0 * (1.0f - TurnEase((u - 0.14f) / 0.66f)) + (found ? 0.0f : dirx * 0.07f * wave);
                 const float roll = turns ? 3.14159265f * TurnEase((u - 0.14f) / 0.70f) : 0.0f, rc = std::cos(roll);
-                const ImVec2 at(c0.x + (c1.x - c0.x) * go, c0.y + (c1.y - c0.y) * go - rise * std::min(hch * 0.34f, S(18.0f) + dist * 0.12f));
+                ImVec2 at(c0.x + (c1.x - c0.x) * go, c0.y + (c1.y - c0.y) * go - rise * std::min(hch * 0.34f, S(18.0f) + dist * 0.12f) * (found && a->way < 0.0f ? 0.25f : 1.0f));      // clear of the Life Points
+                if (found) {                                                 // still on its way out as it lifts: no stop in between
+                    const float v = (1.0f - u) * (1.0f - u), on = a->way * u * v * v * (a->dur - a->out) / a->out * (a->way < 0.0f ? 0.4f : 1.0f);
+                    at.x += by0.x * on; at.y += by0.y * on;
+                    if (a->way < 0.0f) at.y = std::max(at.y, g_lpbar_bottom + S(3.0f) + 0.5f * (by0.y + (hch - by0.y) * go) * (1.0f + 0.10f * rise));
+                }
                 ImVec2 o[4];
                 SweepShape(a->q, bx0, by0, bx1, by1, at, go, lay0, lay, roll, r, 1.0f + 0.10f * rise, 1.0f - TurnEase(u / 0.4f), o);
-                if (a->t >= 0.0f && a->t - dt < 0.0f) dfx::Updraft(a->q, tilt, dirx);
-                if (a->t >= 0.0f && u > 0.18f && u < 0.92f) dfx::ReturnTrail(dl, 7u + (uint32_t)a->src_x * 31u + (uint32_t)a->src_y, at.x, at.y, w, dt);
+                if (!found && a->t >= 0.0f && a->t - dt < 0.0f) dfx::Updraft(a->q, tilt, dirx);
+                if (a->t >= 0.0f && u > 0.18f && u < 0.92f) dfx::ReturnTrail(dl, mark, at.x, at.y, w, dt);
+                if (found && u < 0.7f) dfx::FoundLight(dl, o, w, 1.0f - TurnEase(u / 0.7f), mark);
                 const bool other = turns && rc < 0.0f, back = a->s_back != other;
                 int tw = 0, th = 0, foil = 0;
                 ImTextureID tex = back ? CardBack(hch, &tw, &th) : CardArt(hch, a->id, &tw, &th);

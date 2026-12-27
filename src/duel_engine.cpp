@@ -593,6 +593,7 @@ static int RunKindOf(const uint8_t* m, uint32_t len, int* cards) {
                 (why & REASON_DESTROY) && (why & REASON_EFFECT) && !(why & REASON_BATTLE)) k = 1;
             else if (OffTheDeck(from, to, why)) k = 2;
             else if (GoesBack(from, to, why)) k = to == LOCATION_HAND ? 3 : 4;
+            else if (from == LOCATION_DECK && to == LOCATION_HAND) k = 5;
             if (!k || (kind && kind != k)) return 0;
             kind = k; ++n_cards;
         } else if (PaceSeconds(b[0]) > 0.0f || (b[0] >= 10 && b[0] <= 26) || (b[0] >= MSG_ANNOUNCE_RACE && b[0] <= MSG_ANNOUNCE_NUMBER)) return 0;
@@ -600,7 +601,8 @@ static int RunKindOf(const uint8_t* m, uint32_t len, int* cards) {
     if (cards) *cards = n_cards;
     return kind;
 }
-static float RunHold(int n, int kind) { return kind == 2 ? MillTime(n) * g_holds.mill : kind > 2 ? HomeTime(n, kind == 4) : n < 2 ? PaceSeconds(MSG_MOVE) : n == 2 ? 0.50f : 0.80f; }
+static float FindTime(int n) { return g_holds.find * (1.0f + 0.30f * (float)std::min(n - 1, 5)); }
+static float RunHold(int n, int kind) { return kind == 5 ? FindTime(n) : kind == 2 ? MillTime(n) * g_holds.mill : kind > 2 ? HomeTime(n, kind == 4) : n < 2 ? PaceSeconds(MSG_MOVE) : n == 2 ? 0.50f : 0.80f; }
 #endif
 // Hold the duel at least this long after the messages at hand.
 static void HoldFor(float s) {
@@ -903,6 +905,21 @@ bool                        g_ritual_picked = false;   // it has had a Ritual Mo
 // core, where the list is simply always empty.
 std::vector<PlayerHint>     g_player_hints[2];
 std::vector<MoveRecord>     g_recent_moves;   // recent MOVEs (for animation sourcing)
+static void KeepMove(MoveRecord mr) {
+    static uint32_t last = 0;
+    mr.uid = ++last;
+    if (mr.to_loc == 0x02) {
+        const uint8_t from = mr.from_loc;
+        if ((from & 0x80) || from == 0x10 || ((from == 0x04 || from == 0x08 || from == 0x20 || from == 0x40) && (mr.from_pos & 0x05u))) mr.seen = 3;
+    }
+    g_recent_moves.push_back(mr);
+    if (g_recent_moves.size() > 64) g_recent_moves.erase(g_recent_moves.begin());
+}
+// A card in a hand was shown to the seats in `who`.
+static void NoteHandShown(uint32_t code, uint8_t con, uint8_t who) {
+    for (auto it = g_recent_moves.rbegin(); it != g_recent_moves.rend(); ++it)
+        if (it->to_loc == 0x02 && it->to_con == con && it->code == code && !it->shut && (it->seen & who) != who) { it->seen |= who; return; }
+}
 std::vector<NegatePulse>    g_negate_pulses;  // activations negated this step (UI flash)
 std::vector<CardSave>       g_card_saves;     // cards their protection just kept on the field
 
@@ -3547,7 +3564,7 @@ uint32_t DeckTopReveal(int player) { return g_deck_top_code[player & 1]; }
 uint32_t MatchKillCode() { return g_match_kill_code; }
 
 static double MoveClock();
-void DevFxMove(const MoveRecord& mr) { g_recent_moves.push_back(mr); g_recent_moves.back().at = MoveClock(); }
+void DevFxMove(const MoveRecord& mr) { KeepMove(mr); g_recent_moves.back().at = MoveClock(); }
 void DevFxLp(int player, LpChange why) { NoteLpChange(player, why); }
 void DevFxAttack(int con, int seq, int target_seq) {
     g_attack_active = true; ++g_attack_id; g_atk_stage = 0;
@@ -3604,6 +3621,12 @@ void DevFxPick(uint64_t desc, uint32_t code, uint8_t con, uint8_t loc, uint32_t 
     g_awaiting_cardsel = true;
 }
 
+const std::vector<MoveRecord>& RecentMoves() { return g_recent_moves; }
+bool HandMoveSeen(const MoveRecord& r) {
+    if (r.code == 0) return false;
+    if (IsSpectator()) return r.seen == 3;
+    return r.to_con == LocalSeat() || (r.seen & (1u << LocalSeat())) != 0;
+}
 bool FindRecentMove(uint32_t code, uint8_t to_location, MoveRecord& out) {
     for (auto it = g_recent_moves.rbegin(); it != g_recent_moves.rend(); ++it)
         if (it->code == code && it->to_loc == to_location) { out = *it; return true; }
@@ -5416,7 +5439,7 @@ void Process() {
         }
         int run_cards = 0;
         const int  run_kind = msg && len ? RunKindOf((const uint8_t*)msg, len, &run_cards) : 0;
-        const bool in_run = (run_kind == 1 && g_holds.together) || (run_kind == 2 && g_holds.mill > 0.0f) || (run_kind > 2 && g_holds.home > 0.0f);
+        const bool in_run = (run_kind == 1 && g_holds.together) || (run_kind == 2 && g_holds.mill > 0.0f) || ((run_kind == 3 || run_kind == 4) && g_holds.home > 0.0f) || (run_kind == 5 && g_holds.find > 0.0f);
         if (msg && len && g_run_count > 0 && (!in_run || run_kind != g_run_kind)) {
             // The run is over: let it be seen before going on.
             const float left = RunHold(g_run_count, g_run_kind) - std::chrono::duration<float>(std::chrono::steady_clock::now() - g_run_at).count();
@@ -5483,7 +5506,7 @@ void Process() {
             // Play the "set" cue at most once per buffer, whether it came via MSG_SET
             // (hand Set) or a face-down MoveToField (which only sends MSG_MOVE).
             bool sfx_set = false;
-            int  milled = 0; int homed = 0;                                     // cards this buffer has sent off a Deck
+            int  milled = 0; int homed = 0; int added = 0;                                     // cards this buffer has sent off a Deck
             // Bitmask of MDuel summon stingers already fired in this buffer, one
             // bit per sfx::SummonKind. A Pendulum Summon emits one MSG_SPSUMMONING
             // PER monster in a single buffer, so up to five copies of the ~1.7s
@@ -5631,6 +5654,7 @@ void Process() {
                     for (uint32_t k = 0; k < scnt && pr.remaining() >= 4; ++k)
                         order.push_back(pr.u32());
                     auto& sh = duel::Current().players[shp & 1].hand;
+                    for (MoveRecord& hm : g_recent_moves) if (hm.to_loc == 0x02 && hm.to_con == (shp & 1)) hm.shut = true;
                     // Greedily rebuild the hand in the core's order, moving each existing
                     // CardInst (preserving its overlays/known/stat data) into its new
                     // slot. Same-code copies are consumed in first-available order, which
@@ -6113,6 +6137,7 @@ void Process() {
                         g_pace_armed = true;
                         if (kBattleDestroyHold > g_pace_dur) g_pace_dur = kBattleDestroyHold;
                     }
+                    if (ploc == LOCATION_DECK && cloc == LOCATION_HAND) HoldFor(FindTime(++added));
                     if (OffTheDeck(ploc, cloc, reason)) HoldFor(MillTime(++milled) * g_holds.mill);
                     // Back to the hand off the field: it is let go up before the duel goes on.
                     if (g_holds.home > 0.0f && GoesBack(ploc, cloc, reason)) HoldFor(HomeTime(++homed, cloc != LOCATION_HAND));
@@ -6164,8 +6189,7 @@ void Process() {
                         // drawn sideways for a defender / face-down for a set.
                         mr.from_pos = ppos;
                         mr.at       = MoveClock();
-                        g_recent_moves.push_back(mr);
-                        if (g_recent_moves.size() > 64) g_recent_moves.erase(g_recent_moves.begin());
+                        KeepMove(mr);
                     }
                     // ── Xyz material (overlay) handling ──────────────────────
                     // An overlay location has the 0x80 bit. The base bits tell us
@@ -8006,8 +8030,10 @@ void Process() {
                         // your own cards tells the other side nothing.
                         NoteSeen(code, tcon, (rvplayer < 2 ? 1u << rvplayer : 3u) | (1u << (tcon & 1)));
                         // A card revealed from the hand is public from then on.
-                        if (base == LOCATION_HAND)
+                        if (base == LOCATION_HAND) {
                             duel::EngineMarkHandPublic((int)(tcon & 1), (int)tseq);
+                            NoteHandShown(code, (uint8_t)(tcon & 1), (uint8_t)((rvplayer < 2 ? 1u << rvplayer : 3u) | (1u << (tcon & 1))));
+                        }
                         if (base == LOCATION_MZONE || base == LOCATION_SZONE) {
                             g_confirm_reveals.push_back({ (uint8_t)(tcon & 1), tloc, tseq, code });
                             // ...and make it PUBLIC KNOWLEDGE, not just animated.

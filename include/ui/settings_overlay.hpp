@@ -291,6 +291,7 @@ enum class CardAnim : int {
     RankUp, CoLink, Pierce, WinningBlow,
     Milled, Activation,
     CounterTrap, FieldMood,
+    Search,
     COUNT
 };
 bool CardAnimOn(CardAnim a);

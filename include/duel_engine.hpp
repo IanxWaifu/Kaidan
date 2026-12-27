@@ -442,10 +442,11 @@ bool      AttackWaits();
 uint32_t  AttackStoppedId();
 // How long the duel holds for these animations, in seconds (0 = no longer than usual):
 // an attacker thrown back, a change of control, an equip, a change of battle position.
-struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; float blow = 0; bool set_first = false; float show = 0; float mill = 0; float unset = 0; float home = 0; };      // together: cards one effect destroys go at once; set_first: see AttackWaits; show: multiplies RevealTime and kConfirmTime (0 = no wait)
+struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; float blow = 0; bool set_first = false; float show = 0; float mill = 0; float unset = 0; float home = 0; float find = 0; };      // together: cards one effect destroys go at once; set_first: see AttackWaits; show: multiplies RevealTime and kConfirmTime (0 = no wait)
 void      SetAnimHolds(const AnimHolds& h);
 // Is this message buffer nothing but cards that go together as one event? 1: on the field and
-// destroyed by an effect. 2: sent off a Deck or Extra Deck to a pile. 3: back to a hand. 4: back into a Deck. 0: neither.
+// destroyed by an effect. 2: sent off a Deck or Extra Deck to a pile. 3: back to a hand. 4: back into a Deck.
+// 5: added from a Deck to a hand (not drawn). 0: none of these.
 int       RunKind(const uint8_t* bytes, uint32_t len, int* cards = nullptr);
 
 
@@ -934,7 +935,16 @@ struct MoveRecord {
     // face-down one was showing its back, and by the time the client reacts the
     // zone is already empty, so there is nothing left on the board to ask.
     uint32_t from_pos = 0;
+    uint32_t uid = 0;           // counts up over every move told, never starts over
+    // To a hand: who saw which card it was, a bit per seat (3 = everyone). It came from
+    // somewhere public, or was shown before that hand was shuffled (`shut`).
+    uint8_t  seen = 0;
+    bool     shut = false;
 };
+// The latest moves, oldest first.
+const std::vector<MoveRecord>& RecentMoves();
+// May this client know which card a move put in a hand?
+bool HandMoveSeen(const MoveRecord& r);
 // Most recent move with the given code that landed at to_location; returns true
 // and fills `out` if found. Searches newest-first.
 bool FindRecentMove(uint32_t code, uint8_t to_location, MoveRecord& out);

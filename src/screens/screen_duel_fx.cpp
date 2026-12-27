@@ -4321,6 +4321,21 @@ void Updraft(const ImVec2 q[4], float tilt, float toward) {
     }
 }
 void SweepShadow(ImDrawList* dl, const ImVec2 q[4], float up) { LiftShadow(dl, q, up); }
+void FoundLight(ImDrawList* dl, const ImVec2 q[4], float w, float k, uint32_t seed) {
+    static const float warm[3] = { 226.0f, 178.0f, 96.0f };
+    zonefx::Additive(dl, true);
+    Aura(dl, q, w * 0.30f, warm, 0.62f * k, (float)std::fmod(ImGui::GetTime(), 4000.0), seed, OneAll);
+    zonefx::Additive(dl, false);
+}
+void TuckShade(ImDrawList* dl, const ImVec2& a, const ImVec2& b, const ImVec2& c, const ImVec2& d, float k) {
+    const ImU32 dark = IM_COL32(0, 0, 0, (int)(150.0f * k)), none = IM_COL32(0, 0, 0, 0);
+    const ImVec2 uv = ImGui::GetDrawListSharedData()->TexUvWhitePixel;
+    dl->PrimReserve(6, 4);
+    const ImDrawIdx i = (ImDrawIdx)dl->_VtxCurrentIdx;
+    dl->PrimWriteIdx(i); dl->PrimWriteIdx((ImDrawIdx)(i + 1)); dl->PrimWriteIdx((ImDrawIdx)(i + 2));
+    dl->PrimWriteIdx(i); dl->PrimWriteIdx((ImDrawIdx)(i + 2)); dl->PrimWriteIdx((ImDrawIdx)(i + 3));
+    dl->PrimWriteVtx(a, uv, dark); dl->PrimWriteVtx(b, uv, dark); dl->PrimWriteVtx(c, uv, none); dl->PrimWriteVtx(d, uv, none);
+}
 static void DrawSlams(ImDrawList* dl, float dt) {
     for (size_t i = 0; i < g_slams.size(); ) {
         XSlam& f = g_slams[i];

@@ -3357,6 +3357,7 @@ void Render(App& app, bool in_duel) {
             { CardAnim::Material,      nullptr,             "Used as Material",        "The card melts into a light in its Summon's colour" },
             { CardAnim::Detach,        nullptr,             "Xyz Material Detached",   "It is pulled out from under the monster and burns" },
             { CardAnim::ReturnHome,    nullptr,             "Returned to Hand or Deck", "Off the field, the card is swept up and carried back" },
+            { CardAnim::Search,        nullptr,             "Added from the Deck",     "The card slides out of the Deck, then goes to the hand" },
             { CardAnim::Token,         "On the board",      "Tokens",                  "Tokens take shape out of smoke and go back to it" },
             { CardAnim::Landing,       nullptr,             "Heavy Landings",          "High Level monsters kick up dust and jolt the board" },
             { CardAnim::SetDown,       nullptr,             "Setting a Card",          "The card settles with a little smoke off its sides" },
@@ -3569,7 +3570,7 @@ void Render(App& app, bool in_duel) {
         }
         {
             const int nv = switchRow("Log Card Movement",
-                                     "Cards reaching the graveyard or being banished",
+                                     "Cards added to the hand, sent to the Graveyard or banished",
                                      LogMovesShown(),
                                      "Turn all three off to leave the log with summons, "
                                      "sets, activations and effect resolutions only.");

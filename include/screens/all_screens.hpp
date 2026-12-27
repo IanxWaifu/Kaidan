@@ -1115,6 +1115,10 @@ private:
         bool   swept = false;       // off the field: swept up off its zone, and over to the hand
         bool   s_back = false, s_side = false, s_flip = false;     // how it lay there
         ImVec2 q[4] = {};           // ...and where, its own corners
+        float  out = 0.0f;          // searched: how long it takes to slide out of the Deck, before all that (0 = it was not)
+        ImVec2 in[4] = {};          // its place among the Deck's cards
+        float  way = -1.0f;         // out over the Deck's far edge (-1) or its near one (1)
+        float  hid = 0.0f;          // how much of a card the ones on top of it hide past that edge
     };
     // A card flying from one place to another (e.g. hand → graveyard).
     struct MoveAnim {
@@ -1760,6 +1764,7 @@ private:
         uint8_t  set_con  = 0;
         uint8_t  set_loc  = 0;
         uint32_t set_seq  = 0;
+        uint32_t move_uid = 0;   // a card put in a hand unseen, that may yet be shown (MoveRecord::uid)
         uint32_t tag      = 0;   // the very copy it is about (CardInst::log_tag), 0 = none
         bool     hidden   = false;   // that copy went down unseen: its picture is a card back
         float    lit      = 0.0f;    // eased: the line itself is pointed at or picked
@@ -1772,6 +1777,7 @@ private:
     float    log_pin_t_     = -9.0f;         // when it was clicked
     float LogLitFor(uint32_t tag) const { for (const LogLit& l : log_lit_) if (l.tag == tag) return l.k; return 0.0f; }
     void  UpdateLogLights(float dt);
+    uint32_t log_move_uid_ = 0;   // the last move the log has read
     size_t log_seen_count_ = 0;   // last-rendered entry count (for auto-scroll)
     int    log_tab_ = 0;          // 0 = Battle Log, 1 = Console (engine/script output)
     // Right-click on the BATTLE LOG title: a small menu to show pictures or text. A

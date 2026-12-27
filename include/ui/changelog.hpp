@@ -6,6 +6,12 @@
 namespace kaidan::ui {
 struct ChangeEntry { const char* version; const char* date; const char* text; };
 static const ChangeEntry kChangelog[] = {
+    { "0.4.2", "Dec 26, 2026",
+      "**Adding cards from the Deck**\n"
+      "- A card added from the Deck now slides out of it toward its player, turns over and goes to the hand. Several go one after another. You can turn it off in Settings, under Card Animations (**Added from the Deck**).\n"
+      "- Cards that turn over on their way to the hand or back to the Deck now do it in one smooth turn.\n"
+      "**Battle log**\n"
+      "- Cards added or returned to the hand are no longer logged as draws. The log says which card it was, unless your opponent added it without showing it.\n" },
     { "0.4.1", "Dec 25, 2026",
       "**Chain preview fixed**\n"
       "- When a card forces another card to activate, the forced card now shows in the chain preview at the side. Before, the preview stayed on the first card or showed nothing.\n"
