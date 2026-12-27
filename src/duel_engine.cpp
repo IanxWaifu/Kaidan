@@ -1517,6 +1517,7 @@ static int  g_tag_active[2] = { 0, 0 };
 //       is serialized and sent to the host instead of calling the OCG API.
 enum class NetRole { Solo, Host, Guest };
 static NetRole g_net_role = NetRole::Solo;
+static int g_host_seat = 0;       // which core seat the host holds, see SetHostSeat
 void SetNetRole(int role) {
     g_net_role = (NetRole)role;
     // ── Leaving a networked duel ends TAG mode ──────────────────────────────
@@ -1538,6 +1539,9 @@ void SetNetRole(int role) {
         g_tag_team    = 0;
         g_tag_duelist = 0;
         g_tag_active[0] = g_tag_active[1] = 0;
+        // Nor does the seat outlast it: whoever had gone second online would sit
+        // second in their next Test Hand, watching the other side draw and play.
+        g_host_seat = 0;
     }
     // Split the log per role BEFORE the first line is written below, so the whole
     // LAN duel lands in its own file (see RetargetLog).
@@ -1566,8 +1570,6 @@ bool IsSpectator() { return g_spectator; }
 
 // Which core seat the host holds; the guest holds the other one. Set from the
 // lobby's rock-paper-scissors result before StartDuel — see duel_engine.hpp.
-static int g_host_seat = 0;
-
 void SetHostSeat(int seat) {
     g_host_seat = seat & 1;
     ELOG("[net] SetHostSeat %d (core seat 0 takes turn 1)\n", g_host_seat);

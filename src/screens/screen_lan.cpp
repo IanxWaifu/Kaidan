@@ -763,6 +763,7 @@ void ScreenLAN::OnEnter() {
         if (mplobby::g_have_pending) {
             host_ = mplobby::g_pending;
             mplobby::g_have_pending = false;
+            ForgetRoom();      // these come with a room just made or joined, never with one we return to
         }
         ip_error_       = false;
         selected_host_  = -1;
@@ -849,6 +850,27 @@ void ScreenLAN::LeaveRoom() {
     mplobby::MatchClear();
     if (mp_mode_ && lan::IsRelay()) lan::RelayLeave();
     else                            lan::Stop();
+    ForgetRoom();
+}
+
+// Everyone who was in the room, their Decks and who was ready. Render lets go of these when it
+// draws without a room, but every way out of the Multiplayer lobby, and of a duel, goes straight
+// to another screen: the next room opened with the last one's players still in their seats.
+void ScreenLAN::ForgetRoom() {
+    net::bot::Stop();
+    g_bot_slot = -1;
+    for (int i = 0; i < 4; ++i) {
+        roster_[i]          = TagSlot{};
+        guest_to_roster_[i] = -1;
+        guest_name_[i][0]   = '\0';
+        slot_deck_valid_[i] = false;
+        slot_main_[i].clear(); slot_extra_[i].clear(); slot_foil_[i].clear();
+    }
+    roster_lobby_ = lobby_init_ = deck_loaded_ = my_ready_ = false;
+    my_slot_ = spec_count_ = 0;
+    peer_name_[0] = '\0';
+    peer_deck_valid_ = false; peer_main_.clear(); peer_extra_.clear(); peer_foil_.clear();
+    mplobby::XReset();
 }
 
 // The room's rules as one protocol line. Three call sites built this by hand
@@ -1233,6 +1255,43 @@ float WaitDots(ImDrawList* dl, ImVec2 left_mid, float r, uint32_t hex) {
                             theme::U32(hex, 0.30f + 0.70f * ph), 12);
     }
     return pitch * 2.0f + r * 2.0f;
+}
+
+// The host's X beside a player: its cross in a faint ring, red under the pointer.
+void KickCross(ImDrawList* dl, ImVec2 p, float sz, bool hot) {
+    const ImVec2 m(p.x + sz * 0.5f, p.y + sz * 0.5f);
+    const float  k = sz * 0.19f, w = sz * 0.07f;
+    const ImU32  c = theme::U32(hot ? theme::HEX_DP_DANGER : theme::HEX_DP_MUTED, 1.0f);
+    if (hot) dl->AddCircleFilled(m, sz * 0.5f, theme::U32(theme::HEX_DP_DANGER, 0.16f), 24);
+    dl->AddCircle(m, sz * 0.5f, theme::U32(hot ? theme::HEX_DP_DANGER : theme::HEX_DP_MUTED, hot ? 0.90f : 0.40f), 24, w * 0.7f);
+    dl->AddLine(ImVec2(m.x - k, m.y - k), ImVec2(m.x + k, m.y + k), c, w);
+    dl->AddLine(ImVec2(m.x + k, m.y - k), ImVec2(m.x - k, m.y + k), c, w);
+}
+// What the X does, on a small crimson plate above it while the pointer is there.
+void KickLabel(ImVec2 p, float sz, float a) {
+    if (a <= 0.01f) return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    ImFont* f = fonts::Body ? fonts::Body : ImGui::GetFont();
+    const float fs = sz * 0.56f, tr = sz * 0.09f, h = sz * 0.98f;
+    const float tw = ui::skin::TrackedTextWidth(f, fs, "KICK", tr), w = tw + sz * 0.90f;
+    const float x = std::floor(p.x + (sz - w) * 0.5f), y = std::floor(p.y - h - sz * (0.14f + 0.12f * a));
+    const ImVec2 q(x, y), r(x + w, y + h);
+    const float rd = sz * 0.12f;
+    dl->AddRectFilled(q, r, theme::U32(theme::HEX_DP_MENU, 0.98f * a), rd);
+    dl->AddRectFilled(q, r, theme::U32(theme::HEX_DP_RED_T, 0.35f * a), rd);
+    dl->AddRect(q, r, theme::U32(theme::HEX_DP_GOLD, 0.75f * a), rd, 0, std::max(1.0f, sz * 0.05f));
+    ui::skin::TrackedText(dl, f, fs, ImVec2(x + (w - tw) * 0.5f, y + (h - fs) * 0.5f),
+                          theme::U32(theme::HEX_DP_INK, a), "KICK", tr);
+}
+// The same as a button. Without `dl` it is only pressed here, and drawn later over the seat.
+bool KickButton(const char* id, ImVec2 p, float sz, ImDrawList* dl, bool* hot = nullptr) {
+    ImGui::SetCursorScreenPos(p);
+    const bool hit = ImGui::InvisibleButton(id, ImVec2(sz, sz)), over = ImGui::IsItemHovered();
+    if (over) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    KickLabel(p, sz, ui::skin::Anim(ImGui::GetItemID() ^ 0x4B49434Bu, over, 12.0f));
+    if (dl) KickCross(dl, p, sz, over);
+    if (hot) *hot = over;
+    return hit;
 }
 } // namespace
 
@@ -1710,6 +1769,7 @@ void ScreenLAN::DevNetDrive(App& app) {
 void ScreenLAN::Render(App& app) {
     // Pump the LAN sockets every frame (discovery replies, accept, connect, etc.)
     lan::Update();
+    if (lan::TakeKicked()) ui::skin::Toast("The host removed you from the room.", true);
     DevNetDrive(app);
 
     lan::State st = lan::GetState();
@@ -1758,11 +1818,13 @@ void ScreenLAN::Render(App& app) {
             // most: a spectator cannot press START, so the player waiting to be
             // started has no idea who they are waiting on.
             spec_host_[spec_count_] = true;
+            spec_slot_[spec_count_] = -1;
             std::snprintf(spec_names_[spec_count_++], 32, "%s", host_.name);
         }
         for (int g = 0; g < 4 && spec_count_ < kMaxSpectators; ++g)
             if (lan::GuestConnected(g) && guest_to_roster_[g] == kSpectator) {
                 spec_host_[spec_count_] = false;
+                spec_slot_[spec_count_] = g;
                 std::snprintf(spec_names_[spec_count_++], 32, "%s",
                               guest_name_[g][0] ? guest_name_[g] : "Guest");
             }
@@ -3165,6 +3227,18 @@ void ScreenLAN::Render(App& app) {
                 if (ctl_hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             }
 
+            // The host's X beside anyone else's seat: out of the room with them. Submitted before
+            // the card, like the pill it stands next to.
+            int kick_slot = -1;
+            if (lan::IsHost() && e.occupied && !mine)
+                for (int g = 0; g < 4; ++g)
+                    if (guest_to_roster_[g] == rs && lan::GuestConnected(g)) kick_slot = g;
+            const float kick_w = kick_slot >= 0 ? S(24.0f) + S(8.0f) : 0.0f;
+            bool kick_hot = false;
+            if (kick_slot >= 0 && KickButton("##kick", ImVec2(cp.x - kick_w, a.y + (seat_h - S(24.0f)) * 0.5f), S(24.0f), nullptr, &kick_hot) &&
+                !app.TransitionActive())
+                lan::KickGuest(kick_slot);
+
             // The medallion, between the seat number and the name. On YOUR seat
             // it is your avatar and it is a control: a click steps to the next
             // emblem. Submitted before the card for the same reason the pill is.
@@ -3190,7 +3264,7 @@ void ScreenLAN::Render(App& app) {
             // The card.
             ImGui::SetCursorScreenPos(a);
             ImGui::InvisibleButton("##card", ImVec2(w, seat_h));
-            const bool card_hot = ImGui::IsItemHovered() && !ctl_hot;
+            const bool card_hot = ImGui::IsItemHovered() && !ctl_hot && !kick_hot;
             const bool card_hit = can_take && !ctl_hit &&
                                   ImGui::IsItemClicked(ImGuiMouseButton_Left);
             if (card_hot && can_take) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -3279,7 +3353,7 @@ void ScreenLAN::Render(App& app) {
                 const float rsz    = S(11.5f);
                 (void)rsz;
                 const float name_y = a.y + (seat_h - nsz) * 0.5f;
-                float avail_name = cp.x - tx - S(12.0f)
+                float avail_name = cp.x - kick_w - tx - S(12.0f)
                                  - (mine   ? ui::skin::DpPillWidth("You")  + S(6.0f) : 0.0f)
                                  - (e.host ? ui::skin::DpPillWidth("Host") + S(6.0f) : 0.0f);
                 // Floored: on an absurdly narrow panel the pills can claim more
@@ -3304,6 +3378,8 @@ void ScreenLAN::Render(App& app) {
                 ui::skin::TrackedText(dl, fb, nsz, ImVec2(tx, a.y + (seat_h - nsz) * 0.5f),
                                       Muted(1.0f), "OPEN SEAT", S(1.3f));
             }
+
+            if (kick_slot >= 0) KickCross(dl, ImVec2(cp.x - kick_w, a.y + (seat_h - S(24.0f)) * 0.5f), S(24.0f), kick_hot);
 
             // The control.
             const ImVec2 cq(cp.x + ctl_w, cp.y + ctl_h);
@@ -3484,8 +3560,9 @@ void ScreenLAN::Render(App& app) {
                         sx += ui::skin::TrackedTextWidth(fb, nsz2, ",", S(0.6f)) + S(8.0f);
                         left = (px + cap_w + avail) - sx;
                     }
+                    const bool  can_kick = lan::IsHost() && !spec_host_[i] && spec_slot_[i] >= 0;
                     const float pill_w = spec_host_[i]
-                                       ? ui::skin::DpPillWidth("Host") + S(8.0f) : 0.0f;
+                                       ? ui::skin::DpPillWidth("Host") + S(8.0f) : can_kick ? S(24.0f) : 0.0f;
                     const float used = ui::skin::FitTextOneLine(
                         dl, fb, nsz2, ImVec2(sx, sy), Ink(0.95f), spec_names_[i],
                         left - pill_w);
@@ -3494,6 +3571,14 @@ void ScreenLAN::Render(App& app) {
                         ui::skin::DpPill(dl, ImVec2(sx, py2), "Host", Gold(1.0f), 0,
                                          theme::U32(theme::HEX_DP_MENU, 1.0f));
                         sx += ui::skin::DpPillWidth("Host") + S(6.0f);
+                    }
+                    if (can_kick) {
+                        ImGui::PushID(i);
+                        if (KickButton("##kickspec", ImVec2(sx - S(5.0f), sy + (nsz2 - S(20.0f)) * 0.5f), S(20.0f), dl) &&
+                            !app.TransitionActive())
+                            lan::KickGuest(spec_slot_[i]);
+                        ImGui::PopID();
+                        sx += S(20.0f);
                     }
                 }
             }

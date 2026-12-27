@@ -3178,6 +3178,16 @@ void App::BeginFrame() {
         g_wheel_pending_y -= oy;
         ImGui::GetIO().AddMouseWheelEvent(ox, oy);
     }
+    // The wheel belongs to whatever is under the pointer, every frame. ImGui marks
+    // it as owned by the window being scrolled until the wheel is still for a
+    // frame, and a fast roll glides without one. It also lets go of that window
+    // when the mouse moves 6 px, and over a block nested in the page (a fold in
+    // Settings) the roll was then refused until the hand paused. An item that has
+    // taken the wheel for itself keeps it.
+    if (wheel_gliding)
+        for (ImGuiKey k : { ImGuiKey_MouseWheelX, ImGuiKey_MouseWheelY })
+            if (const ImGuiID own = ImGui::GetKeyOwner(k); own != ImGuiKeyOwner_NoOwner && ImGui::FindWindowByID(own))
+                ImGui::SetKeyOwner(k, ImGuiKeyOwner_NoOwner);
     ImGui_ImplSDL2_NewFrame();
     { int pw, ph; if (gfx::DevPicture(&pw, &ph)) ImGui::GetIO().DisplaySize = ImVec2((float)pw, (float)ph); }
     DevMouseInject();   // dev shots only: a scripted mouse, after the backend's own

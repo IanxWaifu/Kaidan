@@ -1028,6 +1028,8 @@ void ScreenDeckEditor::StartTestHand(App& app) {
             eo.starting_hand = test_hand_size_;
             eo.no_shuffle    = test_no_shuffle_;
             eo.no_opponent   = test_no_opponent_;
+            // Nothing of an online duel played before this may carry into it.
+            engine::SetNetRole(0);
             engine_ok = engine::StartDuel(eo);
         }
 

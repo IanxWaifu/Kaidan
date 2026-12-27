@@ -268,14 +268,18 @@ void DrawCallback(const ImDrawList*, const ImDrawCmd* cmd) {
 }
 } // namespace
 
-namespace { enum { kNone, kAeternum, kBinghoul, kGeas, kZorga, kAccursed }; }
+namespace {
+enum { kNone, kAeternum, kBinghoul, kGeas, kZorga, kAccursed };
+// How fast they all play. Each one's own times are written at 1.
+constexpr float kPace = 1.12f;
+}
 
 int Named(const char* name) {
     const std::string n = name ? name : "";
     return n == "aeternum" ? kAeternum : n == "binghoul" ? kBinghoul : n == "geas" ? kGeas : n == "zorga" ? kZorga : n == "accursed" ? kAccursed : kNone;
 }
 const char* Picture(int which) { return which == kBinghoul ? vobingo::kPicture : which == kGeas ? geas::kPicture : which == kZorga ? zorga::kPicture : which == kAccursed ? accursed::kPicture : kPicture; }
-float Duration(int which) { return which == kBinghoul ? vobingo::kEnd : which == kGeas ? geas::kEnd : which == kZorga ? zorga::kEnd : which == kAccursed ? accursed::kEnd : kEnd; }
+float Duration(int which) { return (which == kBinghoul ? vobingo::kEnd : which == kGeas ? geas::kEnd : which == kZorga ? zorga::kEnd : which == kAccursed ? accursed::kEnd : kEnd) / kPace; }
 
 void Warm(int which) {
     if (which == kBinghoul) { textures::PreloadUIAsync(vobingo::kPicture); return; }
@@ -299,6 +303,7 @@ int Ready(int which) {
 
 void Draw(int which, ImDrawList* dl, float t, float board_x, float board_y, bool top_down) {
     if (!dl || t < 0.0f || t >= Duration(which) || Ready(which) != 1) return;
+    t *= kPace;
     const int frame = ImGui::GetFrameCount();
     g_veil_frame = frame;
     if (which == kBinghoul) { g_veil = vobingo::Draw(dl, textures::GetUI(vobingo::kPicture), t, board_x, board_y); return; }

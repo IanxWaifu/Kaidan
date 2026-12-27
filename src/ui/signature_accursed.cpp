@@ -15,7 +15,7 @@ constexpr float kOpen = 0.86f;                         // the cloak starts to op
 constexpr float kPlant = 1.02f, kStomp = 1.50f;        // his raised foot comes down, and lands
 constexpr float kToast = 1.30f, kHigh = 2.02f;         // the glass goes up, and is as high as it goes
 constexpr float kGlint = 2.10f;                        // his eyes catch the light, and his head turns
-constexpr float kLeave = 4.10f;                        // he goes
+constexpr float kLeave = 3.43f;                        // he goes
 
 struct V2 { float x, y; };
 struct Tint { float r, g, b; };
@@ -533,7 +533,7 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
         p.sprite(pRound, e, 27, 10, slant, { 1.0f, 0.52f, 0.88f }, 0.95f * burn);
         p.sprite(pRound, e, 12, 5, slant, { 1.0f, 0.94f, 1.0f }, burn);
 // They flare as the cloak comes open, hardest as his head turns, and again while he stands there.
-        constexpr float kFlare[4][3] = { { kOpen + 0.52f, 0.36f, 0.70f }, { kGlint - 0.02f, 0.62f, 1.45f }, { kGlint + 0.80f, 0.44f, 0.95f }, { kGlint + 1.42f, 0.46f, 1.10f } };
+        constexpr float kFlare[4][3] = { { kOpen + 0.52f, 0.36f, 0.70f }, { kGlint - 0.02f, 0.62f, 1.45f }, { kGlint + 0.58f, 0.42f, 0.95f }, { kGlint + 0.98f, 0.44f, 1.10f } };
         for (const auto& fl : kFlare) {
             const float g = cl((t - fl[0] - 0.07f * i) / fl[1]), star = std::sin(kPi * std::pow(g, 0.55f)) * fl[2] * (1.0f - out);
             if (g <= 0.0f || g >= 1.0f) continue;

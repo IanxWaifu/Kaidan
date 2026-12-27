@@ -13,7 +13,7 @@ constexpr float kPi = 3.14159265f;
 constexpr float kReach = 0.62f, kUp = 1.48f;           // the staff comes at us, then up; it is as high as it goes
 constexpr float kFist = 1.16f;                         // his free hand starts to close
 constexpr float kLight = 1.58f;                        // the star lights
-constexpr float kLeave = 3.60f;                        // he goes
+constexpr float kLeave = 2.93f;                        // he goes
 
 struct V2 { float x, y; };
 struct Tint { float r, g, b; };

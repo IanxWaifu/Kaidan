@@ -483,6 +483,7 @@ private:
     // Which of them owns the room. A host who leaves their seat is a
     // spectator and is still the host, and the row says so (round 219).
     bool     spec_host_[kMaxSpectators]     = {};
+    int      spec_slot_[kMaxSpectators]     = { -1, -1, -1, -1, -1 };   // host only: their transport slot
     int      spec_count_ = 0;
     // Host only: each roster slot's deck (collected from DECK messages / own deck).
     // Indexed by roster slot 0..3. valid[i] gates whether slot i sent a real deck.
@@ -540,6 +541,7 @@ private:
     // Back out of the room without necessarily leaving the server. See the
     // definition — LAN and the relay mean different things by "leave".
     void LeaveRoom();
+    void ForgetRoom();             // everyone and everything that belonged to the last room
 
     // ── Between the duels of a match ─────────────────────────────────────────
     //

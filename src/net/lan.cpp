@@ -138,6 +138,9 @@ std::vector<RelayRoom> g_relayRooms;
 uint32_t     g_relayListSerial = 0;
 bool         g_relayGuestLive[kMaxGuests] = {};
 std::string  g_relayGuestName[kMaxGuests];
+bool         g_relayKicked[kMaxGuests] = {};      // kicked, but the server has not said they are gone yet
+bool         g_wasKicked   = false;      // a host kicked us, see TakeKicked
+constexpr const char* kKickedText = "The host removed you from the room.";
 
 double Now() {
     using namespace std::chrono;
@@ -365,7 +368,7 @@ void Stop() {
     g_relayRx.clear(); g_relayTx.clear();
     g_relayRoomId.clear(); g_relaySlot = -1;
     g_relayRooms.clear();
-    for (int i = 0; i < kMaxGuests; ++i) { g_relayGuestLive[i] = false; g_relayGuestName[i].clear(); }
+    for (int i = 0; i < kMaxGuests; ++i) { g_relayGuestLive[i] = g_relayKicked[i] = false; g_relayGuestName[i].clear(); }
 
     g_multiq.clear(); g_multi = false; g_lobbyOpen = true;
     g_searching = false; g_isHost = false;
@@ -549,6 +552,7 @@ void PumpConnected() {
                 std::string line = g_rxbuf.substr(0, pos);
                 if (!line.empty() && line.back() == '\r') line.pop_back();
                 g_rxbuf.erase(0, pos + 1);
+                if (line == "KICK" && !g_isHost) { g_wasKicked = true; PeerGone(kKickedText); return; }
                 if (!line.empty()) g_msgq.push_back(line);
             }
             // Security: a peer that never sends a newline must not grow this
@@ -844,7 +848,16 @@ void SendTo(int slot, const std::string& line) {
 void Broadcast(const std::string& line) {
     // One line to the server, fanned out there — not one send per guest. That
     // matters for the duel relay, where every core message goes to everybody.
-    if (g_relay) { if (g_isHost) RelayQueue("#ALL " + line); return; }
+    if (g_relay) {
+        if (!g_isHost) return;
+        // Someone kicked whose game does not know the word yet is still in the room for the
+        // server: until it goes, the others are written to one by one.
+        bool kicked = false;
+        for (bool k : g_relayKicked) kicked |= k;
+        if (!kicked) { RelayQueue("#ALL " + line); return; }
+        for (int i = 0; i < kMaxGuests; ++i) if (g_relayGuestLive[i]) SendTo(i, line);
+        return;
+    }
     for (int i = 0; i < kMaxGuests; ++i) if (g_guests[i].live) SendTo(i, line);
 }
 bool NextFrom(int& slot, std::string& out) {
@@ -855,10 +868,25 @@ bool NextFrom(int& slot, std::string& out) {
     return true;
 }
 void KickGuest(int slot) {
-    if (slot < 0 || slot >= kMaxGuests || !g_guests[slot].live) return;
+    if (!g_isHost || !GuestConnected(slot)) return;
     SendTo(slot, "KICK");
-    FreeGuest(slot);
+    if (g_relay) {
+        // The server has no word for this: their game leaves on ours, and nothing it says before
+        // that is heard.
+        g_relayGuestLive[slot] = false;
+        g_relayGuestName[slot].clear();
+        g_relayKicked[slot] = true;
+    } else {
+        // Closed gently: with anything of theirs unread, a plain close would throw our line away.
+        const sock_t s = g_guests[slot].sock;
+        char b[1024];
+        ::shutdown(s, 1 /* no more from us */);
+        for (int i = 0; i < 64 && recv(s, b, sizeof(b), 0) > 0; ++i) {}
+        FreeGuest(slot);
+    }
+    g_multiq.emplace_back(slot, std::string("__LEFT__"));       // the notice anyone's leaving gives
 }
+bool TakeKicked() { const bool k = g_wasKicked; g_wasKicked = false; return k; }
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  RELAY TRANSPORT
@@ -922,7 +950,7 @@ void RelayDropped(const char* why) {
     g_relayRx.clear(); g_relayTx.clear();
     g_relayRoomId.clear(); g_relaySlot = -1;
     g_isHost = false;
-    for (int i = 0; i < kMaxGuests; ++i) { g_relayGuestLive[i] = false; g_relayGuestName[i].clear(); }
+    for (int i = 0; i < kMaxGuests; ++i) { g_relayGuestLive[i] = g_relayKicked[i] = false; g_relayGuestName[i].clear(); }
     g_state  = State::Error;
     g_status = why;
 }
@@ -974,7 +1002,7 @@ void RelayHandle(const std::string& line) {
         g_relayRoomId = rest;
         g_isHost  = true;
         g_relaySlot = -1;
-        for (int i = 0; i < kMaxGuests; ++i) { g_relayGuestLive[i] = false; g_relayGuestName[i].clear(); }
+        for (int i = 0; i < kMaxGuests; ++i) { g_relayGuestLive[i] = g_relayKicked[i] = false; g_relayGuestName[i].clear(); }
         g_multiq.clear(); g_msgq.clear();
         g_state  = State::Hosting;
         g_status = "Room " + g_relayRoomId + " open - waiting for players...";
@@ -996,6 +1024,7 @@ void RelayHandle(const std::string& line) {
         const int sl = std::atoi(slot.c_str());
         if (sl < 0 || sl >= kMaxGuests) return;
         g_relayGuestLive[sl] = true;
+        g_relayKicked[sl] = false;
         g_relayGuestName[sl] = RelayField(nick);
         // The same synthetic notice the LAN accept loop posts, so the roster
         // code that seats a joiner cannot tell the two transports apart.
@@ -1004,6 +1033,7 @@ void RelayHandle(const std::string& line) {
     } else if (verb == "#GUEST-") {
         const int sl = std::atoi(rest.c_str());
         if (sl < 0 || sl >= kMaxGuests) return;
+        if (g_relayKicked[sl]) { g_relayKicked[sl] = false; return; }     // said when they were kicked
         g_relayGuestLive[sl] = false;
         g_relayGuestName[sl].clear();
         g_multiq.emplace_back(sl, std::string("__LEFT__"));
@@ -1012,10 +1042,16 @@ void RelayHandle(const std::string& line) {
         std::string slot, body;
         RelayCut(rest, slot, body);
         const int sl = std::atoi(slot.c_str());
-        if (sl < 0 || sl >= kMaxGuests) return;
+        if (sl < 0 || sl >= kMaxGuests || g_relayKicked[sl]) return;
         g_multiq.emplace_back(sl, body);
 
     } else if (verb == "#MSG") {
+        if (rest == "KICK" && !g_isHost) {
+            RelayLeave();
+            g_wasKicked = true;
+            g_status = kKickedText;
+            return;
+        }
         g_msgq.push_back(rest);
 
     } else if (verb == "#ERR") {
@@ -1226,7 +1262,7 @@ void RelayLeave() {
     g_relayRoomId.clear();
     g_relaySlot = -1;
     g_isHost = false;
-    for (int i = 0; i < kMaxGuests; ++i) { g_relayGuestLive[i] = false; g_relayGuestName[i].clear(); }
+    for (int i = 0; i < kMaxGuests; ++i) { g_relayGuestLive[i] = g_relayKicked[i] = false; g_relayGuestName[i].clear(); }
     g_multiq.clear(); g_msgq.clear();
     if (g_relayReady) { g_state = State::Idle; g_status = "Connected to the Kaidan server."; }
     RelayQueueImpl("#LIST");             // the browser wants a fresh listing

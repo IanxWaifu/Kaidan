@@ -6,6 +6,16 @@
 namespace kaidan::ui {
 struct ChangeEntry { const char* version; const char* date; const char* text; };
 static const ChangeEntry kChangelog[] = {
+    { "0.4.4", "Dec 27, 2026",
+      "**Kick button**\n"
+      "- The host of a Multiplayer or LAN room can remove a player or spectator with the X next to their name.\n"
+      "**Cut-In Alpha**\n"
+      "- Cut-ins play a little faster.\n"
+      "**Fixed**\n"
+      "- A new room no longer shows the players from the room you hosted before.\n"
+      "- A player who leaves a room and joins again keeps their name instead of showing as Guest.\n"
+      "- Test Hand always puts you in the first seat, even right after an online duel where you went second.\n"
+      "- Scrolling quickly in Settings no longer stops and starts when the mouse moves.\n" },
     { "0.4.3", "Dec 27, 2026",
       "**Cut-In Alpha**\n"
       "**Fixed**\n"

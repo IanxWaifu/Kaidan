@@ -180,6 +180,8 @@ bool NextFrom(int& slot, std::string& out);
 
 // Host: drop one guest slot (frees it for a new join if the lobby is open).
 void KickGuest(int slot);
+// Guest: true once after the host has done that to us. By then we have left the room.
+bool TakeKicked();
 
 // ── Relay transport (internet play) ──────────────────────────────────────────
 //
