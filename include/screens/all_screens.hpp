@@ -1984,6 +1984,13 @@ private:
     uint32_t xyz_seen_id_ = 0;
     float    xyz_cutin_t_ = -1.0f;
     void RenderXyzCutin(ImDrawList* dl);
+    // A card's own cut-in (ui/signature_fx), as it is activated or Summoned.
+    uint32_t own_seen_id_ = 0;
+    int      own_which_ = 0;
+    bool     own_cutin_on_ = false;
+    float    own_cutin_t_ = 0.0f;       // below 0: the card is still seen to be activated
+    float    own_wait_ = 0.0f;          // spent waiting for its picture
+    void RenderOwnCutin(ImDrawList* dl);
     // One-shot flag: the live cut-ins have been warmed (shaders compiled) for
     // this duel. Reset on duel entry and when summon animations are switched
     // off, so they are warmed again when needed (a no-op once compiled).

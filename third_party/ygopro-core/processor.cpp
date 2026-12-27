@@ -3811,7 +3811,11 @@ bool field::process(Processors::AddChain& arg) {
 			if(peffect->type & EFFECT_TYPE_ACTIVATE)      kd_flags |= 0x01;
 			if(peffect->operation)                        kd_flags |= 0x02;
 			if(kd_ctype & (TYPE_SPELL | TYPE_TRAP))       kd_flags |= 0x04;
+			// Not the card's own effect: copied from another card, given to it by one, or an Xyz Material's.
+			if(peffect->copy_id || peffect->owner != phandler) kd_flags |= 0x08;
 			message->write<uint8_t>(kd_flags);
+			// And which of the card's effects it is: the number in its name in the script.
+			message->write<uint8_t>(peffect->script_line);
 		}
 		for(auto& ch_lim : core.chain_limit)
 			ensure_luaL_stack(luaL_unref, pduel->lua->lua_state, LUA_REGISTRYINDEX, ch_lim.function);

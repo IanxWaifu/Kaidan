@@ -414,6 +414,10 @@
    and its protection stopped it. player = its controller, data = sequence |
    location << 8 | (1 battle, 2 card effect) << 16. Nothing may depend on it. */
 #define HINT_KAIDAN_SAVED 75
+/* Kaidan extension, purely for show: the resolving effect runs this effect of another
+   card itself, with no chain link (Bait Doll). player = that card's controller,
+   data = the effect's description. Nothing may depend on it. */
+#define HINT_KAIDAN_FORCED 76
 
 /* Card Hints */
 #define CHINT_TURN        1

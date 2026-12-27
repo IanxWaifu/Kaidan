@@ -214,6 +214,9 @@
   #ifndef HINT_KAIDAN_SAVED
     #define HINT_KAIDAN_SAVED   75
   #endif
+  #ifndef HINT_KAIDAN_FORCED
+    #define HINT_KAIDAN_FORCED  76
+  #endif
   #ifndef LOCATION_MZONE
     #define LOCATION_MZONE     0x04
   #endif
@@ -875,6 +878,26 @@ uint32_t                    g_link_uid = 0;     // the last one given out; never
 int                         g_chain_solving = 0;       // the link resolving now, 0 = none
 // A card the resolving link turned up, and then the script names it: it has activated that card
 // itself. Naming a card without that (a Continuous effect applying, say) is nothing to show.
+// A card with a cut-in of its own has been activated or is being Summoned: whether it has one for this.
+uint32_t                    g_own_id = 0;
+OwnCutin                    g_own;
+static bool NoteOwnCutin(const signature_fx::Moment& m) {
+    const OwnCutin c = g_holds.own && m.code ? g_holds.own(m) : OwnCutin{};
+    if (!c.which) return false;
+    ++g_own_id;
+    g_own = c;
+    HoldFor(c.wait);
+    ELOG("[engine]     OWN CUT-IN: code=%u kind=%d from=%02X e%u summon=%08X -> cut-in %d\n", m.code, (int)m.kind, m.from, m.line, m.summon, c.which);
+    return true;
+}
+// Which effect of the card is run. The script ties it to the card just after naming it, or just before.
+int64_t                     g_forced_desc = -1;        // said before the card was named; -1 = nothing
+static void NoteForcedDesc(uint64_t desc) {
+    if (!g_chain_solving) return;
+    if (!g_forced.empty() && !g_forced.back().told && g_forced.back().link == g_chain_solving) { g_forced.back().desc = desc; g_forced.back().told = true; }
+    else g_forced_desc = (int64_t)desc;
+    ELOG("[engine]     FORCED EFFECT: desc=%llu (card %llu, text %llu)\n", (unsigned long long)desc, (unsigned long long)(desc >> 20), (unsigned long long)(desc & 0xFFFFF));
+}
 static void NoteTurnedUp(uint32_t code, uint8_t con, uint32_t seq) {
     if (!g_chain_solving) return;
     ChainLink c{};
@@ -890,9 +913,11 @@ static void NoteForced(uint32_t code) {
         const Card* cd = card_db::Find(code);
         c.act_flags = cd && (cd->type_raw & (TYPE_SPELL | TYPE_TRAP)) ? ACT_FLAG_ACTIVATE_EFFECT | ACT_FLAG_HAS_OPERATION | ACT_FLAG_SPELL_TRAP : ACT_FLAG_ACTIVATE_EFFECT;
         c.uid = ++g_link_uid;
+        if (g_forced_desc >= 0) { c.desc = (uint64_t)g_forced_desc; c.told = true; g_forced_desc = -1; }
         g_forced.push_back(c);
         sfx::Play(sfx::Id::Activate);
         HoldFor(g_chain_card_pace ? ChainCardHold(2) : 0.5f);
+        NoteOwnCutin({ code, signature_fx::Moment::Card, 0x08 });
         ELOG("[engine]     FORCED: code=%u by link %d, con%u 08[seq%u]\n", code, c.link, c.controller, c.sequence);
         return;
     }
@@ -2131,6 +2156,7 @@ static void ResetEngineRuntimeState(int start_lp) {
     g_negate_pulses.clear();
     g_ritual_code = 0;
     g_ritual_id   = 0;
+    g_own_id      = 0;
     g_fusion_code = 0;
     g_fusion_id   = 0;
     g_synchro_code = 0;
@@ -3449,6 +3475,8 @@ void TakeCardSaves(std::vector<CardSave>& out) {
     g_card_saves.clear();
 }
 uint32_t RitualCutinId()   { return g_ritual_id; }
+uint32_t OwnCutinId()      { return g_own_id; }
+OwnCutin LastOwnCutin()    { return g_own; }
 uint32_t RitualCutinCode() { return g_ritual_code; }
 uint32_t FusionCutinId()   { return g_fusion_id; }
 uint32_t FusionCutinCode() { return g_fusion_code; }
@@ -5755,6 +5783,8 @@ void Process() {
                     g_summon_flash_con  = (uint8_t)(scon & 1);
                     g_summon_flash_loc  = sloc;
                     g_summon_flash_seq  = sseq;
+                    const uint32_t ntype = pr.remaining() >= 5 ? pr.u32() : 0x10000000u;
+                    NoteOwnCutin({ code, signature_fx::Moment::Summon, pr.remaining() >= 1 ? pr.u8() : (uint8_t)0x02, 0, ntype });
                     g_summon_flash_type = 0;   // Normal/Tribute Summon → default bloom
                     g_summon_flash_id++;
                     g_opp_act_for[1u - ((unsigned)scon & 1u)] = true;   // their summon, your window
@@ -5776,6 +5806,7 @@ void Process() {
                     // Read it only if present, so an unpatched core just yields the
                     // default bloom instead of misreading.
                     uint32_t stype = (pr.remaining() >= 4) ? pr.u32() : 0;
+                    const uint8_t came = (pr.remaining() >= 1) ? pr.u8() : (uint8_t)0;         // where from
                     g_summon_flash_code = code;
                     g_summon_flash_con  = (uint8_t)(scon & 1);
                     g_summon_flash_loc  = sloc;
@@ -5792,7 +5823,8 @@ void Process() {
                     // from the GY) plays NO cut-in — only a genuine Fusion/Synchro/
                     // Ritual/Link Summon does. Each method has its own sheet + counter
                     // that the duel screen watches independently.
-                    switch (g_summon_flash_type) {
+                    // One of the card's own takes its place.
+                    if (!NoteOwnCutin({ code, signature_fx::Moment::Summon, came, 0, stype ? stype : 0x40000000u })) switch (g_summon_flash_type) {
                         case 1: g_fusion_code  = code; g_fusion_id++;
                                 ELOG("[engine]     SPSUMMONING fusion: code=%u (cut-in #%u)\n", code, g_fusion_id);
                                 break;
@@ -6000,6 +6032,8 @@ void Process() {
                         // Kaidan custom: a script asking for a zone animation.
                         // Cosmetic only — see ZONEFX_* in constant.lua.
                         ApplyZoneFXHint(hpl, hdesc);
+                    } else if (htype == HINT_KAIDAN_FORCED) {
+                        NoteForcedDesc(hdesc);
                     } else if (htype == HINT_KAIDAN_SAVED) {
                         if (g_card_saves.size() < 32)
                             g_card_saves.push_back({ (uint8_t)(hpl & 1), (uint8_t)((hdesc >> 8) & 0x7F), (uint32_t)(hdesc & 0xFF), (int)((hdesc >> 16) & 0xFF) });
@@ -6281,6 +6315,7 @@ void Process() {
                     g_flip_seq = pr.u32();
                     (void)pr.u32();               // pos (flip → face-up attack by rule)
                     g_flip_pending = true;
+                    NoteOwnCutin({ flip_code, signature_fx::Moment::Summon, 0x04, 0, 0x20000000u });
                     g_opp_act_for[1u - ((unsigned)g_flip_con & 1u)] = true;
                     ELOG("[engine]     FLIPSUMMONING: con%u %02X[seq%u]\n",
                          g_flip_con, g_flip_loc, g_flip_seq);
@@ -6798,6 +6833,7 @@ void Process() {
                     uint64_t desc = pr.u64();
                     uint32_t link = pr.u32();
                     uint8_t  aflags = (pr.remaining() >= 1) ? pr.u8() : (uint8_t)0;
+                    uint8_t  eline  = (pr.remaining() >= 1) ? pr.u8() : (uint8_t)0;      // which effect of its script: e1 = 1
                     ChainLink cl;
                     cl.code = code; cl.controller = con & 1;
                     cl.location = loc; cl.sequence = seq;
@@ -6809,6 +6845,9 @@ void Process() {
                     NoteSeen(code, con);
                     if (link <= 1) g_resolve_called = false;
                     if (g_chain_card_pace) g_pace_dur = std::max(g_pace_dur, ChainCardHold((int)link));
+                    if (!(aflags & ACT_FLAG_NOT_ITS_OWN))
+                    NoteOwnCutin({ code, (aflags & ACT_FLAG_ACTIVATE_EFFECT) ? signature_fx::Moment::Card : signature_fx::Moment::Effect,
+                                   (uint8_t)(loc & 0x7F), eline });
                     // A Set spell/trap being activated flips face-up. The core may
                     // not send a separate MOVE for the flip, so flip it here so its
                     // art shows instead of the card back while it's on the chain.
@@ -6818,10 +6857,10 @@ void Process() {
                     // only reveal spell/trap-zone cards here, never Monster-Zone ones.
                     if ((loc & 0x7F) == 0x08)
                         duel::EngineFlipFaceUp(con & 1, loc, (int)seq);
-                    ELOG("[engine]     CHAINING: code=%u link=%u loc=%02X seq=%u con=%u aflags=%02X\n",
-                         code, link, loc, seq, con, aflags);
+                    ELOG("[engine]     CHAINING: code=%u link=%u loc=%02X seq=%u con=%u aflags=%02X e%u\n",
+                         code, link, loc, seq, con, aflags, eline);
                 } else if (type == MSG_CHAIN_SOLVING) {
-                    g_chain_solving = (int)pr.u8(); g_turned_up.clear();
+                    g_chain_solving = (int)pr.u8(); g_turned_up.clear(); g_forced_desc = -1;
                     NoteSolving(g_chain_solving);
                     g_ritual_picked = false;
                 } else if (type == MSG_CHAIN_SOLVED) {

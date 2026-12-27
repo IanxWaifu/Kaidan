@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/textures.hpp"
+#include "ui/signature_fx.hpp"
 #include "net/repo_sync.hpp"
 #include "file_scan.hpp"
 
@@ -3432,6 +3433,7 @@ namespace {
 // Find a UI sprite file under assets/ui/ (png/jpg/jpeg/bmp). "cards/one+two" is two of them,
 // cards/two laid over cards/one (see LoadPicture); without the second it is just the first.
 std::string FindUIFile(const char* name) {
+    if (std::strncmp(name, "cut-ins/", 8) == 0) return signature_fx::PictureFile(name);      // comes with the cards
     if (const char* plus = std::strchr(name, '+')) {
         const std::string one(name, plus);
         const std::string under = FindUIFile(one.c_str()), over = FindUIFile((one.substr(0, one.find_last_of('/') + 1) + (plus + 1)).c_str());

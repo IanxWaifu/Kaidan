@@ -292,6 +292,7 @@ enum class CardAnim : int {
     Milled, Activation,
     CounterTrap, FieldMood,
     Search,
+    OwnCutin,
     COUNT
 };
 bool CardAnimOn(CardAnim a);

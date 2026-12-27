@@ -315,7 +315,7 @@ bool ScreenDuel::Arriving() {
     if (arrive_frame_ == now) return arrive_left_ > 0.0f;
     if (arrive_frame_ != now - 1) arrive_left_ = arrive_for_ = 0.0f;
     arrive_frame_ = now;
-    bool on = ritual_cutin_t_ >= 0.0f || fusion_cutin_t_ >= 0.0f || synchro_cutin_t_ >= 0.0f || link_cutin_t_ >= 0.0f || xyz_cutin_t_ >= 0.0f || dfx::ArrivalOn();
+    bool on = ritual_cutin_t_ >= 0.0f || fusion_cutin_t_ >= 0.0f || synchro_cutin_t_ >= 0.0f || link_cutin_t_ >= 0.0f || xyz_cutin_t_ >= 0.0f || own_cutin_on_ || dfx::ArrivalOn();
     for (const MoveAnim& m : move_anims_) on |= m.dst_loc == 0x04 && !m.ghost && !m.under && m.t < m.dur;
     const float dt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
     arrive_for_ = on ? arrive_for_ + dt : 0.0f;

@@ -201,6 +201,12 @@ add_executable(kaidan-client WIN32
     src/ui/textures.cpp
     src/ui/menu_bg.cpp
     src/ui/cutin_fx.cpp
+    src/ui/signature_fx.cpp
+    src/ui/signature_vobingo.cpp
+    src/ui/signature_geas.cpp
+    src/ui/signature_zorga.cpp
+    src/ui/signature_accursed.cpp
+    src/ui/signature_rules.cpp
     src/ui/skin.cpp
     src/ui/rps.cpp
     src/ui/rps_clash.cpp
@@ -240,7 +246,7 @@ endif()
 # DirectX 11 and Vulkan renderers (see NATIVE_RENDERER.md).
 option(KAIDAN_REQUIRE_VULKAN "Fail to configure if the Vulkan renderer cannot be built" OFF)
 if(WIN32)
-    target_sources(kaidan-client PRIVATE src/native/gpu.cpp src/native/d3d11_device.cpp src/native/vulkan_device.cpp src/native/backdrop_d3d11.cpp src/native/backdrop_vulkan.cpp src/native/cutin_d3d11.cpp src/native/cutin_vulkan.cpp src/native/video_d3d11.cpp src/native/video_vulkan.cpp ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp)
+    target_sources(kaidan-client PRIVATE src/native/gpu.cpp src/native/d3d11_device.cpp src/native/vulkan_device.cpp src/native/backdrop_d3d11.cpp src/native/backdrop_vulkan.cpp src/native/cutin_d3d11.cpp src/native/cutin_vulkan.cpp src/native/signature_d3d11.cpp src/native/signature_vulkan.cpp src/native/video_d3d11.cpp src/native/video_vulkan.cpp ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp)
     target_link_libraries(kaidan-client PRIVATE d3d11 dxgi d3dcompiler)
     # Vulkan when the Vulkan headers and volk are present (vcpkg's
     # vulkan-headers and volk, the SDK, or extracted sources under deps/ —

@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <algorithm> //std::any_of, std::max
+#include <cstdlib> //std::atoi
+#include <cstring> //std::strlen
 #include <iterator> //std::distance
 #include <set>
 #include "card.h"
@@ -1122,9 +1124,43 @@ LUA_FUNCTION(CheckActivateEffect) {
 	}
 	return 0;
 }
+// Kaidan: the number at the end of the name the card's script holds the effect at stack index 2
+// under: 1 for e1. Read from the nearest function on the call stack that is in a card's own script
+// (cNNN.lua): the shared scripts wrap RegisterEffect, and an e1 of theirs is not the card's.
+// 0 = it has no such name there.
+static uint8_t script_line_of(lua_State* L) {
+	lua_Debug ar;
+	for(int level = 1; ; ++level) {
+		if(level > 12 || !lua_getstack(L, level, &ar) || !lua_getinfo(L, "S", &ar))
+			return 0;
+		const char* file = ar.source;
+		for(const char* p = file; *p; ++p) {
+			if(*p == '/' || *p == '\\' || *p == '@' || *p == '=')
+				file = p + 1;
+		}
+		if(file[0] == 'c' && file[1] >= '0' && file[1] <= '9')
+			break;
+	}
+	int found = 0;
+	for(int n = 1; const char* name = lua_getlocal(L, &ar, n); ++n) {
+		if(lua_rawequal(L, -1, 2)) {
+			const char* p = name + std::strlen(name);
+			while(p > name && p[-1] >= '0' && p[-1] <= '9')
+				--p;
+			// Temporaries are called "(temporary)" and the like: no digits at the end.
+			const int num = (p > name && *p) ? std::atoi(p) : 0;
+			if(num > 0 && num <= 255)
+				found = num;
+		}
+		lua_pop(L, 1);
+	}
+	return static_cast<uint8_t>(found);
+}
 LUA_FUNCTION(RegisterEffect) {
 	check_param_count(L, 2);
 	auto peffect = lua_get<effect*, true>(L, 2);
+	if(self->get_status(STATUS_INITIALIZING))
+		peffect->script_line = script_line_of(L);
 	bool forced = lua_get<bool, false>(L, 3);
 	if(peffect->owner == pduel->game_field->temp_card)
 		return 0;
@@ -1284,6 +1320,16 @@ LUA_FUNCTION(CreateEffectRelation) {
 	check_param_count(L, 2);
 	auto peffect = lua_get<effect*, true>(L, 2);
 	self->create_relation(peffect);
+	// Kaidan: a card tied to its own effect while another card's effect is applying is being
+	// activated by that one. Says which of its effects it is; the players' screens want the text.
+	const auto& core = pduel->game_field->core;
+	if(core.chain_solving && core.reason_effect && peffect != core.reason_effect && peffect->get_handler() == self
+	   && core.reason_effect->get_handler() != self && self->current.location == LOCATION_SZONE) {
+		auto message = pduel->new_message(MSG_HINT);
+		message->write<uint8_t>(HINT_KAIDAN_FORCED);
+		message->write<uint8_t>(self->current.controler);
+		message->write<uint64_t>(peffect->description);
+	}
 	return 0;
 }
 LUA_FUNCTION(ReleaseEffectRelation) {

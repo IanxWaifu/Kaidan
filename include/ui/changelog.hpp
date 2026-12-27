@@ -6,6 +6,10 @@
 namespace kaidan::ui {
 struct ChangeEntry { const char* version; const char* date; const char* text; };
 static const ChangeEntry kChangelog[] = {
+    { "0.4.3", "Dec 27, 2026",
+      "**Cut-In Alpha**\n"
+      "**Fixed**\n"
+      "- When a card forces another card to activate, the text lit up in the card preview is now the effect that is really used. Before, it could be the wrong one.\n" },
     { "0.4.2", "Dec 26, 2026",
       "**Adding cards from the Deck**\n"
       "- A card added from the Deck now slides out of it toward its player, turns over and goes to the hand. Several go one after another. You can turn it off in Settings, under Card Animations (**Added from the Deck**).\n"

@@ -10,6 +10,7 @@
 #include "ui/textures.hpp"
 #include "ui/menu_bg.hpp"
 #include "ui/cutin_fx.hpp"
+#include "ui/signature_fx.hpp"
 #include "ui/card_editor.hpp"
 #include "ui/editor_window.hpp"
 #include "ui/crop_window.hpp"
@@ -863,6 +864,7 @@ bool App::Init() {
     // First, finish any repository delete Windows refused last time (a file was
     // open): nothing has opened anything under repositories/ yet.
     net::repo_sync::RetryPendingDeletes();
+    signature_fx::LoadRules();
     std::thread db_loader([] {
         const uint32_t t0 = SDL_GetTicks();
         try {
@@ -2741,6 +2743,7 @@ void App::Run() {
     editor_window::Shutdown();   // ...then the editor window/context
     menu_bg::Shutdown();         // its GL objects, while the context is still current
     cutin_fx::Shutdown();        // likewise
+    signature_fx::Shutdown();
     textures::Shutdown();
     // Joins the connection-probe thread. A detached socket thread outliving main
     // is how a clean exit turns into a hang or a crash on Winsock teardown; a

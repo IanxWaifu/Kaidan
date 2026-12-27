@@ -2417,6 +2417,8 @@ bool field::process(Processors::SummonRule& arg) {
 		auto message = pduel->new_message(MSG_SUMMONING);
 		message->write<uint32_t>(target->data.code);
 		message->write(target->get_info_location());
+		message->write<uint32_t>(target->summon.type);   // Kaidan: these two
+		message->write<uint8_t>(target->summon.location);
 		if(is_flag(DUEL_CANNOT_SUMMON_OATH_OLD)) {
 			++core.summon_state_count[sumplayer];
 			++core.normalsummon_state_count[sumplayer];
@@ -3413,6 +3415,7 @@ bool field::process(Processors::SpSummonRule& arg) {
 		}
 		message->write(target->get_info_location());
 		message->write<uint32_t>(target->summon.type);
+		message->write<uint8_t>(target->summon.location);   // Kaidan
 		return FALSE;
 	}
 	case 6: {
@@ -3667,6 +3670,7 @@ bool field::process(Processors::SpSummonRule& arg) {
 		}
 		message->write(pcard->get_info_location());
 		message->write<uint32_t>(pcard->summon.type);
+		message->write<uint8_t>(pcard->summon.location);   // Kaidan
 		set_control(pcard, pcard->current.controler, 0, 0);
 		pcard->set_status(STATUS_SPSUMMON_STEP, TRUE);
 		if(pgroup->it != pgroup->container.end())
@@ -3933,6 +3937,7 @@ bool field::process(Processors::SpSummonStep& arg) {
 		}
 		message->write(target->get_info_location());
 		message->write<uint32_t>(target->summon.type);
+		message->write<uint8_t>(target->summon.location);   // Kaidan
 		return FALSE;
 	}
 	case 3: {

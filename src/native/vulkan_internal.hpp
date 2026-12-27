@@ -15,6 +15,7 @@
 
 namespace kaidan::gpu::vk {
 VkDevice DeviceHandle();            // null when native Vulkan is not active
+VkFormat MainFormat();              // what the main window's pass draws to
 VkRenderPass MainRenderPass();      // the main window's: pipelines drawn in ImGui callbacks
 // Host-visible buffer, filled from `data` when given; `map` keeps it mapped.
 bool HostBuffer(VkDeviceSize size, VkBufferUsageFlags usage, const void* data,

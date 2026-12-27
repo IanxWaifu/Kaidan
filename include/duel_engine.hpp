@@ -14,6 +14,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 #include <cstdint>
 #include "boards.hpp"
+#include "ui/signature_fx.hpp"
 #include <string>
 #include <vector>
 #include <deque>
@@ -440,9 +441,11 @@ uint8_t   AttackStage();
 bool      AttackWaits();
 // The AttackAnimId() of the last attack that was negated (MSG_ATTACK_DISABLED), 0 = none.
 uint32_t  AttackStoppedId();
+// A card's own cut-in: which one (0 = none), how long the card is seen first, and how long the duel waits in all.
+struct OwnCutin { int which = 0; float lead = 0, wait = 0; };
 // How long the duel holds for these animations, in seconds (0 = no longer than usual):
 // an attacker thrown back, a change of control, an equip, a change of battle position.
-struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; float blow = 0; bool set_first = false; float show = 0; float mill = 0; float unset = 0; float home = 0; float find = 0; };      // together: cards one effect destroys go at once; set_first: see AttackWaits; show: multiplies RevealTime and kConfirmTime (0 = no wait)
+struct AnimHolds { float stop = 0, control = 0, equip = 0, turn = 0, flip = 0, revive = 0, rift = 0, life = 0; bool together = false; float blow = 0; bool set_first = false; float show = 0; float mill = 0; float unset = 0; float home = 0; float find = 0; OwnCutin (*own)(const signature_fx::Moment&) = nullptr; };      // together: cards one effect destroys go at once; set_first: see AttackWaits; show: multiplies RevealTime and kConfirmTime (0 = no wait)
 void      SetAnimHolds(const AnimHolds& h);
 // Is this message buffer nothing but cards that go together as one event? 1: on the field and
 // destroyed by an effect. 2: sent off a Deck or Extra Deck to a pile. 3: back to a hand. 4: back into a Deck.
@@ -684,6 +687,7 @@ enum : uint8_t {
     ACT_FLAG_ACTIVATE_EFFECT = 0x01,
     ACT_FLAG_HAS_OPERATION   = 0x02,
     ACT_FLAG_SPELL_TRAP      = 0x04,
+    ACT_FLAG_NOT_ITS_OWN     = 0x08,      // copied from another card, given to it by one, or an Xyz Material's
 };
 
 struct ChainLink {
@@ -700,6 +704,7 @@ struct ChainLink {
     bool     negated   = false;  // its activation or effect was negated
     uint32_t uid       = 0;      // no two activations share one; link numbers start over with every chain
     bool     forced    = false;  // see ForcedActivations
+    bool     told      = false;  // forced: the core has said which effect it is (desc)
 };
 
 // All cards currently on the chain (empty when no chain is building/resolving).
@@ -773,6 +778,9 @@ bool HeldFromEffects(uint32_t kact);         // ... this face-up card's effects 
 // nothing.
 uint32_t RitualCutinId();
 uint32_t RitualCutinCode();
+// Counts the activations and Summons that have a cut-in of the card's own (AnimHolds::own says so), and the last one.
+uint32_t OwnCutinId();
+OwnCutin LastOwnCutin();
 uint32_t FusionCutinId();
 uint32_t FusionCutinCode();
 uint32_t SynchroCutinId();

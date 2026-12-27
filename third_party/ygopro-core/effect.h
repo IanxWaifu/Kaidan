@@ -61,6 +61,8 @@ public:
 	card* active_handler{};
 	uint64_t description{};
 	std::vector<lua_Integer> label;
+	// Kaidan: the number in the name the card's script registered it under (e1 = 1), 0 = none.
+	uint8_t script_line{};
 
 	explicit effect(duel* pd) : lua_obj_helper(pd) {}
 

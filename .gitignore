@@ -17,11 +17,12 @@
 .git-upstream/
 # Build workflow for GitHub
 !/.github/
-# Only the two files the build itself needs from assets/ (icon + version info).
+# From assets/ only what the build itself needs (icon + version info) and the example of a cut-in list.
 !/assets/
 /assets/*
 !/assets/kaidan.rc
 !/assets/kaidan.ico
+!/assets/cutins_example.cfg
 # WindBot's own build output (the built bot is copied to bin/windbot).
 third_party/windbot/bin/
 third_party/windbot/obj/

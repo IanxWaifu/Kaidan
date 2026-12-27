@@ -657,7 +657,16 @@ static void SaveManifest(const std::string& folder,
     for (auto& e : entries) f << e.first << "|" << e.second << "\n";
 }
 
+// "cut-ins/anything.cfg" at the top of the repository: which of its cards have a
+// cut-in (ui/signature_rules.cpp). No other .cfg is any business of ours.
+static bool IsCutInFile(const std::string& path) {
+    const std::string p = LowerStr(path);
+    return p.size() > 12 && p.compare(0, 8, "cut-ins/") == 0 && p.find('/', 8) == std::string::npos &&
+           p.compare(p.size() - 4, 4, ".cfg") == 0;
+}
+
 static bool ShouldTrack(const std::string& path) {
+    if (IsCutInFile(path)) return true;
     auto ends_with = [&](const char* suf) {
         size_t n = std::strlen(suf);
         return path.size() >= n && path.compare(path.size() - n, n, suf) == 0;
@@ -837,6 +846,18 @@ static SyncStats SyncOne(const RepoConfig& rc, size_t max_workers) {
         else {
             if (!it.old_sha.empty()) newManifest.emplace_back(it.te->path, it.old_sha);
             ++st.failed;
+        }
+    }
+    // A list of cut-ins the repository no longer has would go on counting for good, so it
+    // goes from here too. Only one that came from the repository, and only when GitHub
+    // sent the whole file list.
+    if (body.find("\"truncated\":true") == std::string::npos && body.find("\"truncated\": true") == std::string::npos) {
+        for (const auto& [rel, sha] : on_disk) {
+            if (!IsCutInFile(rel) || !SafeRelPath(rel)) continue;
+            if (std::any_of(items.begin(), items.end(), [&](const Item& it) { return LowerStr(it.te->path) == LowerStr(rel); })) continue;
+            std::error_code ec;
+            fs::remove(fs::path("repositories") / rc.folder / rel, ec);
+            if (ec) newManifest.emplace_back(rel, sha);      // in use: the next sync tries again
         }
     }
     SaveManifest(rc.folder, newManifest);

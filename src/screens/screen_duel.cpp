@@ -13,6 +13,7 @@
 #include "ui/gold_glyph.hpp"
 #include "ui/menu_bg.hpp"
 #include "ui/cutin_fx.hpp"
+#include "ui/signature_fx.hpp"
 #include "ui/skin.hpp"
 #include "ui/host_dialog.hpp"
 #include "ui/settings_overlay.hpp"
@@ -2542,6 +2543,8 @@ void ScreenDuel::PreloadDuelAssets() {
 void ScreenDuel::OnExit() {
     sfx::StopLoop(sfx::Id::SelectShineLoop);   // a material pick left mid-way
     cutin_fx::Idle(true);          // the live cut-ins' offscreen target
+    signature_fx::Release();
+    own_cutin_on_ = false;
     textures::ReleaseUI("fx/hit_splat_spritesheet");
     for (const char* s : { "fx/toss_", "fx/astral_sky", "fx/mist", "fx/fracture", "fx/attack_spear", "fx/resolve_letters" })
         textures::ReleaseUIPrefix(s);
@@ -2601,6 +2604,7 @@ void ScreenDuel::SnapToCurrentDuel() {
     confirm_flips_.clear(); confirm_seen_id_ = engine::ConfirmRevealSerial();
     g_top_turn[0] = g_top_turn[1] = TopTurn{};
     ritual_cutin_t_ = -1.0f; ritual_seen_id_ = engine::RitualCutinId();
+    own_cutin_on_ = false; own_seen_id_ = engine::OwnCutinId();
     fusion_cutin_t_ = -1.0f; fusion_seen_id_ = engine::FusionCutinId();
     synchro_cutin_t_ = -1.0f; synchro_seen_id_ = engine::SynchroCutinId();
     link_cutin_t_ = -1.0f; link_seen_id_ = engine::LinkCutinId();
@@ -3637,6 +3641,13 @@ static void DevFxLive(duel::State& st) {
     }
 }
 
+static constexpr float kOwnCutinLead = 0.45f;        // a card is seen to be activated before its own cut-in starts
+static engine::OwnCutin OwnCutinFor(const signature_fx::Moment& m) {
+    const int which = signature_fx::For(m);
+    if (!which) return {};
+    const float lead = m.kind == signature_fx::Moment::Summon ? 0.0f : kOwnCutinLead;
+    return { which, lead, lead + signature_fx::Duration(which) };
+}
 static constexpr float kXyzCutinClear = 1.78f;       // how far into the Xyz cut-in it falls in on itself, off the field
 // A piercing attack on a Set monster, strong enough to end the duel if there is little behind it.
 static bool MayKillSet() {
@@ -3662,7 +3673,8 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
                                // The damage comes with the blow, not after it; one that has to go through a monster first gets there later.
                                !atk_swing_on_ ? 0.0f : MayKillSet() || (g_kill && g_through) ? kKillWait - 0.09f : g_kill ? kKillWait - 0.19f : 0.0f, true, 1.0f / sp, hold(settings::CardAnim::Milled, 1.0f / sp),
                                hold(settings::CardAnim::FlipUp, kUnsetDur * dfx::kFlipLand / sp),
-                               hold(settings::CardAnim::ReturnHome, 0.40f / sp), hold(settings::CardAnim::Search, (kFindOut + kFindGo * 0.92f) / sp) });       // its effect starts as it touches down
+                               hold(settings::CardAnim::ReturnHome, 0.40f / sp), hold(settings::CardAnim::Search, (kFindOut + kFindGo * 0.92f) / sp),
+                               settings::CardAnimOn(settings::CardAnim::OwnCutin) ? &OwnCutinFor : nullptr });       // its effect starts as it touches down
     }
     UpdateAttackSwing();
     // Roll the hand-card blocker: this frame starts collecting, and every zone
@@ -3694,6 +3706,7 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         uint64_t ep = engine::DuelEpoch();
         if (ep != render_epoch_) {
             render_epoch_ = ep;
+            if (!g_rp_seek_snap) signature_fx::LoadRules();
             SnapToCurrentDuel();
             // A NEW duel (not a replay rebuilding the same one): the read-only
             // pile peek pointed at the old board, and a chain ring still fading
@@ -15869,6 +15882,7 @@ void ScreenDuel::Render(App& app) {
             summon_bloom_t_        = -1.0f;
             summon_particles_.clear();
             ritual_seen_id_  = engine::RitualCutinId();
+            own_seen_id_     = engine::OwnCutinId(); own_cutin_on_ = false;
             fusion_seen_id_  = engine::FusionCutinId();
             synchro_seen_id_ = engine::SynchroCutinId();
             link_seen_id_    = engine::LinkCutinId();
@@ -17052,6 +17066,8 @@ void ScreenDuel::Render(App& app) {
                cut_synchro = settings::CardAnimOn(CA::Synchro), cut_xyz = settings::CardAnimOn(CA::Xyz),
                cut_link = settings::CardAnimOn(CA::Link);
     // One switched off mid-duel stops there and then, if it was playing.
+    const bool cut_own = settings::CardAnimOn(CA::OwnCutin);
+    if (!cut_own) own_cutin_on_ = false;
     if (!cut_ritual)  ritual_cutin_t_  = -1.0f;
     if (!cut_fusion)  fusion_cutin_t_  = -1.0f;
     if (!cut_synchro) synchro_cutin_t_ = -1.0f;
@@ -17094,6 +17110,7 @@ void ScreenDuel::Render(App& app) {
                 if (t & TYPE_MANIFEST) want_manifest_ = true;
                 if (!want_throw) for (const char* s : { "coin", "dice", "six-sided", "Dice", "Coin" })
                     if (c->desc.find(s) != std::string::npos) { want_throw = true; break; }
+                if (cut_own) signature_fx::WarmFor(id);
                 if (t & TYPE_RITUAL)  want_ritual  = true;
                 if (t & TYPE_FUSION)  want_fusion  = true;
                 if (t & TYPE_SYNCHRO) want_synchro = true;
@@ -17159,7 +17176,14 @@ void ScreenDuel::Render(App& app) {
             }
         }
     }
-    // Dev: KAIDAN_DEV_FIRE_CUTIN="kind,seconds" starts that cut-in (ritual,
+    {
+        const uint32_t oid = engine::OwnCutinId();
+        if (oid != own_seen_id_) {
+            own_seen_id_ = oid;
+            if (oid != 0 && cut_own) { const engine::OwnCutin c = engine::LastOwnCutin(); signature_fx::Warm(own_which_ = c.which); own_cutin_on_ = true; own_cutin_t_ = -c.lead; own_wait_ = 0.0f; }
+        }
+    }
+    // Dev: KAIDAN_DEV_FIRE_CUTIN="kind,seconds" starts that cut-in (aeternum, binghoul, ritual,
     // fusion, synchro, link, xyz) once, at that many seconds of app time.
     {
         static const char* s_fire = std::getenv("KAIDAN_DEV_FIRE_CUTIN");
@@ -17175,6 +17199,7 @@ void ScreenDuel::Render(App& app) {
                     s_fired = nextEffect == 5;
                 } else s_fired = true;
                 cutin_fx::Warm();
+                if (const int own = signature_fx::Named(k.c_str())) { signature_fx::Warm(own_which_ = own); own_cutin_on_ = true; own_cutin_t_ = own_wait_ = 0.0f; }
                 if (k == "ritual")  ritual_cutin_t_ = 0.0f;
                 if (k == "fusion")  fusion_cutin_t_ = 0.0f;
                 if (k == "xyz")     xyz_cutin_t_ = 0.0f;
@@ -17212,6 +17237,7 @@ void ScreenDuel::Render(App& app) {
     tick_cutin(synchro_cutin_t_, &ScreenDuel::RenderSynchroCutin);
     tick_cutin(link_cutin_t_,    &ScreenDuel::RenderLinkCutin);
     tick_cutin(xyz_cutin_t_,     &ScreenDuel::RenderXyzCutin);
+    RenderOwnCutin(dl);
     // Free the live cut-ins' offscreen target a second after the last one.
     if (ritual_cutin_t_ < 0.0f && fusion_cutin_t_ < 0.0f && synchro_cutin_t_ < 0.0f && link_cutin_t_ < 0.0f && xyz_cutin_t_ < 0.0f)
         cutin_fx::Idle();

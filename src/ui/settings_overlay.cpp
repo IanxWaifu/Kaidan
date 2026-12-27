@@ -14,6 +14,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/settings_overlay.hpp"
+#include "ui/signature_fx.hpp"
 #include "ui/card_edge.hpp"
 #include "ui/theme.hpp"
 #include "duel_engine.hpp"
@@ -1140,6 +1141,10 @@ void Render(App& app, bool in_duel) {
                                                theme::U32(theme::HEX_GOLD), g_tab_hot);
     const char* top = "KAI / DAN";
     const char* bot = "SETTINGS";
+    // While a card's own cut-in darkens the duel the tab goes dark with it, unless it is being used.
+    const float shown = 1.0f - signature_fx::Veil() * (g_open ? 0.0f : 1.0f - g_tab_hot);
+    auto lit = [shown](ImU32 c) { return (c & ~IM_COL32_A_MASK) | ((ImU32)((c >> IM_COL32_A_SHIFT) * shown) << IM_COL32_A_SHIFT); };
+    top_col = lit(top_col); bot_col = lit(bot_col);
     ImVec2 ts = ImGui::CalcTextSize(top);
     ImVec2 bs = ImGui::CalcTextSize(bot);
     float cx = tab_x + tab_w * 0.5f;
@@ -1148,7 +1153,7 @@ void Render(App& app, bool in_duel) {
     float bar_y = tab_h * 0.5f + S(2.0f);
     float bar_hw = (ts.x > bs.x ? ts.x : bs.x) * 0.5f + S(4.0f);
     fg->AddLine(ImVec2(cx - bar_hw, bar_y), ImVec2(cx + bar_hw, bar_y),
-                theme::U32(theme::HEX_BORDER_LIT), 1.0f);
+                lit(theme::U32(theme::HEX_BORDER_LIT)), 1.0f);
     // A gold underline that grows out from the centre as the tab lights up.
     if (g_tab_hot > 0.01f)
         fg->AddLine(ImVec2(cx - bar_hw * g_tab_hot, bar_y), ImVec2(cx + bar_hw * g_tab_hot, bar_y),
@@ -3345,6 +3350,7 @@ void Render(App& app, bool in_duel) {
             { CardAnim::Manifest,       nullptr,             "Manifest Monsters",      "The monster rises out of mist in its zone" },
             { CardAnim::Astral,         nullptr,             "Astral Summon",          "Astral Monsters that connect turn to night sky" },
             { CardAnim::RankUp,         nullptr,             "Rank-Up",                "Light climbs the old Xyz Monster's materials and forges the new one" },
+            { CardAnim::OwnCutin,       nullptr,             "Card Cut-ins",           "A few cards have a cut-in of their own as they are activated" },
             { CardAnim::Revive,        nullptr,             "From the Graveyard",      "The pile opens and the card climbs out of the grave" },
             { CardAnim::Unbanish,      nullptr,             "Back from Banishment",    "The rift opens again and lets the card out" },
             { CardAnim::ToGrave,       "Leaving the field", "Sent to the Graveyard",   "The card dims and is carried to the pile" },

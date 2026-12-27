@@ -16,6 +16,7 @@
 #include "screens/all_screens.hpp"
 #include "ui/theme.hpp"
 #include "ui/cutin_fx.hpp"
+#include "ui/signature_fx.hpp"
 #include "ui/settings_overlay.hpp"
 
 #include "duel_engine.hpp"
@@ -120,6 +121,22 @@ void ScreenDuel::RenderXyzCutin(ImDrawList* dl) {
     if (DrawLiveCutin(dl, cutin_fx::Kind::Xyz, xyz_cutin_t_, 0.50f, 0.50f, 400.0f / 640.0f, 1.60f,
                       board_cx_, board_cy_, matart_h_, board_l_, board_r_))
         xyz_cutin_t_ = -1.0f;
+}
+
+// ── A card's own cut-in ─────────────────────────────────────────────────────
+// It starts once its picture is in memory, which it is long before if the card
+// was in a Deck seen at the start; one that is still not there after a second
+// and a half is let go rather than played over the next move.
+void ScreenDuel::RenderOwnCutin(ImDrawList* dl) {
+    if (!own_cutin_on_) return;
+    const float dt = ImGui::GetIO().DeltaTime;
+    const int ready = signature_fx::Ready(own_which_);
+    if (own_cutin_t_ < 0.0f || ready == 1) own_cutin_t_ += dt;
+    else own_wait_ += dt;
+    if (ready < 0 || own_wait_ > 1.5f || own_cutin_t_ >= signature_fx::Duration(own_which_)) { own_cutin_on_ = false; return; }
+    // Above every panel, so the whole duel darkens alike; under the settings if they are open.
+    if (!settings::IsOpen()) dl = ImGui::GetForegroundDrawList();
+    if (own_cutin_t_ >= 0.0f) signature_fx::Draw(own_which_, dl, own_cutin_t_, board_cx_, board_cy_, !settings::Is3DPerspective());
 }
 
 } // namespace kaidan

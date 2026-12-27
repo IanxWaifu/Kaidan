@@ -1939,9 +1939,11 @@ void FuzzyExpandToSentence(const std::string& s, int& a, int& b) {
 // Leading bullets and whitespace are skipped before the span starts, so a
 // description authored as "● Do the thing." lights "Do the thing." and not the
 // marker glyph in front of it.
-bool FuzzyFirstSentence(const std::string& s, int& out_a, int& out_b) {
+//
+// An opening sentence that only says when the card may be activated ("... you can activate it
+// the turn it was Set.") is passed over: it is not what the activation does.
+bool FuzzyFirstSentence(const std::string& s, int& out_a, int& out_b, size_t i = 0) {
     out_a = out_b = -1;
-    size_t i = 0;
     while (i < s.size()) {
         const unsigned char ch = (unsigned char)s[i];
         if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') { ++i; continue; }
@@ -1963,6 +1965,10 @@ bool FuzzyFirstSentence(const std::string& s, int& out_a, int& out_b) {
     size_t lo = i;
     FuzzyTrimSpan(s, lo, hi);
     if (hi <= lo) return false;
+    const std::string line = s.substr(lo, hi - lo);
+    auto has = [&](const char* w) { return line.find(w) != std::string::npos; };
+    if ((has("activate it") || has("activate this card")) && (has("turn it was Set") || has("from your hand")) &&
+        FuzzyFirstSentence(s, out_a, out_b, hi)) return true;
     out_a = (int)lo;
     out_b = (int)hi;
     return true;
@@ -2547,6 +2553,10 @@ void ScreenDuel::RenderInfoPanel(float x, float y, float w, float h) {
             if (hl_a < 0) {
                 std::string fz = strings::GetHighlight(sp->desc);
                 if (fz.empty()) fz = strings::GetDescRaw(sp->desc);
+                // Text of another card's (an effect given to this one) is not in here to be found,
+                // and the nearest sentence to it would be a wrong one.
+                const Card* whose = card_db::Find((uint32_t)(sp->desc >> 20));
+                if (whose && whose->name != c->name) fz.clear();
                 if (!fz.empty()) {
                     int fa = -1, fb = -1;
                     if (FuzzySentenceSpanMemo(c->desc, fz, fa, fb)) {
