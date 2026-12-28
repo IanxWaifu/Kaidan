@@ -9,6 +9,15 @@
 #include "signature_geas.hpp"
 #include "signature_zorga.hpp"
 #include "signature_accursed.hpp"
+#include "signature_velitrus.hpp"
+#include "signature_angramalog.hpp"
+#include "signature_hotaru.hpp"
+#include "signature_tenshin.hpp"
+#include "signature_amakagami.hpp"
+#include "signature_malbriva.hpp"
+#include "signature_plagrixva.hpp"
+#include "signature_belial.hpp"
+#include "signature_astaroth.hpp"
 #include "signature_vobingo.hpp"
 
 #include "imgui.h"
@@ -269,23 +278,32 @@ void DrawCallback(const ImDrawList*, const ImDrawCmd* cmd) {
 } // namespace
 
 namespace {
-enum { kNone, kAeternum, kBinghoul, kGeas, kZorga, kAccursed };
+enum { kNone, kAeternum, kBinghoul, kGeas, kZorga, kAccursed, kVelitrus, kAngramalog, kHotaru, kTenshin, kAmakagami, kMalbriva, kPlagrixva, kBelial, kAstaroth };
 // How fast they all play. Each one's own times are written at 1.
 constexpr float kPace = 1.12f;
 }
 
 int Named(const char* name) {
     const std::string n = name ? name : "";
-    return n == "aeternum" ? kAeternum : n == "binghoul" ? kBinghoul : n == "geas" ? kGeas : n == "zorga" ? kZorga : n == "accursed" ? kAccursed : kNone;
+    return n == "aeternum" ? kAeternum : n == "binghoul" ? kBinghoul : n == "geas" ? kGeas : n == "zorga" ? kZorga : n == "accursed" ? kAccursed : n == "velitrus" ? kVelitrus : n == "angramalog" ? kAngramalog : n == "hotaru" ? kHotaru : n == "tenshin" ? kTenshin : n == "amakagami" ? kAmakagami : n == "malbriva" ? kMalbriva : n == "plagrixva" ? kPlagrixva : n == "belial" ? kBelial : n == "astaroth" ? kAstaroth : kNone;
 }
-const char* Picture(int which) { return which == kBinghoul ? vobingo::kPicture : which == kGeas ? geas::kPicture : which == kZorga ? zorga::kPicture : which == kAccursed ? accursed::kPicture : kPicture; }
-float Duration(int which) { return (which == kBinghoul ? vobingo::kEnd : which == kGeas ? geas::kEnd : which == kZorga ? zorga::kEnd : which == kAccursed ? accursed::kEnd : kEnd) / kPace; }
+const char* Picture(int which) { return which == kBinghoul ? vobingo::kPicture : which == kGeas ? geas::kPicture : which == kZorga ? zorga::kPicture : which == kAccursed ? accursed::kPicture : which == kVelitrus ? velitrus::kPicture : which == kAngramalog ? angramalog::kPicture : which == kHotaru ? hotaru::kPicture : which == kTenshin ? tenshin::kPicture : which == kAmakagami ? amakagami::kPicture : which == kMalbriva ? malbriva::kPicture : which == kPlagrixva ? plagrixva::kPicture : which == kBelial ? belial::kPicture : which == kAstaroth ? astaroth::kPicture : kPicture; }
+float Duration(int which) { return (which == kBinghoul ? vobingo::kEnd : which == kGeas ? geas::kEnd : which == kZorga ? zorga::kEnd : which == kAccursed ? accursed::kEnd : which == kVelitrus ? velitrus::kEnd : which == kAngramalog ? angramalog::kEnd : which == kHotaru ? hotaru::kEnd : which == kTenshin ? tenshin::kEnd : which == kAmakagami ? amakagami::kEnd : which == kMalbriva ? malbriva::kEnd : which == kPlagrixva ? plagrixva::kEnd : which == kBelial ? belial::kEnd : which == kAstaroth ? astaroth::kEnd : kEnd) / kPace; }
 
 void Warm(int which) {
     if (which == kBinghoul) { textures::PreloadUIAsync(vobingo::kPicture); return; }
     if (which == kGeas) { textures::PreloadUIAsync(geas::kPicture); return; }
     if (which == kZorga) { textures::PreloadUIAsync(zorga::kPicture); return; }
     if (which == kAccursed) { textures::PreloadUIAsync(accursed::kPicture); return; }
+    if (which == kVelitrus) { textures::PreloadUIAsync(velitrus::kPicture); return; }
+    if (which == kAngramalog) { textures::PreloadUIAsync(angramalog::kPicture); return; }
+    if (which == kHotaru) { textures::PreloadUIAsync(hotaru::kPicture); return; }
+    if (which == kTenshin) { textures::PreloadUIAsync(tenshin::kPicture); return; }
+    if (which == kAmakagami) { textures::PreloadUIAsync(amakagami::kPicture); return; }
+    if (which == kMalbriva) { textures::PreloadUIAsync(malbriva::kPicture); return; }
+    if (which == kPlagrixva) { textures::PreloadUIAsync(plagrixva::kPicture); return; }
+    if (which == kBelial) { textures::PreloadUIAsync(belial::kPicture); return; }
+    if (which == kAstaroth) { textures::PreloadUIAsync(astaroth::kPicture); return; }
     if (g_stage == Stage::None) Start();
     if (g_stage != Stage::Bad) textures::PreloadUIAsync(kPicture);
 }
@@ -295,6 +313,15 @@ int Ready(int which) {
     if (which == kGeas) return textures::GetUI(geas::kPicture) ? 1 : textures::UiLoading(geas::kPicture) ? 0 : -1;
     if (which == kZorga) return textures::GetUI(zorga::kPicture) ? 1 : textures::UiLoading(zorga::kPicture) ? 0 : -1;
     if (which == kAccursed) return textures::GetUI(accursed::kPicture) ? 1 : textures::UiLoading(accursed::kPicture) ? 0 : -1;
+    if (which == kVelitrus) return textures::GetUI(velitrus::kPicture) ? 1 : textures::UiLoading(velitrus::kPicture) ? 0 : -1;
+    if (which == kAngramalog) return textures::GetUI(angramalog::kPicture) ? 1 : textures::UiLoading(angramalog::kPicture) ? 0 : -1;
+    if (which == kHotaru) return textures::GetUI(hotaru::kPicture) ? 1 : textures::UiLoading(hotaru::kPicture) ? 0 : -1;
+    if (which == kTenshin) return textures::GetUI(tenshin::kPicture) ? 1 : textures::UiLoading(tenshin::kPicture) ? 0 : -1;
+    if (which == kAmakagami) return textures::GetUI(amakagami::kPicture) ? 1 : textures::UiLoading(amakagami::kPicture) ? 0 : -1;
+    if (which == kMalbriva) return textures::GetUI(malbriva::kPicture) ? 1 : textures::UiLoading(malbriva::kPicture) ? 0 : -1;
+    if (which == kPlagrixva) return textures::GetUI(plagrixva::kPicture) ? 1 : textures::UiLoading(plagrixva::kPicture) ? 0 : -1;
+    if (which == kBelial) return textures::GetUI(belial::kPicture) ? 1 : textures::UiLoading(belial::kPicture) ? 0 : -1;
+    if (which == kAstaroth) return textures::GetUI(astaroth::kPicture) ? 1 : textures::UiLoading(astaroth::kPicture) ? 0 : -1;
     const Stage at = Look();
     if (at != Stage::Good) return at == Stage::Bad ? -1 : 0;
     if (textures::GetUI(kPicture)) return 1;
@@ -310,6 +337,15 @@ void Draw(int which, ImDrawList* dl, float t, float board_x, float board_y, bool
     if (which == kGeas) { g_veil = geas::Draw(dl, textures::GetUI(geas::kPicture), t, board_x, board_y); return; }
     if (which == kZorga) { g_veil = zorga::Draw(dl, textures::GetUI(zorga::kPicture), t, board_x, board_y); return; }
     if (which == kAccursed) { g_veil = accursed::Draw(dl, textures::GetUI(accursed::kPicture), t, board_x, board_y); return; }
+    if (which == kVelitrus) { g_veil = velitrus::Draw(dl, textures::GetUI(velitrus::kPicture), t, board_x, board_y); return; }
+    if (which == kAngramalog) { g_veil = angramalog::Draw(dl, textures::GetUI(angramalog::kPicture), t, board_x, board_y); return; }
+    if (which == kHotaru) { g_veil = hotaru::Draw(dl, textures::GetUI(hotaru::kPicture), t, board_x, board_y); return; }
+    if (which == kTenshin) { g_veil = tenshin::Draw(dl, textures::GetUI(tenshin::kPicture), t, board_x, board_y); return; }
+    if (which == kAmakagami) { g_veil = amakagami::Draw(dl, textures::GetUI(amakagami::kPicture), t, board_x, board_y); return; }
+    if (which == kMalbriva) { g_veil = malbriva::Draw(dl, textures::GetUI(malbriva::kPicture), t, board_x, board_y); return; }
+    if (which == kPlagrixva) { g_veil = plagrixva::Draw(dl, textures::GetUI(plagrixva::kPicture), t, board_x, board_y); return; }
+    if (which == kBelial) { g_veil = belial::Draw(dl, textures::GetUI(belial::kPicture), t, board_x, board_y); return; }
+    if (which == kAstaroth) { g_veil = astaroth::Draw(dl, textures::GetUI(astaroth::kPicture), t, board_x, board_y); return; }
     if (frame != g_jobs_frame) { g_jobs.clear(); g_jobs_frame = frame; }
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
     if (ds.x <= 0.0f || ds.y <= 0.0f) return;
@@ -330,6 +366,15 @@ void Release() {
     textures::ReleaseUI(geas::kPicture);
     textures::ReleaseUI(zorga::kPicture);
     textures::ReleaseUI(accursed::kPicture);
+    textures::ReleaseUI(velitrus::kPicture);
+    textures::ReleaseUI(angramalog::kPicture);
+    textures::ReleaseUI(hotaru::kPicture);
+    textures::ReleaseUI(tenshin::kPicture);
+    textures::ReleaseUI(amakagami::kPicture);
+    textures::ReleaseUI(malbriva::kPicture);
+    textures::ReleaseUI(plagrixva::kPicture);
+    textures::ReleaseUI(belial::kPicture);
+    textures::ReleaseUI(astaroth::kPicture);
 }
 
 void Shutdown() {

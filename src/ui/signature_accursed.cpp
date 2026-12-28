@@ -11,11 +11,11 @@ namespace {
 #include "accursed_parts.inc"
 
 constexpr float kPi = 3.14159265f;
-constexpr float kOpen = 0.86f;                         // the cloak starts to open; it is open 0.7 later
-constexpr float kPlant = 1.02f, kStomp = 1.50f;        // his raised foot comes down, and lands
-constexpr float kToast = 1.30f, kHigh = 2.02f;         // the glass goes up, and is as high as it goes
-constexpr float kGlint = 2.10f;                        // his eyes catch the light, and his head turns
-constexpr float kLeave = 3.43f;                        // he goes
+constexpr float kOpen = 0.80f, kSnap = 0.33f;          // the cloak is thrown open, and how long that takes
+constexpr float kPlant = 0.92f, kStomp = 1.28f;        // his raised foot comes down, and lands
+constexpr float kToast = 1.10f, kHigh = 1.68f;         // the glass goes up, and is as high as it goes
+constexpr float kGlint = 1.76f;                        // his eyes catch the light, and his head turns
+constexpr float kLeave = 2.87f;                        // he goes
 
 struct V2 { float x, y; };
 struct Tint { float r, g, b; };
@@ -57,9 +57,9 @@ float Edge(float y) {                                  // the painted edge, a li
     for (int i = 1; i < 13; ++i) if (y < e[i].x) return mix(e[i - 1].y, e[i].y, (y - e[i - 1].x) / (e[i].x - e[i - 1].x));
     return e[12].y;
 }
-float Opened(float t, float r) {                       // the hem comes after the hand; it swings a touch too far, and settles
-    const float k = cl((t - kOpen - 0.03f * r) / 0.66f), e = k * k * (3.0f - 2.0f * k), a = t - kOpen - 0.03f * r - 0.50f;
-    return mix(k * k, e, k) + (a > 0.0f ? 0.055f * std::sin(a * 7.5f) * std::exp(-a * 3.4f) : 0.0f) - 0.05f * std::sin(kPi * cl((t - kOpen + 0.24f) / 0.34f));
+float Opened(float t, float r) {                       // he flings it: the hem whips after the hand, swings too far, and settles
+    const float u = t - kOpen - 0.07f * r, k = 1.0f - std::pow(cl(u / kSnap), 1.35f), a = u - 0.72f * kSnap;
+    return 1.0f - k * k * k + (a > 0.0f ? 0.10f * std::sin(a * 12.0f) * std::exp(-a * 5.0f) : 0.0f) - 0.02f * std::sin(kPi * cl((t - kOpen + 0.26f) / 0.30f));
 }
 struct Cloth {
     V2 at[kDown + 1][kAcross + 1];
@@ -68,20 +68,23 @@ struct Cloth {
     explicit Cloth(float t) {
         for (int j = 0; j <= kDown; ++j) {
             const float r = (float)j / kDown, e = Opened(t, r), shut = 1.0f - e, y = kTop + kLong * r;
-            const float len = mix(Edge(y) - kFrom, mix(730.0f, 1560.0f, std::pow(r, 1.05f)), cl(shut)), x0 = mix(kFrom, mix(765.0f, 1375.0f, std::pow(r, 1.45f)), cl(shut) * cl(shut) * cl(shut));
+            // Shut, it goes out over the end of his shoulder and falls from there, and it stays there until the side he holds has gone by.
+            const float falls = mix(765.0f, 1375.0f, std::pow(r, 1.45f)), over = 838.0f - falls, wide = 0.5f * (over + std::sqrt(over * over + 900.0f));
+            const float stays = mix(cl(shut) * cl(shut) * cl(shut), sm(0.42f, 0.57f, shut), sm(0.65f, 0.15f, r));
+            const float len = mix(Edge(y) - kFrom, mix(745.0f, 1585.0f, std::pow(r, 1.05f)) + 1.45f * wide, cl(shut)), x0 = mix(kFrom, falls + wide, stays);
             float x = x0, z = 0.0f;
             for (int i = 0; i <= kAcross; ++i) {
                 const float s = (float)i / kAcross, a = kPi * 1.02f * sm(0.0f, 0.34f, s) * shut;
                 if (i) { x += std::cos(a) * len / kAcross; z += std::sin(a) * len / kAcross; }
-                const float round = (x - 600.0f) / 300.0f, top = 512.0f + 34.0f * std::exp(-(x - 600.0f) * (x - 600.0f) / 9000.0f) + 92.0f * round * round, hem = mix(1740.0f, 2150.0f, cl(shut) * cl(shut) * cl(shut)) - 22.0f * std::cos(s * 9.0f);
+                const float round = (x - 600.0f) / 300.0f, top = 512.0f + 34.0f * std::exp(-(x - 600.0f) * (x - 600.0f) / 9000.0f) + (round < 0.0f ? 92.0f : 58.0f) * round * round, hem = mix(1740.0f, 2190.0f, cl(shut) * cl(shut) * cl(shut)) - 22.0f * std::cos(s * 9.0f);
                 float px = x, py = mix(y, mix(top, hem, r), cl(shut));
                 const float loose = r * (0.35f + 0.65f * s) * (0.5f + 0.5f * e);                     // it is never still
                 px += loose * 13.0f * std::sin(t * 1.9f - r * 2.6f + s * 3.0f);
                 py += loose * 9.0f * std::sin(t * 1.6f + s * 4.0f);
-                const float gust = std::sin(kPi * cl((t - kOpen - 0.10f) / 0.95f));
-                px += gust * r * 26.0f * std::sin(s * 8.0f - t * 13.0f) * s; py -= gust * 34.0f * r * s * s;
+                const float gust = std::sin(kPi * cl((t - kOpen - 0.04f) / 0.80f));
+                px += gust * r * 36.0f * std::sin(s * 8.0f - t * 17.0f) * s; py -= gust * 46.0f * r * s * s;
                 // Open, the side he holds comes towards us: furthest as it is flung out, and it stays a little nearer.
-                const float out_z = cl(e) * std::pow(s, 1.4f) * (300.0f + 330.0f * std::sin(kPi * cl((t - kOpen - 0.22f) / 0.95f)) + 22.0f * std::sin(t * 1.5f));
+                const float out_z = cl(e) * std::pow(s, 1.4f) * (300.0f + 380.0f * std::sin(kPi * cl((t - kOpen - 0.06f) / 0.70f)) + 22.0f * std::sin(t * 1.5f));
                 const float near_k = kEye / (kEye - std::min(z + out_z, 1000.0f));
                 py += 150.0f * (1.0f - r) * (1.0f - r) * s * std::sin(kPi * cl(e));                 // his hand passes below his collar
                 close[j][i] = near_k;
@@ -150,6 +153,12 @@ struct Leg {
     }
     V2 spike(V2 p) const { return foot(Turn(p, kHeel, heel)); }
 };
+// ---- his other foot stands on its heel, its sole to us. It is painted with the toe straight up: the toe comes
+// down towards us, so the sole is shorter and its tip broader; the heel stays where it is.
+V2 Toe(V2 p) {
+    const float across = sm(985.0f, 1062.0f, p.x) * (1.0f - sm(1238.0f, 1275.0f, p.x)), down = sm(1880.0f, 1945.0f, p.y) * (1.0f - cl((p.y - 1945.0f) / 295.0f));
+    return { p.x + (p.x - 1140.0f) * 0.16f * across * down, p.y + 92.0f * across * down };
+}
 // ---- the arm with the glass: his elbow is behind him, and the forearm comes up from it.
 constexpr V2 kWrist{ 288, 888 }, kFoot{ 196, 802 };    // the wrist; the foot of the glass, on his hand
 V2 Hand(V2 p, const Pose& q, V2* elbow = nullptr) {
@@ -266,10 +275,10 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
     const float out = cl((t - kLeave) / (kEnd - kLeave));
     const float vis = sm(0.0f, 0.22f, t) * (1.0f - sm(0.20f, 1.0f, out));
-    const float open = cl(Opened(t, 0.4f)), burst = t > kOpen + 0.28f ? std::exp(-(t - kOpen - 0.28f) / 0.42f) : 0.0f, stomp = t > kStomp ? std::exp(-(t - kStomp) / 0.13f) : 0.0f;
+    const float open = cl(Opened(t, 0.4f)), burst = t > kOpen + 0.14f ? std::exp(-(t - kOpen - 0.14f) / 0.36f) : 0.0f, stomp = t > kStomp ? std::exp(-(t - kStomp) / 0.13f) : 0.0f;
     const float after = t - kGlint, flash = after > 0.0f ? std::exp(-after / 0.20f) : 0.0f, awake = sm(-0.10f, 0.16f, after) * (1.0f - out);
     // Once the cloak is open his power fills the place: more mist pours off him, and all of it trembles.
-    const float power = sm(kOpen + 0.36f, kOpen + 0.72f, t) * (1.0f - sm(kLeave - 0.10f, kLeave + 0.25f, t)), quake = power * (0.40f + 0.75f * burst + 0.45f * flash);
+    const float power = sm(kOpen + 0.12f, kOpen + 0.40f, t) * (1.0f - sm(kLeave - 0.10f, kLeave + 0.25f, t)), quake = power * (0.40f + 0.75f * burst + 0.45f * flash);
 
     Pose q;
     q.t = t;
@@ -278,16 +287,16 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
         q.plant = k * k * (1.6f - 0.6f * k) + 0.018f * stomp * std::sin((t - kStomp) * 40.0f);
         const float g = cl((t - kToast) / (kHigh - kToast)), e = g * g * g * (g * (g * 6.0f - 15.0f) + 10.0f);
         q.toast = -0.22f * (1.0f - sm(kOpen, kToast, t)) + e - 0.05f * std::sin(kPi * cl((t - kToast + 0.10f) / 0.30f)) + 0.045f * std::sin(kPi * cl((t - kHigh + 0.16f) / 0.40f)) + 0.018f * std::sin(t * 2.0f) * e;
-        q.tuck = 1.0f - sm(kOpen + 0.10f, kOpen + 0.40f, t);
+        q.tuck = 1.0f - sm(kOpen + 0.03f, kOpen + 0.24f, t);
         q.look = sm(kGlint - 0.06f, kGlint + 0.36f, t);
     }
     const Cloth cloth(t);
 
     // He stands far back in the dark, and comes nearer as the cloak goes open. He is in the middle of the mat, head to foot.
     Pen p{};
-    const float near_k = cl((t - kOpen + 0.06f) / 0.86f), come_on = near_k * near_k * (3.0f - 2.0f * near_k);
+    const float near_k = 1.0f - cl((t - kOpen - 0.03f) / 0.50f), come_on = 1.0f - near_k * near_k * near_k, seen = sm(kOpen + 0.03f, kOpen + 0.21f, t);
     p.dl = dl; p.u = ds.y / 1080.0f; p.bottom = ds.y;
-    p.size = mix(0.285f + 0.020f * t, 0.440f, come_on) + 0.0022f * std::max(t - 1.8f, 0.0f);
+    p.size = mix(0.285f + 0.020f * t, 0.440f, come_on) + 0.0022f * std::max(t - 1.8f, 0.0f) - 0.012f * std::sin(kPi * cl((t - kOpen + 0.28f) / 0.33f));      // he draws himself in first
     p.midx = mix(630.0f, 655.0f, come_on); p.midy = mix(1130.0f, 1085.0f, come_on);
     const float roll = 0.004f * std::sin(t * 1.4f);
     p.cr = std::cos(roll); p.sr = std::sin(roll);
@@ -347,8 +356,8 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
         }
     }
     // As the cloak flies open, mist is thrown out from under it, all round.
-    if (t > kOpen + 0.20f) for (int i = 0; i < 16; ++i) {
-        const float u = t - kOpen - 0.20f - 0.12f * rnd(150, i), life = 0.75f + 0.55f * rnd(151, i), f = u / life;
+    if (t > kOpen + 0.08f) for (int i = 0; i < 16; ++i) {
+        const float u = t - kOpen - 0.08f - 0.07f * rnd(150, i), life = 0.75f + 0.55f * rnd(151, i), f = u / life;
         if (f <= 0.0f || f >= 1.0f) continue;
         const float a = (i + rnd(152, i)) / 16.0f * 2.0f * kPi, d = (260.0f + 780.0f * rnd(153, i)) * (1.0f - (1.0f - f) * (1.0f - f)), r = 190.0f + 330.0f * f;
         p.sprite((i & 1 ? pFire0 : pSmoke0) + (i >> 1 & 1), { 800.0f + d * std::cos(a), 1080.0f + d * 0.72f * std::sin(a) }, r, r, a + f, i & 1 ? kPale : kViolet, 0.75f * (1.0f - f) * (1.0f - f) * sm(0.0f, 0.12f, f));
@@ -358,8 +367,8 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
 
     // ---- him. A dark shape until the cloak is open.
     p.show = sm(0.04f, 0.36f, t) * (1.0f - sm(0.10f, 0.85f, out));
-    const float base = 0.13f + 0.07f * sm(0.3f, 0.8f, t) + 0.72f * come_on + 0.08f * burst;
-    const Tint lit{ base * mix(0.82f, 1.0f, come_on), base * mix(0.70f, 0.98f, come_on), base };
+    const float base = 0.13f + 0.07f * sm(0.3f, 0.8f, t) + 0.72f * seen + 0.12f * burst;
+    const Tint lit{ base * mix(0.82f, 1.0f, seen), base * mix(0.70f, 0.98f, seen), base };
     auto shine = [&](V2 v, float& s) { s = 0.90f + 0.10f * sm(1900.0f, 700.0f, v.y); };
 
     // The eyes on a piece: the pupil, drawn only inside the eye's own opening, carried along with the piece.
@@ -443,7 +452,11 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
     p.part(pHairL, 12, 14, lit, 1.0f, hair);
     p.part(pHairR, 14, 10, lit, 1.0f, hair);
 
+    // Until he has faded in, what the shut cloak hides is left out, or it would show through.
+    const float seen_him = p.show, seen_under = t < 0.37f ? 0.0f : seen_him;
+
     // The dark about his waist, and his legs.
+    p.show = seen_under;
     p.part(pSkirt, 16, 12, lit, 1.0f, [&](V2& v, float&, float&) {
         const float w = sm(150.0f, 330.0f, std::fabs(v.x - 500.0f));
         v.x = 500.0f + (v.x - 500.0f) * mix(0.78f, 1.0f, sm(0.1f, 0.9f, open)) + w * 12.0f * std::sin(t * 2.4f + v.y * 0.012f); v.y += w * 9.0f * std::sin(t * 2.0f + v.x * 0.01f);
@@ -454,27 +467,33 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
     p.part(pShin, 8, 8, lit, 1.0f, shin);
     eyes(pShin, lit, 1.0f, shin);
     p.part(pLeg, 36, 5, lit, 1.0f, [&](V2& v, float&, float& s) { v = leg.strip(v); shine(v, s); });
-    p.part(pLegR, 10, 24, lit, 1.0f, [&](V2& v, float&, float& s) { shine(v, s); });
-    eyes(pLegR, lit, 1.0f, [](V2&, float&, float&) {});
+    p.part(pLegR, 18, 56, lit, 1.0f, [&](V2& v, float&, float& s) { v = Toe(v); shine(v, s); });
+    eyes(pLegR, lit, 1.0f, [](V2& v, float&, float&) { v = Toe(v); });
+    p.show = seen_him;
 
     // The arm that holds the cloak goes wherever its edge goes.
     constexpr V2 kArm{ 775, 540 }, kHold{ 1240, 600 };
     const V2 grip = cloth.painted(kHold), hold = cloth.where(grip.x, grip.y);
     const float turned = cloth.turned(grip.x, grip.y);
     const float held = cloth.nearer(grip.x, grip.y);
-    if (hold.x > kArm.x + 110.0f) {
-        const float ax = kHold.x - kArm.x, ay = kHold.y - kArm.y, len2 = ax * ax + ay * ay, big = held * mix(1.12f, 1.0f, cl(turned)), there = sm(kArm.x + 110.0f, kArm.x + 170.0f, hold.x);
-        auto arm = [&](V2& v, float&, float& s) {
-            const float dx = v.x - kArm.x, dy = v.y - kArm.y, d = (dx * ax + dy * ay) / len2;
+    {
+        // While the cloak is shut it hangs from his shoulder, out of sight but for that; then it swings out after the hand.
+        const float ax = kHold.x - kArm.x, ay = kHold.y - kArm.y, len2 = ax * ax + ay * ay, swung = sm(540.0f, 960.0f, hold.x), big = mix(1.0f, held * mix(1.12f, 1.0f, cl(turned)), swung);
+        const V2 aim{ mix(755.0f, hold.x, swung), mix(865.0f, hold.y, swung) };
+        const float reach = dist(aim, kArm) / std::sqrt(len2), swing = std::atan2(aim.y - kArm.y, aim.x - kArm.x) - std::atan2(ay, ax);
+        auto arm = [&](V2& v, float& a, float& s) {
+            const float d = ((v.x - kArm.x) * ax + (v.y - kArm.y) * ay) / len2;
             if (d > 0.0f) {
                 const V2 on{ kArm.x + ax * d, kArm.y + ay * d };
-                const float g = mix(1.0f, big, cl(d));
-                v = { kArm.x + (hold.x - kArm.x) * d + (v.x - on.x) * g, kArm.y + (hold.y - kArm.y) * d + (v.y - on.y) * g };
+                const float g = mix(1.0f, big, cl(d)), along = d * mix(1.0f, reach, sm(0.0f, 1.0f, d));
+                v = { kArm.x + ax * along + (v.x - on.x) * g, kArm.y + ay * along + (v.y - on.y) * g };
             }
+            v = Turn(v, kArm, swing * sm(-0.05f, 0.40f, d));
+            if (seen_under <= 0.0f) a *= 1.0f - sm(545.0f, 590.0f, v.y);
             v = Breath(v, t); shine(v, s);
         };
-        p.part(pArmR, 18, 10, lit, there, arm);
-        eyes(pArmR, lit, there, arm);
+        p.part(pArmR, 24, 12, lit, 1.0f, arm);
+        eyes(pArmR, lit, 1.0f, arm);
     }
 
     // The arm with the glass.
@@ -491,10 +510,12 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
             });
         };
         sleeve(pUpper, shoulder, elbow, 140.0f, 300.0f, 1.0f, 12);
+        p.show = seen_under;
         sleeve(pFore, elbow, wrist, 300.0f, 230.0f, 1.0f, 10);
         auto cuff = [&](V2& v, float&, float& s) { v = Hand(v, q); shine(v, s); };
         p.part(pCuff, 5, 5, lit, 1.0f, cuff);
         eyes(pCuff, lit, 1.0f, cuff);
+        p.show = seen_him;
     }
 
     // His head, and over it his collar and his body.
@@ -502,6 +523,8 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
     p.part(pHead, 22, 22, lit, 1.0f, head);
     eyes(pHead, lit, 1.0f, head);
     auto trunk = [&](V2& v, float&, float& s) { v = Breath(v, t); shine(v, s); };
+    if (seen_under <= 0.0f) p.part(pCollar, 8, 6, lit, 1.0f, trunk);
+    p.show = seen_under;
     p.part(pTorso, 10, 16, lit, 1.0f, trunk);
     eyes(pTorso, lit, 1.0f, trunk);
 
@@ -510,18 +533,18 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
     const float high = sm(0.55f, 1.0f, q.toast) * (1.0f - out);
     p.sprite(pRound, cup, 230, 230, 0, { 1.0f, 0.42f, 0.84f }, 0.46f * high);
     p.part(pGlass, 5, 8, lit, 1.0f, [&](V2& v, float&, float& s) { v = Glass(v, q); s = 1.0f; });
+    p.show = seen_him;
 
-    if (open < 0.999f) {                                                            // the cloak over him, his collar over that
+    if (open < 0.999f) {                                                            // the cloak over him, and over the foot of his collar
         weave(true);
     }
-    {                                                                               // his hand on its edge
-        const float side = turned < 0.0f ? -1.0f : 1.0f, c = side * std::max(std::fabs(turned), 0.40f), big = held;
-        p.part(pHand, 5, 5, { lit.r * 1.12f, lit.g * 1.12f, lit.b * 1.12f }, 1.0f, [&](V2& v, float&, float&) { v = { hold.x + (v.x - kHold.x) * c * big, hold.y + (v.y - kHold.y) * big }; });
+    if (turned > 0.0f) {                                                            // his thumb is on its lining: out of sight until that is turned to us
+        const float c = std::max(turned, 0.40f), big = held;
+        p.part(pHand, 5, 5, { lit.r * 1.12f, lit.g * 1.12f, lit.b * 1.12f }, sm(0.0f, 0.25f, turned), [&](V2& v, float&, float&) { v = { hold.x + (v.x - kHold.x) * c * big, hold.y + (v.y - kHold.y) * big }; });
     }
-    if (open < 0.999f) {                                                            // the cloak and his hand pass before his body, but behind his face and his collar
+    if (open < 0.999f) {                                                            // the cloak passes before his body, but behind his face
         p.part(pHead, 22, 22, lit, 1.0f, head);
         eyes(pHead, lit, 1.0f, head);
-        p.part(pCollar, 8, 6, lit, 1.0f, trunk);
     }
 
     // His own eyes, under the hat: lit from the start, and then they catch the light.
@@ -533,7 +556,7 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
         p.sprite(pRound, e, 27, 10, slant, { 1.0f, 0.52f, 0.88f }, 0.95f * burn);
         p.sprite(pRound, e, 12, 5, slant, { 1.0f, 0.94f, 1.0f }, burn);
 // They flare as the cloak comes open, hardest as his head turns, and again while he stands there.
-        constexpr float kFlare[4][3] = { { kOpen + 0.52f, 0.36f, 0.70f }, { kGlint - 0.02f, 0.62f, 1.45f }, { kGlint + 0.58f, 0.42f, 0.95f }, { kGlint + 0.98f, 0.44f, 1.10f } };
+        constexpr float kFlare[4][3] = { { kOpen + 0.26f, 0.34f, 0.70f }, { kGlint - 0.02f, 0.62f, 1.45f }, { kGlint + 0.50f, 0.38f, 0.95f }, { kGlint + 0.80f, 0.40f, 1.10f } };
         for (const auto& fl : kFlare) {
             const float g = cl((t - fl[0] - 0.07f * i) / fl[1]), star = std::sin(kPi * std::pow(g, 0.55f)) * fl[2] * (1.0f - out);
             if (g <= 0.0f || g >= 1.0f) continue;

@@ -206,6 +206,15 @@ add_executable(kaidan-client WIN32
     src/ui/signature_geas.cpp
     src/ui/signature_zorga.cpp
     src/ui/signature_accursed.cpp
+    src/ui/signature_velitrus.cpp
+    src/ui/signature_angramalog.cpp
+    src/ui/signature_hotaru.cpp
+    src/ui/signature_tenshin.cpp
+    src/ui/signature_amakagami.cpp
+    src/ui/signature_malbriva.cpp
+    src/ui/signature_plagrixva.cpp
+    src/ui/signature_belial.cpp
+    src/ui/signature_astaroth.cpp
     src/ui/signature_rules.cpp
     src/ui/skin.cpp
     src/ui/rps.cpp

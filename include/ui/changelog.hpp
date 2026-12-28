@@ -6,6 +6,9 @@
 namespace kaidan::ui {
 struct ChangeEntry { const char* version; const char* date; const char* text; };
 static const ChangeEntry kChangelog[] = {
+    { "0.4.5", "Dec 28, 2026",
+      "**Cut-In Alpha**\n"
+      "- Cut-ins are shorter and snappier.\n" },
     { "0.4.4", "Dec 27, 2026",
       "**Kick button**\n"
       "- The host of a Multiplayer or LAN room can remove a player or spectator with the X next to their name.\n"

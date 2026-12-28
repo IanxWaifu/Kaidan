@@ -10,10 +10,10 @@ namespace {
 #include "zorga_parts.inc"
 
 constexpr float kPi = 3.14159265f;
-constexpr float kReach = 0.62f, kUp = 1.48f;           // the staff comes at us, then up; it is as high as it goes
-constexpr float kFist = 1.16f;                         // his free hand starts to close
-constexpr float kLight = 1.58f;                        // the star lights
-constexpr float kLeave = 2.93f;                        // he goes
+constexpr float kReach = 0.52f, kUp = 1.23f;           // the staff comes at us, then up; it is as high as it goes
+constexpr float kFist = 0.96f;                         // his free hand starts to close
+constexpr float kLight = 1.32f;                        // the star lights
+constexpr float kLeave = 2.37f;                        // he goes
 
 struct V2 { float x, y; };
 struct Tint { float r, g, b; };
@@ -246,7 +246,7 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
     q.t = t;
     {
         // It is drawn back a little, comes out at us, and up as it comes; a touch too far, and it stands.
-        const float o = cl((t - kReach) / 0.62f), k = cl((t - kReach - 0.20f) / (kUp - kReach - 0.20f)), e = k * k * k * (k * (k * 6.0f - 15.0f) + 10.0f);
+        const float o = cl((t - kReach) / 0.52f), k = cl((t - kReach - 0.16f) / (kUp - kReach - 0.16f)), e = k * k * k * (k * (k * 6.0f - 15.0f) + 10.0f);
         q.reach = 1.0f - (1.0f - o) * (1.0f - o) * (1.0f - o) * (1.0f + 1.4f * o) - 0.10f * std::sin(kPi * cl((t - kReach + 0.30f) / 0.36f)) + 0.05f * std::sin(kPi * cl((t - kUp + 0.10f) / 0.40f));
         q.lift = e - 0.07f * std::sin(kPi * cl((t - kReach + 0.26f) / 0.40f)) + 0.05f * std::sin(kPi * cl((t - kUp + 0.16f) / 0.34f)) + 0.016f * std::sin(t * 2.1f) * k;
         q.turn = sm(kLight - 0.40f, kLight + 0.30f, t);

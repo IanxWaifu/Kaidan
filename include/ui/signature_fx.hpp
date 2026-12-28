@@ -20,6 +20,33 @@
 // Zorga, Necromancer of Woe: the figure of his art lifts his staff, its star lights, and he looks
 // at us. Pieces of cut-ins/zorga.png, bent as meshes (ui/signature_zorga.cpp).
 //
+// Velitrus: he spreads his claws, a spark in each upper hand; then he throws his arms wide, the sparks
+// burst into two burning orbs and their fire whirls round him. Pieces of cut-ins/velitrus.png, bent as
+// meshes (ui/signature_velitrus.cpp).
+// Angramalog: a small black hole opens behind his head and grows with every crystal of his staff that
+// lights; then it tears wide open, the six orbs of the attributes circle him, and at the end the hole
+// drinks him and them. Pieces of cut-ins/angramalog.png (ui/signature_angramalog.cpp).
+// Hotaru: she stands with her head bowed; the fire of her art wakes behind her, she looks up, it burns
+// a little higher, and dies down. Her figure of cut-ins/hotaru.png, bent as one mesh (ui/signature_hotaru.cpp).
+// Tenshin: she sinks out of the dark folded in on herself, her cloth filling with air like wings; a feather
+// settles in her hand and becomes a flame, a red mist opens out of it behind her and she opens her eyes; the flame
+// leaves her and she shuts them again; where it went a halo opens, and she rises into its light after it.
+// Pieces of cut-ins/tenshin.png (ui/signature_tenshin.cpp).
+// Amakagami: she hangs over still black water with only the fire in her hand alight; a tear falls, its
+// rings wake the pale mirror behind her, a red mist stands up, her tails open and streams of light break through them, all of it doubled in the water, and it goes dark.
+// Pieces of cut-ins/amakagami.png (ui/signature_amakagami.cpp). ui/signature_pen.hpp is what the two share.
+// Malbriva: she floats before a dim ring of light; lightning strikes it, it shines out and she opens in it, crimson
+// mist gathering round her, until the ring closes on her. Pieces of cut-ins/malbriva.png (ui/signature_malbriva.cpp).
+// Plagrixva: a shape under turning smog throws its wings open, rears and screams: the beak opens, its chest fills with
+// golden light and the red runs out along the wings, until the smog comes down on it. Pieces of cut-ins/plagrixva.png
+// (ui/signature_plagrixva.cpp).
+// Belial: the last light on a knight goes out; red swells up behind him, black smoke climbs over him and tendrils
+// reach round him, he drives his sword down and all of it breaks open in red, until the dark closes. Pieces of
+// cut-ins/belial.png (ui/signature_belial.cpp).
+// Astaroth: the moon lights up behind a dead tree and crows circle her; she draws her dress forward, turns her head and
+// looks at us, and the moon beats once: its light goes over her, she smirks, and every bird leaves. Pieces of
+// cut-ins/astaroth.png (ui/signature_astaroth.cpp).
+//
 // Poltiquette, Accursed Lord: his cloak held shut flies open on all he has taken, he plants his foot,
 // raises his glass and his eyes catch the light. Pieces of cut-ins/accursed.png, bent as meshes
 // (ui/signature_accursed.cpp).
