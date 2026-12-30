@@ -19,7 +19,7 @@ namespace {
 #include "vobingo_parts.inc"
 
 constexpr float kPi = 3.14159265f;
-constexpr float kLeave = 2.74f;
+constexpr float kLeave = 2.57f;
 constexpr float kPop[5] = { 0.42f, 0.58f, 0.74f, 0.90f, 1.06f };       // a letter jumps out...
 constexpr float kArc = 0.13f;                                          // ...and its arc strikes, this much later
 constexpr float kDark = 1.44f, kFull = 1.74f;                          // the word goes out; the word and all the bolts together
@@ -339,7 +339,7 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float by) {
 
     // A warm light in his eyes, and now and then a glint.
     struct Glint { float t, lasts, k; };
-    static constexpr Glint kGlints[] = { { 0.62f, 0.15f, 0.70f }, { kFull + 0.02f, 0.26f, 1.0f }, { kFull + 0.60f, 0.15f, 0.62f } };
+    static constexpr Glint kGlints[] = { { 0.62f, 0.15f, 0.70f }, { kFull + 0.02f, 0.26f, 1.0f }, { kFull + 0.52f, 0.15f, 0.62f } };
     for (int j = 0; j < 2; ++j) {
         const float ex = kEyes[j].x + look.x, ey = kEyes[j].y + look.y;
         p.sprite(pRound, ex, ey, 90.0f, 90.0f, 0.0f, kGold, (0.08f * awake + 0.30f * big + 0.08f * zap * hit) * live);

@@ -13,8 +13,8 @@ using namespace pen;
 
 constexpr float kOpen = 0.98f;                         // the wings are thrown open
 constexpr float kScream = 1.78f;                       // the beak opens, the chest shines, the eye flashes
-constexpr float kHush = 2.95f;                         // the beak closes
-constexpr float kLeave = 3.32f;                        // the smog takes it
+constexpr float kHush = 2.26f;                         // the beak closes
+constexpr float kLeave = 2.52f;                        // the smog takes it
 constexpr V2 kChest{ 915, 1205 };                      // the middle of the cage
 constexpr V2 kEye{ 1129, 606 };
 constexpr V2 kSmog{ 1050, 60 };                        // what the smog turns round
@@ -25,7 +25,7 @@ struct Pose {
     float beat = 0, bend = 0, tip = 0;                 // the wings: down from the shoulder, down from the joint, the blades trailing behind
     float spread = 1;                                  // how far the blades are fanned out; 1 as painted
     float lean = 0, neck = 0, head = 0, jaw = 0;
-    float legs = 0, tail = 0, flow = 0, wind = 0;
+    float legs = 0, feet = 0, grip = 0, tail = 0, flow = 0, wind = 0;
     float breath = 0, lift = 0;
     V2 shake{};
 };
@@ -37,21 +37,26 @@ V2 Torso(V2 p, const Pose& q) {
 }
 // What is painted as one piece: the neck bends out of the shoulders, the head turns on it as one solid piece, the crest
 // and the curled feathers move in the air, the legs hang. `beak`: a point that belongs to the head wherever it is.
-V2 Him(V2 p, const Pose& q, bool beak = false) {
+V2 Him(V2 p, const Pose& q, bool beak = false, bool leg = false) {
     const V2 at = p;
-    const float head = beak ? 1.0f : sm(700.0f, 580.0f, at.y - (at.x - 900.0f) * 0.60f) * sm(870.0f, 800.0f, at.y), neck = beak ? 1.0f : sm(1010.0f, 785.0f, at.y);
+    const float head = beak ? 1.0f : sm(700.0f, 580.0f, at.y - std::max(at.x - 900.0f, 0.0f) * 0.60f) * sm(870.0f, 800.0f, at.y), neck = beak ? 1.0f : sm(1010.0f, 785.0f, at.y);
     const float crest = sm(960.0f, 640.0f, at.x) * sm(700.0f, 560.0f, at.y), curls = sm(735.0f, 575.0f, at.x) * sm(950.0f, 1060.0f, at.y), nape = sm(780.0f, 660.0f, at.x) * sm(600.0f, 680.0f, at.y) * sm(860.0f, 790.0f, at.y);
     if (crest > 0.0f) p.y += crest * (9.0f + 17.0f * q.wind) * std::sin(q.flow - at.x * -0.012f + 0.6f);
     if (curls + nape > 0.0f) { const float k = curls + nape, s = std::sin(q.flow * 1.15f + at.y * 0.011f + at.x * 0.010f); p.x += k * (6.0f + 9.0f * q.wind) * s; p.y += k * (4.0f + 9.0f * q.wind) * std::cos(q.flow * 0.9f + at.y * 0.013f); }
     const float cage = sm(330.0f, 90.0f, std::hypot(at.x - kChest.x, (at.y - kChest.y) * 0.85f));
     if (cage > 0.0f) p = { kChest.x + (p.x - kChest.x) * (1.0f + q.breath * cage), kChest.y + (p.y - kChest.y) * (1.0f + q.breath * cage) };
-    const float left = sm(1340.0f, 1490.0f, at.y) * sm(905.0f, 850.0f, at.x), mid = sm(1420.0f, 1600.0f, at.y) * sm(850.0f, 905.0f, at.x) * sm(1215.0f, 1120.0f, at.x), hind = sm(1240.0f, 1560.0f, at.y) * sm(1150.0f, 1235.0f, at.x);
-    if (left > 0.0f) p = Turn(p, { 790, 1330 }, q.legs * 1.25f * left);
-    if (mid > 0.0f) p = Turn(p, { 1030, 1380 }, q.legs * mid);
+    // The hind leg swings from the hip. `leg`: a point of its own piece, that turns with it whole.
+    const float low = sm(1400.0f, 1500.0f, at.y), hind = sm(1240.0f, 1560.0f, at.y) * (leg ? 1.0f : sm(mix(1150.0f, 1207.0f, low), mix(1235.0f, 1228.0f, low), at.x));
     if (hind > 0.0f) p = Turn(p, { 1290, 1230 }, (q.legs * -0.75f + deg(1.0f) * std::sin(q.t * 2.4f)) * hind);
     if (head > 0.0f) p = Turn(p, { 935, 640 }, q.head * head);
     if (neck > 0.0f) p = Turn(p, { 850, 985 }, q.neck * neck);
     return Torso(p, q);
+}
+// A foot: stiff from the ankle down, so no toe or claw ever bends; it hangs from the ankle, and its talons spread.
+V2 Foot(V2 p, const Pose& q, V2 ankle, float top, float stiff, float turn, bool hind = false) {
+    const float k = sm(top, stiff, p.y);
+    p.x = ankle.x + (p.x - ankle.x) * (1.0f + q.grip * k);
+    return Him(Turn(p, ankle, turn * k), q, false, hind);
 }
 V2 Jaw(V2 p, const Pose& q) { return Him(Turn(p, { 1092, 664 }, q.jaw), q, true); }
 
@@ -185,6 +190,9 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
         q.spread = 0.52f - 0.05f * dip + 0.50f * rise + 0.07f * std::sin(kPi * cl(open / 0.9f)) + 0.06f * scream - 0.035f * wave * on - 0.34f * away;
         q.lift = -46.0f * (1.0f - rise) - 24.0f * dip + 30.0f * std::sin(w - 0.7f) * on * held + 20.0f * scream - 40.0f * away;
         q.legs = deg(-7.0f) * (1.0f - rise) + deg(5.0f) * std::sin(w - 2.2f) * on + deg(2.0f) * std::sin(t * 2.0f);
+        // the feet trail the legs a little; the talons are drawn together at first, are thrown open with the wings, and strain wide as it screams
+        q.feet = deg(9.0f) * (1.0f - rise) - deg(5.0f) * std::sin(kPi * cl(open / 0.7f)) + deg(4.5f) * std::sin(w - 3.0f) * on - deg(3.0f) * scream + deg(8.0f) * away;
+        q.grip = -0.13f * (1.0f - rise) - 0.05f * dip + 0.11f * std::sin(kPi * cl(open / 0.7f)) + 0.03f * rise + 0.08f * scream + 0.015f * std::sin(t * 2.7f) - 0.12f * away;
     }
     {
         // The head hangs; it dips and draws in before the scream, then is thrown up and forward with the beak wide.
@@ -240,7 +248,7 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
     // ---- he himself: little more than a shape at first; then the red of his own wings and the gold of his chest light him
     const float seen = mix(0.17f, 0.86f, sm(-0.02f, 0.50f, open)) + 0.14f * blaze - 0.30f * away;
     const auto shade = [&](V2 at, Tint& c, float gold_k) {
-        const float d = std::hypot(at.x - kChest.x, at.y - kChest.y), g = blaze * sm(900.0f, 120.0f, d) * gold_k, low = 1.0f - 0.22f * sm(1450.0f, 1900.0f, at.y);
+        const float d = std::hypot(at.x - kChest.x, at.y - kChest.y), g = blaze * sm(900.0f, 120.0f, d) * gold_k, low = 1.0f - 0.08f * sm(1600.0f, 1900.0f, at.y);
         c = { cl(seen * low * (1.0f + 0.10f * g)), cl(seen * low * (0.97f - 0.03f * g)), cl(seen * low * (0.99f - 0.32f * g)) };
     };
     // The red in the wings: a slow breath while he waits; a wave from the shoulder out as they open, and again as he screams.
@@ -279,6 +287,9 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
         }
     }
     p.part(pBody, 26, 46, kWhite, him, [&](V2& v, float&, Tint& c) { shade(v, c, 1.0f); v = Him(v, q); });
+    p.part(pLegH, 6, 14, kWhite, him, [&](V2& v, float&, Tint& c) { shade(v, c, 1.0f); v = Foot(v, q, { 1260, 1742 }, 1690.0f, 1775.0f, q.feet * -0.7f, true); });
+    p.part(pLegL, 9, 9, kWhite, him, [&](V2& v, float&, Tint& c) { shade(v, c, 1.0f); v = Foot(v, q, { 800, 1468 }, 1462.0f, 1506.0f, q.feet * 1.15f + q.legs); });
+    p.part(pLegM, 8, 16, kWhite, him, [&](V2& v, float&, Tint& c) { shade(v, c, 1.0f); v = Foot(v, q, { 1026, 1472 }, 1444.0f, 1530.0f, q.feet + q.legs * 0.8f); });
     p.part(pJaw, 8, 5, kWhite, him, [&](V2& v, float&, Tint& c) { shade(v, c, 1.0f); v = Jaw(v, q); });
 
     // ---- the lights in him: the spots of the neck, one after another up to the throat, and the gold in the cage

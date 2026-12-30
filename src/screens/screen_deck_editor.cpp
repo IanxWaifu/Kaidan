@@ -1783,14 +1783,16 @@ void ScreenDeckEditor::RenderSearchPanel() {
                 bool ispend = (c->type_raw & TYPE_PENDULUM) != 0;
                 bool isxyz  = (c->type_raw & TYPE_XYZ) != 0;
                 const char* lvw = isxyz ? "Rk" : "Lv";
+                // A printed "?" is stored below zero (-1 or -2), so never the raw number.
+                const std::string atk = StatStr(c->atk), def = StatStr(c->def);
                 if (c->type_raw & TYPE_LINK)
-                    std::snprintf(line3, sizeof(line3), "%s  %d/LINK", attr, c->atk);
+                    std::snprintf(line3, sizeof(line3), "%s  %s/LINK", attr, atk.c_str());
                 else if (ispend)
-                    std::snprintf(line3, sizeof(line3), "%s  %d/%d  %s%d  Scale %d/%d",
-                                  attr, c->atk, c->def, lvw, c->level, c->scale, c->rscale);
+                    std::snprintf(line3, sizeof(line3), "%s  %s/%s  %s%d  Scale %d/%d",
+                                  attr, atk.c_str(), def.c_str(), lvw, c->level, c->scale, c->rscale);
                 else
-                    std::snprintf(line3, sizeof(line3), "%s  %d/%d  %s%d",
-                                  attr, c->atk, c->def, lvw, c->level);
+                    std::snprintf(line3, sizeof(line3), "%s  %s/%s  %s%d",
+                                  attr, atk.c_str(), def.c_str(), lvw, c->level);
                 rdl->AddText(small_font, small_sz, ImVec2(tx, ty + line*2),
                              theme::U32(theme::HEX_DP_MUTED), line3);
             }

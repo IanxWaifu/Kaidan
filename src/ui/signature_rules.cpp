@@ -41,6 +41,8 @@ struct Rule {
 };
 using Rules = std::unordered_map<uint32_t, std::vector<Rule>>;      // by card; a card with no rules in it shows none
 Rules g_rules;
+std::unordered_map<uint32_t, int> g_mats;   // by card: the scene it has on the duel mat
+std::unordered_map<uint32_t, std::string> g_from;   // by card: the repository whose file has the say, empty = the player's own
 std::unordered_map<int, bool> g_drawn;      // by cut-in: is its picture there?
 
 // A file as it was when it was last read.
@@ -216,7 +218,7 @@ uint32_t IdOf(const std::string& s) {
 
 // Adds what one file says to `rules`, leaving out the cards an earlier file has.
 // False = it could not be opened just now.
-bool ReadFile(const Source& src, Rules& rules, Errors& errors) {
+bool ReadFile(const Source& src, Rules& rules, std::unordered_map<uint32_t, int>& mats, std::unordered_map<uint32_t, std::string>& from, Errors& errors) {
     const std::string name = Shown(src.path);
     if (src.size > kMaxFile) { errors.Say(name, 0, "it is too big to be a list of cut-ins"); return true; }
     std::ifstream f(src.path, std::ios::binary);
@@ -227,9 +229,11 @@ bool ReadFile(const Source& src, Rules& rules, Errors& errors) {
     if (text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);                // Notepad's mark at the start of a file
     if (text.compare(0, 2, "\xFF\xFE") == 0 || text.compare(0, 2, "\xFE\xFF") == 0) { errors.Say(name, 0, "save it as UTF-8, not UTF-16"); return true; }
 
+    const fs::path folder = src.path.parent_path().parent_path();      // repositories/<name>, or nothing
     std::unordered_map<uint32_t, bool> mine;      // the cards this file names: does it have the say?
     std::vector<Rule>* card = nullptr;            // the card the lines are about
     enum class Skip { No, Card, Plays } skip = Skip::No;      // lines passed over in silence: the reason was already given
+    uint32_t about = 0;
     int cutin = 0, n = 0;
     for (size_t at = 0; at < text.size();) {
         const size_t end = std::min(text.find('\n', at), text.size());
@@ -244,18 +248,23 @@ bool ReadFile(const Source& src, Rules& rules, Errors& errors) {
             const auto [it, first] = mine.try_emplace(code, false);
             if (first) {
                 it->second = rules.try_emplace(code).second;
-                if (!it->second) engine::DebugLog("[cut-ins] %u in %s is not used: a file before it has that card", code, name.c_str());
+                if (it->second) from[code] = Shown(folder.filename());
+                else engine::DebugLog("[cut-ins] %u in %s is not used: a file before it has that card", code, name.c_str());
             }
-            if (it->second) { card = &rules[code]; skip = Skip::No; }
+            if (it->second) { card = &rules[code]; about = code; skip = Skip::No; }
             continue;
         }
         if (skip == Skip::Card) continue;
         const size_t eq = line.find('=');
         if (eq == std::string::npos) { errors.Say(name, n, "expected \"cutin = ...\" or \"plays = ...\""); continue; }
         const std::string key = Trim(line.substr(0, eq)), value = Trim(line.substr(eq + 1));
-        if (key != "cutin" && key != "plays") errors.Say(name, n, "\"" + key + "\" is not cutin or plays");
+        if (key != "cutin" && key != "plays" && key != "mat") errors.Say(name, n, "\"" + key + "\" is not cutin, plays or mat");
         else if (!card) errors.Say(name, n, "it is under no card's ID");
-        else if (key == "cutin") {
+        else if (key == "mat") {                              // a Field Spell's scene on the duel mat
+            const int scene = Named(value.c_str());
+            if (HasMat(scene)) mats[about] = scene;
+            else errors.Say(name, n, "nothing called \"" + value + "\" lives on the mat");
+        } else if (key == "cutin") {
             cutin = value == "none" ? kNoCutin : Named(value.c_str());
             skip = cutin ? Skip::No : Skip::Plays;
             if (!cutin) errors.Say(name, n, "there is no cut-in called \"" + value + "\"");
@@ -288,15 +297,33 @@ void LoadRules() {
     std::vector<Source> now = Sources();
     if (g_loaded && now == g_read) return;
     Rules rules;
+    std::unordered_map<uint32_t, int> mats;
+    std::unordered_map<uint32_t, std::string> from;
     Errors errors;
     bool all = true;
     for (const Source& s : now)
-        if (!ReadFile(s, rules, errors)) { all = false; engine::DebugLog("[cut-ins] %s could not be opened just now", Shown(s.path).c_str()); }
+        if (!ReadFile(s, rules, mats, from, errors)) { all = false; engine::DebugLog("[cut-ins] %s could not be opened just now", Shown(s.path).c_str()); }
     if (errors.count > kMaxErrors) engine::DebugLog("[cut-ins] and %d more errors", errors.count - kMaxErrors);
     engine::DebugLog("[cut-ins] read %zu cards from %zu files", rules.size(), now.size());
     g_rules.swap(rules);
+    g_mats.swap(mats);
+    g_from.swap(from);
     g_read.swap(now);
     g_loaded = all;      // one that was busy (being saved or synced) is tried again next time
+}
+
+std::vector<Listed> AllListed() {
+    std::vector<Listed> out;
+    for (const auto& [code, card] : g_rules)
+        for (const Rule& r : card) {
+            const std::string name = NameOf(r.cutin);
+            if (std::any_of(out.begin(), out.end(), [&](const Listed& l) { return l.code == code && l.cutin == name; })) continue;
+            const auto [it, first] = g_drawn.try_emplace(r.cutin, false);
+            if (first) it->second = !PictureFile(Picture(r.cutin)).empty();
+            if (it->second) out.push_back({ code, name, g_from[code] });
+        }
+    std::sort(out.begin(), out.end(), [](const Listed& a, const Listed& b) { return a.code != b.code ? a.code < b.code : a.cutin < b.cutin; });
+    return out;
 }
 
 int For(const Moment& m) {
@@ -323,8 +350,18 @@ int For(const Moment& m) {
     return 0;
 }
 
+int MatFor(uint32_t code) {
+    const auto it = g_mats.find(code);
+    if (it == g_mats.end()) return 0;
+    const auto [d, first] = g_drawn.try_emplace(it->second, false);
+    if (first && !(d->second = !PictureFile(Picture(it->second)).empty()))
+        engine::DebugLog("[cut-ins] %s.png is in no cut-ins folder: its artwork lies on the mat", Picture(it->second));
+    return d->second ? it->second : 0;
+}
+
 void WarmFor(uint32_t code) {
     if (const auto card = g_rules.find(code); card != g_rules.end())
         for (const Rule& r : card->second) Warm(r.cutin);
+    if (const int scene = MatFor(code)) Warm(scene);
 }
 } // namespace kaidan::signature_fx

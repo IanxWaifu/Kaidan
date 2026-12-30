@@ -133,10 +133,11 @@ void ScreenDuel::RenderOwnCutin(ImDrawList* dl) {
     const int ready = signature_fx::Ready(own_which_);
     if (own_cutin_t_ < 0.0f || ready == 1) own_cutin_t_ += dt;
     else own_wait_ += dt;
-    if (ready < 0 || own_wait_ > 1.5f || own_cutin_t_ >= signature_fx::Duration(own_which_)) { own_cutin_on_ = false; return; }
+    if (ready < 0 || own_wait_ > 1.5f || own_cutin_t_ >= (own_rises_ ? signature_fx::RiseDuration(own_which_) : signature_fx::Duration(own_which_))) { own_cutin_on_ = false; return; }
     // Above every panel, so the whole duel darkens alike; under the settings if they are open.
     if (!settings::IsOpen()) dl = ImGui::GetForegroundDrawList();
-    if (own_cutin_t_ >= 0.0f) signature_fx::Draw(own_which_, dl, own_cutin_t_, board_cx_, board_cy_, !settings::Is3DPerspective());
+    if (own_rises_) signature_fx::Rise(own_which_, dl, own_cutin_t_, board_cx_, board_cy_);      // it comes up off the mat
+    else if (own_cutin_t_ >= 0.0f) signature_fx::Draw(own_which_, dl, own_cutin_t_, board_cx_, board_cy_, !settings::Is3DPerspective());
 }
 
 } // namespace kaidan

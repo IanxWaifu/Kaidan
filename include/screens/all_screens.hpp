@@ -1989,6 +1989,7 @@ private:
     // A card's own cut-in (ui/signature_fx), as it is activated or Summoned.
     uint32_t own_seen_id_ = 0;
     int      own_which_ = 0;
+    bool     own_rises_ = false;        // it comes up off the duel mat
     bool     own_cutin_on_ = false;
     float    own_cutin_t_ = 0.0f;       // below 0: the card is still seen to be activated
     float    own_wait_ = 0.0f;          // spent waiting for its picture

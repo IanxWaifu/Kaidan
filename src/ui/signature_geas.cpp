@@ -20,7 +20,7 @@ namespace {
 constexpr float kPi = 3.14159265f;
 constexpr float kLunge = 0.58f, kReach = 0.86f;        // the arm leaves; it is as near as it comes, and stays there
 constexpr float kGrip = 1.16f, kShut = 1.36f;          // the hand starts to close; it is a fist
-constexpr float kRoar = 1.42f, kLeave = 3.05f;         // the jaws open; he goes
+constexpr float kRoar = 1.42f, kLeave = 2.38f;         // the jaws open; he goes
 constexpr float kFlare = kRoar + 0.18f;                // his eye blazes
 constexpr float kMidX = 1235.0f, kMidY = 600.0f;       // what he is centred on
 

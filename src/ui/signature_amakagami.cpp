@@ -11,7 +11,7 @@ using namespace pen;
 #include "amakagami_parts.inc"
 
 constexpr float kFalls = 0.62f, kDrop = 1.20f;         // the tear leaves her, and meets the water
-constexpr float kLeave = 3.55f;                        // she goes
+constexpr float kLeave = 2.94f;                        // she goes
 constexpr float kMiddle = 2200.0f, kWater = 2000.0f;   // of the painting: her middle, and where the water lies
 constexpr V2 kFire{ 1790, 345 };                       // over her hand
 constexpr Tint kWhite{ 1, 1, 1 };

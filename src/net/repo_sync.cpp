@@ -20,7 +20,9 @@
   #define WIN32_LEAN_AND_MEAN
   #include <windows.h>
   #include <winhttp.h>
+  #include <bcrypt.h>
   #pragma comment(lib, "winhttp.lib")
+  #pragma comment(lib, "bcrypt.lib")
 #endif
 
 namespace fs = std::filesystem;
@@ -545,11 +547,14 @@ public:
             // The whole body must be read, even past an error, for WinHTTP to
             // hand the connection back for the next request.
             DWORD avail = 0;
-            while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+            for (;;) {
+                // A connection lost half way is a failure, never a finished file.
+                if (!WinHttpQueryDataAvailable(hRequest, &avail)) { err = "connection lost"; ok = false; out_body.clear(); break; }
+                if (avail == 0) break;
                 const size_t at = out_body.size();
                 out_body.resize(at + avail);
                 DWORD read = 0;
-                if (!WinHttpReadData(hRequest, &out_body[at], avail, &read)) { out_body.resize(at); break; }
+                if (!WinHttpReadData(hRequest, &out_body[at], avail, &read)) { err = "connection lost"; ok = false; out_body.clear(); break; }
                 out_body.resize(at + read);
                 // Security: no card file (or repo listing) is anywhere near this.
                 if (out_body.size() > kMaxDownloadBytes) {
@@ -567,6 +572,25 @@ private:
     HINTERNET session_ = nullptr;
     HINTERNET connect_ = nullptr;
 };
+
+// The SHA GitHub lists for a file: SHA-1 of "blob <size>\0" and its bytes. Empty
+// if Windows cannot work it out.
+static std::string BlobSha(const std::string& data) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE h = nullptr;
+    unsigned char d[20] = {};
+    const std::string head = "blob " + std::to_string(data.size());
+    const bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA1_ALGORITHM, nullptr, 0) == 0 &&
+                    BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0 &&
+                    BCryptHashData(h, (PUCHAR)head.c_str(), (ULONG)head.size() + 1, 0) == 0 &&
+                    BCryptHashData(h, (PUCHAR)data.data(), (ULONG)data.size(), 0) == 0 &&
+                    BCryptFinishHash(h, d, sizeof(d), 0) == 0;
+    if (h) BCryptDestroyHash(h);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    std::string s;
+    if (ok) for (unsigned char c : d) { s += "0123456789abcdef"[c >> 4]; s += "0123456789abcdef"[c & 15]; }
+    return s;
+}
 
 // A single request on a connection of its own (the repository listing).
 static bool HttpsGet(const std::wstring& host, const std::wstring& path,
@@ -685,7 +709,7 @@ static bool ShouldTrack(const std::string& path) {
 // ── What a sync changed ──────────────────────────────────────────────────────
 // The cards of the databases it replaces, read before and after: a hash of each one's
 // numbers and one of its words is enough to say what became of it.
-static std::string DisplayName(const RepoConfig& rc);
+
 struct CardRow { std::string name, all; size_t stats = 0, text = 0; };
 using CardRows = std::unordered_map<uint32_t, CardRow>;
 static void ReadRows(const fs::path& path, CardRows& out) {
@@ -746,6 +770,11 @@ static SyncStats SyncOne(const RepoConfig& rc, size_t max_workers) {
     }
     auto entries = ParseTree(body);
     if (entries.empty()) { st.error = "repo tree was empty or unreadable"; return st; }
+    // The very version that was listed. The files are asked for by the branch's name, but for
+    // some minutes after a change that can still give the old copy: a file that did not come,
+    // or not as listed, is asked for again by this.
+    std::string at_version = ExtractJsonString(body.substr(0, body.find("\"tree\":")), "sha");
+    if (at_version.size() != 40 || at_version.find_first_not_of("0123456789abcdef") != std::string::npos) at_version = branch;
 
     // What is on disk now, by path (a map: the old linear search was run once
     // per file, which is ~4 million string compares for a 2,000-file repo).
@@ -786,17 +815,26 @@ static SyncStats SyncOne(const RepoConfig& rc, size_t max_workers) {
     // a file is mostly waiting on the network, so eight in flight finish about
     // three times sooner again than one reused connection (6 ms a file against
     // 17, measured). Each worker writes only its own files.
+    std::vector<size_t> todo = jobs;
     std::atomic<size_t> next{0};
+    bool first_round = true, last_round = false;
     auto worker = [&]() {
         HttpsClient raw(L"raw.githubusercontent.com");
-        for (size_t j; (j = next.fetch_add(1)) < jobs.size(); ) {
-            Item& it = items[jobs[j]];
+        for (size_t j; (j = next.fetch_add(1)) < todo.size(); ) {
+            Item& it = items[todo[j]];
             const std::string& rel = it.te->path;
             std::string fbody, ferr;
             const std::wstring rawPath = L"/" + Widen(rc.owner) + L"/" + Widen(rc.repo) + L"/" +
-                                         Widen(branch) + L"/" + Widen(rel);
+                                         Widen(first_round ? branch : at_version) + L"/" + Widen(rel);
             // One file failing shouldn't abort the whole sync — it retries next time.
-            if (raw.Get(rawPath, nullptr, fbody, ferr)) {
+            // What came has to be the very file the list names, or an old or broken
+            // copy would be noted down as the new one and stay.
+            bool got = raw.Get(rawPath, nullptr, fbody, ferr);
+            if (got && !it.te->sha.empty()) {
+                const std::string sha = BlobSha(fbody);
+                got = sha.empty() || sha == it.te->sha;
+            }
+            if (got) {
                 // Written beside the real file and moved over it only when
                 // complete, so a full disk or a crash mid-write never leaves a
                 // truncated .cdb or .lua for the loaders to read.
@@ -829,14 +867,27 @@ static SyncStats SyncOne(const RepoConfig& rc, size_t max_workers) {
                 if (!wrote) { std::error_code rec; fs::remove(tmp, rec); }
                 it.ok = wrote;
             }
-            tick();
+            if (it.ok || last_round) tick();
         }
     };
-    const size_t n_workers = std::min<size_t>(std::max<size_t>(1, max_workers), jobs.size());
-    std::vector<std::thread> pool;
-    for (size_t i = 1; i < n_workers; ++i) pool.emplace_back(worker);
-    if (n_workers > 0) worker();            // this thread is the eighth
-    for (auto& t : pool) t.join();
+    // One stalled download among many used to leave its file out until the game was
+    // next started (a new cut-in's picture, say), so what did not come is asked for
+    // again, on new connections. Not when nothing at all came: then it is the network.
+    constexpr int kRounds = 3;
+    for (int round = 1; !todo.empty(); ++round) {
+        first_round = round == 1;
+        last_round = round == kRounds;
+        next.store(0);
+        const size_t n_workers = std::min<size_t>(std::max<size_t>(1, max_workers), todo.size());
+        std::vector<std::thread> pool;
+        for (size_t i = 1; i < n_workers; ++i) pool.emplace_back(worker);
+        worker();                               // this thread is the eighth
+        for (auto& t : pool) t.join();
+        todo.erase(std::remove_if(todo.begin(), todo.end(), [&](size_t k) { return items[k].ok; }), todo.end());
+        if (last_round || todo.empty()) break;
+        if (todo.size() == jobs.size() && jobs.size() > 3) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(700 * round));
+    }
 
     std::vector<std::pair<std::string,std::string>> newManifest;
     newManifest.reserve(items.size());
@@ -916,7 +967,7 @@ static const auto         g_t0 = std::chrono::steady_clock::now();
 // it, so the new repository is not left waiting for the next launch.
 static std::atomic<bool> g_again{false};
 
-static std::string DisplayName(const RepoConfig& rc) {
+std::string DisplayName(const RepoConfig& rc) {
     for (const auto& s : StandardRepos())
         if (LowerStr(s.cfg.owner) == LowerStr(rc.owner) && LowerStr(s.cfg.repo) == LowerStr(rc.repo))
             return s.name;

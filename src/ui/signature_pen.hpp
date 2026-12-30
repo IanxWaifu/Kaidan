@@ -32,19 +32,31 @@ inline V2 Turn(V2 p, V2 o, float a) {
 // Where a mesh is finer: `nx` and `ny` of its cells lie between these two points of the painting.
 struct Fine { V2 from, to; int nx, ny; };
 
+// Where a picture lies when it is not flat on the screen: on the duel mat, or on its way up from it.
+struct Stage {
+    ImVec2 (*place)(const Stage&, V2 p, ImVec2 flat) = nullptr;      // where a point of the painting is
+    float  (*seen)(const Stage&, V2 p, float flat) = nullptr;        // how much of it is seen there
+    const void* of = nullptr;
+};
+
 struct Pen {
     ImDrawList* dl = nullptr;
     const float (*parts)[7] = nullptr;
     float aw = 1, ah = 1;                              // the picture's size
     float ox = 0, oy = 0, u = 1, size = 1, show = 1, bottom = 0;
     float midx = 0, midy = 0;                          // the point of the painting that stands at ox, oy
+    float tone = 1;                                    // all its colours by this
+    const Stage* stage = nullptr;                      // null: flat on the screen
 
-    ImVec2 at(V2 p) const { return { ox + (p.x - midx) * size * u, oy + (p.y - midy) * size * u }; }
+    ImVec2 flat(V2 p) const { return { ox + (p.x - midx) * size * u, oy + (p.y - midy) * size * u }; }
+    ImVec2 at(V2 p) const { return stage ? stage->place(*stage, p, flat(p)) : flat(p); }
     float below() const { return midy + (bottom - oy) / (u * size); }            // the painting's y at the foot of the screen
     float above() const { return midy - oy / (u * size); }                       // and at its head
     // 1 inside the screen, going out softly toward its left, right and upper edge (`head` false: not that one).
-    float inside(V2 p, bool head) const {
-        const ImVec2 q = at(p);
+    float inside(V2 p, bool head) const { return stage ? 1.0f : within(p, head); }          // on a stage `rim` has the say
+    float rim(V2 p) const { return stage ? stage->seen(*stage, p, within(p, true)) : 1.0f; }
+    float within(V2 p, bool head) const {
+        const ImVec2 q = flat(p);
         return sm(0.0f, 110.0f * u, q.x) * sm(0.0f, 110.0f * u, ImGui::GetIO().DisplaySize.x - q.x) * (head ? sm(-30.0f * u, 60.0f * u, q.y) : 1.0f);
     }
     static int byte(float x) { return (int)(cl(x) * 255.0f + 0.5f); }
@@ -76,7 +88,8 @@ struct Pen {
             float a = 1.0f;
             Tint s = c;
             move(v, a, s);
-            dl->PrimWriteVtx(at(v), { (p[0] + fx) / aw, (p[1] + fy) / ah }, IM_COL32(byte(s.r), byte(s.g), byte(s.b), byte(a * alpha)));
+            if (stage) a *= rim(v);
+            dl->PrimWriteVtx(at(v), { (p[0] + fx) / aw, (p[1] + fy) / ah }, IM_COL32(byte(s.r * tone), byte(s.g * tone), byte(s.b * tone), byte(a * alpha)));
         }
     }
     // A light, a puff or a feather round a point of the painting.

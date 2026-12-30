@@ -13,7 +13,7 @@ using namespace pen;
 constexpr float kSnuff = 0.86f;                        // the light from above goes out
 constexpr float kOpen = 1.04f;                         // red swells up behind him, and the smoke with it
 constexpr float kSlam = 1.90f;                         // the sword comes down
-constexpr float kLeave = 3.38f;                        // the tendrils close
+constexpr float kLeave = 2.62f;                        // the tendrils close
 constexpr V2 kVisor{ 1962, 336 };
 constexpr V2 kHeart{ 1985, 760 };                      // what the smoke turns round
 constexpr Tint kWhite{ 1, 1, 1 }, kPale{ 1.0f, 0.88f, 0.66f }, kBlood{ 0.86f, 0.02f, 0.05f }, kRed{ 1.0f, 0.07f, 0.07f }, kDeep{ 0.40f, 0.0f, 0.03f }, kHot{ 1.0f, 0.60f, 0.48f }, kVoid{ 0.012f, 0.004f, 0.010f };
@@ -128,7 +128,7 @@ void Haze(const Pen& p, int seed, int count, float t, float y0, float y1, float 
 
 float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
-    const float out = cl((t - kLeave) / (kEnd - kLeave)), vis = sm(0.0f, 0.34f, t) * (1.0f - sm(0.88f, 1.0f, out));
+    const float out = cl((t - kLeave) / (kEnd - kLeave)), vis = sm(0.0f, 0.34f, t) * (1.0f - sm(0.72f, 1.0f, out));
     const float open = t - kOpen, slam = t - kSlam, burst = slam < 0.0f ? 0.0f : std::exp(-slam * 3.2f), hell = 0.42f * sm(0.0f, 0.60f, open) + 0.58f * sm(-0.02f, 0.16f, slam);
     // the light from above: weak, then it stutters and is gone
     const float stutter = t < kSnuff - 0.30f ? 1.0f : 0.55f + 0.45f * std::sin(t * 61.0f) * std::sin(t * 23.0f);

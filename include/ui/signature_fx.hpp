@@ -50,10 +50,10 @@
 // Poltiquette, Accursed Lord: his cloak held shut flies open on all he has taken, he plants his foot,
 // raises his glass and his eyes catch the light. Pieces of cut-ins/accursed.png, bent as meshes
 // (ui/signature_accursed.cpp).
+#include "imgui.h"
 #include <cstdint>
 #include <string>
-
-struct ImDrawList;
+#include <vector>
 
 namespace kaidan::signature_fx {
 
@@ -70,10 +70,15 @@ struct Moment {
 // Find the files that say which card has which cut-in, and read them if any was
 // added, changed or removed since. At start-up and as each duel starts.
 void LoadRules();
+// Every card that has a cut-in which can play here: the game can draw it and its picture is there.
+// `repo`: the folder of the repository that says so, empty = the player's own cut-ins folder.
+struct Listed { uint32_t code = 0; std::string cutin, repo; };
+std::vector<Listed> AllListed();
 // The cut-in this plays, or 0. Below, `which` is that number.
 int For(const Moment& m);
 // The cut-in of this name, or 0.
 int Named(const char* name);
+const char* NameOf(int which);
 // Its picture's name, "cut-ins/geas", and the file that is: in the player's own cut-ins folder or a
 // repository's that is turned on. Empty = nobody has it. Any thread.
 const char* Picture(int which);
@@ -95,6 +100,36 @@ void Draw(int which, ImDrawList* dl, float t, float board_x, float board_y, bool
 
 // How far it darkens the duel this frame, 0 to 1, for what is drawn above it.
 float Veil();
+
+// ── Field Spells that live on the duel mat ──────────────────────────────────
+// Instead of its still artwork, a Field Spell can have a scene that moves on the mat ("mat = ..." in the .cfg). When
+// the cut-in of the same name plays while it lies there, the scene itself comes up off the table and goes back down.
+// The scene is drawn over the mat dimmed, and the mat's own picture is laid over it once more as light: the same look
+// as the still artworks have, whatever lies over what in the scene.
+struct Mat {
+    float x = 0, y = 0, w = 0, h = 0;                  // the mat's picture on the screen
+    float warp[9] = {};                                // 3D: the nine numbers that lay the flat mat into it
+    bool  deep = false;                                // false: seen from above, and `warp` is not used
+    float light = 0.7f;                                // how strongly the scene shows
+    float (*seen)(float nx, float ny) = nullptr;       // how much of it is there, at a point of the mat (0..1 across and down)
+    ImVec2 at(float nx, float ny) const {
+        if (!deep) return { x + nx * w, y + ny * h };
+        const float k = warp[6] * nx + warp[7] * ny + warp[8], d = k != 0.0f ? 1.0f / k : 0.0f;
+        return { x + (warp[0] * nx + warp[1] * ny + warp[2]) * d * w, y + (warp[3] * nx + warp[4] * ny + warp[5]) * d * h };
+    }
+};
+// The scene this card has on the mat, or 0.
+int MatFor(uint32_t code);
+bool HasMat(int which);
+// Draw it there, once a frame. `cloth`: the mat's own picture, which fills x, y, w, h.
+void OnMat(int which, ImDrawList* dl, const Mat& mat, ImTextureID cloth, float dt);
+// Where the mat is this frame, with or without a scene on it.
+void SetMat(const Mat& mat);
+// Its cut-in is the scene coming up off the mat.
+bool Rises(int which);
+// `t` seconds into its coming up; how long that takes.
+void Rise(int which, ImDrawList* dl, float t, float board_x, float board_y);
+float RiseDuration(int which);
 
 // Give the pictures back (leaving a duel).
 void Release();

@@ -6,6 +6,15 @@
 namespace kaidan::ui {
 struct ChangeEntry { const char* version; const char* date; const char* text; };
 static const ChangeEntry kChangelog[] = {
+    { "0.4.6", "Dec 30, 2026",
+      "**Cut-In Alpha**\n"
+      "- New Cut-Ins, and all of them now last about two and a half to three seconds.\n"
+      "**Recent Updates**\n"
+      "- Cards that got a new Cut-In are now listed under Cards, next to the new and changed ones, and the notice on the main menu shows them too.\n"
+      "**Card updates**\n"
+      "- A file that doesn't arrive, or arrives damaged, is now downloaded again right away. Before, it could stay missing until the next start.\n"
+      "**Fixed**\n"
+      "- Cards with ? as ATK or DEF now show ? in the Deck Editor's search list instead of a negative number.\n" },
     { "0.4.5", "Dec 28, 2026",
       "**Cut-In Alpha**\n"
       "- Cut-ins are shorter and snappier.\n" },

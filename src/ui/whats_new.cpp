@@ -4,6 +4,7 @@
 #include "ui/skin.hpp"
 #include "ui/fonts.hpp"
 #include "ui/textures.hpp"
+#include "ui/signature_fx.hpp"
 #include "net/repo_sync.hpp"
 #include "card.hpp"
 #include "card_db.hpp"
@@ -24,6 +25,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -45,9 +47,16 @@ struct Entry {
 static std::vector<Entry> s_log;     // newest last
 static std::vector<Entry> s_news;    // brought this session and not yet looked at
 static bool   s_updated = false;     // the game itself is newer than last time
+static bool   s_played = false;      // not the first time it runs here
 static bool   s_open = false, s_cards = false;
 static double s_news_t0 = -1.0;      // since the corner first showed it
 static const size_t kKeep = 24, kKeepCards = 400, kKeepText = 3000000;
+
+// New cards first, then those with a new cut-in, then the rest.
+static bool IsNew(const CardChange& c)     { return (c.what & rs::kCardNew) != 0; }
+static bool HasCutIn(const CardChange& c)  { return (c.what & rs::kCardCutIn) != 0; }
+static bool IsChanged(const CardChange& c) { return !IsNew(c) && (c.what & ~rs::kCardCutIn) != 0; }
+static int  Rank(const CardChange& c)      { return IsNew(c) ? 0 : HasCutIn(c) ? 1 : 2; }
 
 static std::string LogPath() { return prefs::ConfigPath("updates.log"); }
 static std::string Clean(std::string s) {
@@ -131,23 +140,92 @@ void Init() {
     // Someone who has played before has settings of their own, or has been updated before.
     const bool played = !prefs::GetStr("graphics_api").empty() || !prefs::GetStr("resolution").empty() || std::filesystem::exists("update", ec);
     s_updated = seen.empty() ? played : seen != now;
+    s_played = played;
     if (seen != now) prefs::SetStr("seen_version", now);
-    if (const char* d = std::getenv("KAIDAN_DEV_NEWS")) {      // "ids new;ids changed": a staged card update
+    if (const char* d = std::getenv("KAIDAN_DEV_NEWS")) {      // "ids new;ids changed;ids with a new cut-in": a staged card update
         Entry e; e.when = (long long)std::time(nullptr); e.repo = "AimersCustoms"; e.files = 3;
         uint8_t what = rs::kCardNew;
         for (const char* p = d; *p; ) {
             char* q = nullptr; const unsigned long v = std::strtoul(p, &q, 10);
-            if (q == p) { if (*p == ';') what = rs::kCardText | rs::kCardEffect; ++p; continue; }
+            if (q == p) { if (*p == ';') what = what == rs::kCardNew ? rs::kCardText | rs::kCardEffect : rs::kCardCutIn; ++p; continue; }
             e.cards.push_back({ (uint32_t)v, what, "" }); p = q;
         }
         s_log.push_back(e); s_news.push_back(e); s_updated = true;
     }
 }
 
+// ── New cut-ins ──────────────────────────────────────────────────────────────
+// Which card has one is in the repositories' files, how it is drawn is in the game: either can come
+// first. So it is not what a sync brought that counts, but what can play here now and could not before.
+static std::string SeenPath() { return prefs::ConfigPath("cut-ins.seen"); }
+static std::set<std::string> s_seen;      // "900800 binghoul"
+static std::vector<std::string> s_whole;  // folders of repositories that came down whole this time
+static double   s_check = -1.0;           // when a sync last brought something not looked through yet
+static uint32_t s_check_gen = 0;
+// What each card has that has not been told of yet, by repository folder. They count as told from now on.
+static std::vector<signature_fx::Listed> TakeCutIns() {
+    std::vector<signature_fx::Listed> out;
+    for (signature_fx::Listed& l : signature_fx::AllListed())
+        if (card_db::Find(l.code) && s_seen.insert(std::to_string(l.code) + " " + l.cutin).second && !l.repo.empty()) out.push_back(std::move(l));      // the player's own are no news to them
+    return out;
+}
+static void SaveSeen() {
+    std::ofstream f(SeenPath(), std::ios::binary | std::ios::trunc);
+    for (const std::string& s : s_seen) f << s << '\n';
+}
+static void AddCutIn(Entry& e, const signature_fx::Listed& l) {
+    for (CardChange& c : e.cards) if (c.id == l.code) { c.what |= rs::kCardCutIn; return; }
+    if (e.cards.size() < kKeepCards) e.cards.push_back({ l.code, rs::kCardCutIn, card_db::Find(l.code)->name });
+}
+// Tells of the new ones: with what the same repository brought this session if it is still news, else as an entry of its own.
+static void NoteCutIns() {
+    const size_t had = s_seen.size();
+    const std::vector<signature_fx::Listed> fresh = TakeCutIns();
+    bool any = false;
+    for (const rs::RepoConfig& rc : rs::LoadConfig()) {
+        std::vector<const signature_fx::Listed*> v;
+        for (const signature_fx::Listed& l : fresh) if (l.repo == rc.folder) v.push_back(&l);
+        if (v.empty() || std::find(s_whole.begin(), s_whole.end(), rc.folder) != s_whole.end()) continue;      // a whole new repository: all of it is new
+        const std::string name = rs::DisplayName(rc);
+        Entry e; e.when = (long long)std::time(nullptr); e.repo = name;
+        if (!s_news.empty() && s_news.back().repo == name && !s_log.empty() && s_log.back().when == s_news.back().when && s_log.back().repo == name) { e = std::move(s_log.back()); s_log.pop_back(); s_news.pop_back(); }
+        for (const auto* l : v) AddCutIn(e, *l);
+        std::stable_sort(e.cards.begin(), e.cards.end(), [](const CardChange& a, const CardChange& b) { return Rank(a) < Rank(b); });
+        s_log.push_back(e); s_news.push_back(std::move(e)); any = true;
+    }
+    s_whole.clear();
+    if (any) Save();
+    if (s_seen.size() != had) SaveSeen();
+}
+
+void InitCutIns() {
+    std::ifstream f(SeenPath(), std::ios::binary);
+    const bool first = !f;
+    for (std::string l; std::getline(f, l); ) { if (!l.empty() && l.back() == '\r') l.pop_back(); if (!l.empty()) s_seen.insert(l); }
+    f.close();
+    if (first) {
+        // Up to 0.4.5 nothing was kept. Those who played it know the ones it had; to a new player none is news.
+        static const char* const kOld[] = { "aeternum", "binghoul", "geas", "zorga", "accursed", "velitrus", "angramalog", "hotaru", "tenshin", "amakagami", "malbriva", "plagrixva", "belial", "astaroth" };
+        for (const signature_fx::Listed& l : signature_fx::AllListed())
+            if (!s_played || std::find(std::begin(kOld), std::end(kOld), l.cutin) != std::end(kOld)) s_seen.insert(std::to_string(l.code) + " " + l.cutin);
+        SaveSeen();
+    }
+    NoteCutIns();
+}
+// After a sync, on the main menu and never in a duel: once the cards it brought are loaded too.
+static void CheckCutIns(double now) {
+    if (s_check < 0.0 || rs::IsBusy() || (card_db::Generation() == s_check_gen && now - s_check < 3.0)) return;
+    s_check = -1.0;
+    signature_fx::LoadRules();
+    NoteCutIns();
+}
+
 void OnSync(const std::vector<rs::SyncStats>& results) {
     bool any = false;
     for (const rs::SyncStats& r : results) {
         if (!r.ok || r.updated <= 0) continue;
+        if (r.fresh) s_whole.push_back(r.folder);
+        s_check = ImGui::GetTime(); s_check_gen = card_db::Generation();
         Entry e;
         e.when = (long long)std::time(nullptr); e.repo = r.name.empty() ? r.folder : r.name;
         e.fresh = r.fresh; e.total = r.total; e.removed = r.removed; e.files = r.updated;
@@ -156,8 +234,7 @@ void OnSync(const std::vector<rs::SyncStats>& results) {
             if (c.name.empty()) { if (const Card* k = card_db::Find(c.id)) c.name = k->name; else continue; }
             e.cards.push_back(std::move(c));
         }
-        std::stable_sort(e.cards.begin(), e.cards.end(), [](const CardChange& a, const CardChange& b) {
-            return ((a.what & rs::kCardNew) != 0) > ((b.what & rs::kCardNew) != 0); });
+        std::stable_sort(e.cards.begin(), e.cards.end(), [](const CardChange& a, const CardChange& b) { return Rank(a) < Rank(b); });
         if (e.cards.size() > kKeepCards) e.cards.resize(kKeepCards);
         s_log.push_back(e); s_news.push_back(std::move(e));
         any = true;
@@ -187,20 +264,22 @@ static void    Text(ImDrawList* dl, ImFont* f, float sz, ImVec2 p, ImU32 col, co
     dl->AddText(f, sz, p, col, (t + "...").c_str());
 }
 static std::string What(uint8_t w) {
-    if (w & rs::kCardNew) return "New card";
+    if (w & rs::kCardNew) return w & rs::kCardCutIn ? "New card, with a Cut-In" : "New card";
+    if (w == rs::kCardCutIn) return "New Cut-In";
     std::string s;
     auto add = [&](uint8_t b, const char* n) { if (w & b) { if (!s.empty()) s += ", "; s += n; } };
     add(rs::kCardStats, "Stats"); add(rs::kCardText, "Text"); add(rs::kCardEffect, "Effect"); add(rs::kCardArt, "Artwork");
-    return s + " changed";
+    return s + " changed" + (w & rs::kCardCutIn ? ", new Cut-In" : "");
 }
 static bool Compared(const CardChange& c) { return !c.was.empty() && !c.now.empty(); }
 static std::string Count(int n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
-static int  NewIn(const Entry& e) { int n = 0; for (const CardChange& c : e.cards) if (c.what & rs::kCardNew) ++n; return n; }
+static int  CountIf(const Entry& e, bool (*f)(const CardChange&)) { int n = 0; for (const CardChange& c : e.cards) if (f(c)) ++n; return n; }
 static std::string Summary(const Entry& e) {
     if (e.fresh) return "Repository installed: " + Count(e.total, "card", "cards");
-    const int nw = NewIn(e), ch = (int)e.cards.size() - nw;
+    const int nw = CountIf(e, IsNew), cu = CountIf(e, HasCutIn), ch = CountIf(e, IsChanged);
     std::string s;
     if (nw) s = Count(nw, "new card", "new cards");
+    if (cu) s += (s.empty() ? "" : ", ") + Count(cu, "new Cut-In", "new Cut-Ins");
     if (ch) s += (s.empty() ? "" : ", ") + std::to_string(ch) + " changed";
     if (e.removed) s += (s.empty() ? "" : ", ") + std::to_string(e.removed) + " removed";
     return s.empty() ? Count(e.files, "file updated", "files updated") : s;
@@ -354,21 +433,22 @@ static float UpdatedPanel(ImDrawList* dl, ImVec2 p1, float w, float a) {
 // The cards that came down, dealt out of one stack into a fan.
 static float CardsPanel(ImDrawList* dl, ImVec2 p1, float w, float a, float t) {
     std::vector<const CardChange*> v;
-    int nw = 0, ch = 0, files = 0, total = 0; std::string names;
+    int nw = 0, cu = 0, ch = 0, files = 0, total = 0; std::string names;
     for (const Entry& e : s_news) {
-        const int n = NewIn(e); nw += n; ch += (int)e.cards.size() - n; files += e.files; total += e.fresh ? e.total : 0;
+        nw += CountIf(e, IsNew); cu += CountIf(e, HasCutIn); ch += CountIf(e, IsChanged); files += e.files; total += e.fresh ? e.total : 0;
         if (names.find(e.repo) == std::string::npos) names += (names.empty() ? "" : ", ") + e.repo;
     }
-    for (int pass = 0; pass < 2; ++pass)
-        for (const Entry& e : s_news) for (const CardChange& c : e.cards) if (((c.what & rs::kCardNew) != 0) == (pass == 0)) v.push_back(&c);
+    for (int pass = 0; pass < 3; ++pass)
+        for (const Entry& e : s_news) for (const CardChange& c : e.cards) if (Rank(c) == pass) v.push_back(&c);
     const int n = (int)std::min<size_t>(v.size(), 7);
     const float in = S(14.0f), ch_ = S(98.0f), cw = ch_ * 0.686f, fan = n ? ch_ + S(38.0f) : 0.0f, h = S(100.0f) + fan;
     const ImVec2 p0 = Panel(dl, p1, w, h, a);
     std::string sub;
     if (nw) sub = Count(nw, "new card", "new cards");
+    if (cu) sub += (sub.empty() ? "" : ", ") + Count(cu, "new Cut-In", "new Cut-Ins");
     if (ch) sub += (sub.empty() ? "" : ", ") + std::to_string(ch) + " changed";
     if (sub.empty()) sub = total ? Count(total, "card installed", "cards installed") : Count(files, "file updated", "files updated");
-    Text(dl, Body(), S(16.0f), ImVec2(p0.x + in, p0.y + S(10.0f)), theme::U32(theme::HEX_DP_GOLD_HI, a), nw ? "New cards" : total ? "Cards installed" : "Cards updated", w - in * 2.0f - S(22.0f));
+    Text(dl, Body(), S(16.0f), ImVec2(p0.x + in, p0.y + S(10.0f)), theme::U32(theme::HEX_DP_GOLD_HI, a), nw ? "New cards" : cu ? "New Cut-Ins" : total ? "Cards installed" : "Cards updated", w - in * 2.0f - S(22.0f));
     // The fan: a shallow arc about a point well below it.
     int over = -1;
     ImVec2 Q[7][4];
@@ -422,6 +502,7 @@ bool DrawCorner(ImDrawList* dl, float sw, float sh) {
     static double s_t0 = -1.0;
     const double now = ImGui::GetTime();
     if (s_t0 < 0.0) s_t0 = now;
+    CheckCutIns(now);
     // Never over the menu beside it, on a window that is not wide.
     const float w = std::clamp(sw * 0.5f - S(216.0f) - S(24.0f), S(200.0f), S(316.0f));
     ImVec2 at(S(24.0f) + w, sh - S(64.0f));                     // on the left: the Ace card has the right
@@ -706,7 +787,7 @@ static void ComparePage(float w) {
 static void CardsPage(float w) {
     if (s_log.empty()) {
         ImGui::Dummy(ImVec2(w, S(14.0f)));
-        Line("No card updates yet. When a card repository brings new or changed cards, they are listed here.", 0.0f, w, S(15.0f), theme::U32(theme::HEX_DP_MUTED, 1.0f), theme::U32(theme::HEX_DP_GOLD_HI, 1.0f));
+        Line("No card updates yet. When a card repository brings new or changed cards, or new Cut-Ins for them, they are listed here.", 0.0f, w, S(15.0f), theme::U32(theme::HEX_DP_MUTED, 1.0f), theme::U32(theme::HEX_DP_GOLD_HI, 1.0f));
         return;
     }
     for (size_t i = s_log.size(); i-- > 0; ) {
@@ -714,10 +795,11 @@ static void CardsPage(float w) {
         ImGui::PushID((int)i);
         if (i + 1 < s_log.size()) { ImGui::Dummy(ImVec2(w, S(6.0f))); skin::DpRule(w); ImGui::Dummy(ImVec2(w, S(4.0f))); }
         Head(w, e.repo, DateOf(e.when), nullptr);
-        std::vector<const CardChange*> nw, ch;
-        for (const CardChange& c : e.cards) ((c.what & rs::kCardNew) ? nw : ch).push_back(&c);
+        std::vector<const CardChange*> nw, cu, ch;
+        for (const CardChange& c : e.cards) { if (IsNew(c)) nw.push_back(&c); if (HasCutIn(c)) cu.push_back(&c); if (IsChanged(c)) ch.push_back(&c); }
         Line(Summary(e), 0.0f, w, S(15.0f), theme::U32(theme::HEX_DP_INK, 0.88f), theme::U32(theme::HEX_DP_GOLD_HI, 1.0f));
         if (!nw.empty()) Row("##new", w, "New", nw);
+        if (!cu.empty()) Row("##cut", w, "New Cut-Ins", cu);
         if (!ch.empty()) Row("##chg", w, "Changed", ch);
         ImGui::PopID();
     }

@@ -17,7 +17,7 @@ constexpr float kLook = 2.28f;                         // she looks at us
 constexpr float kBeat = 2.36f;                         // the moon's pulse
 constexpr float kSmirk = 2.46f;
 constexpr float kBurst = 2.76f;                        // the crows fly off
-constexpr float kLeave = 3.64f;                        // the dark closes
+constexpr float kLeave = 3.14f;                        // the dark closes
 constexpr V2 kMoon{ 2273, 346 }, kNeck{ 1465, 775 }, kElbow{ 1296, 1212 }, kHand{ 905, 1490 };
 constexpr Tint kWhite{ 1, 1, 1 }, kLilac{ 0.80f, 0.66f, 1.0f }, kViolet{ 0.46f, 0.24f, 0.78f }, kVoid{ 0.010f, 0.006f, 0.018f };
 
@@ -158,7 +158,7 @@ Bird Circling(int i, float t) {
 
 float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
-    const float out = cl((t - kLeave) / (kEnd - kLeave)), vis = sm(0.0f, 0.34f, t) * (1.0f - sm(0.80f, 1.0f, out)), black = sm(0.10f, 0.70f, out);
+    const float out = cl((t - kLeave) / (kEnd - kLeave)), vis = sm(0.0f, 0.34f, t) * (1.0f - sm(0.70f, 1.0f, out)), black = sm(0.10f, 0.70f, out);
     const float rise = t - kMoonUp, look = t - kLook, burst = t - kBurst;
     const float moon = 0.10f * sm(0.0f, 0.3f, t) + 0.62f * sm(0.0f, 0.75f, rise) + 0.28f * sm(-0.35f, 0.15f, look), flare = look > -0.1f ? std::exp(-std::max(look, 0.0f) * 2.6f) * sm(-0.1f, 0.05f, look) : 0.0f, breathe = 1.0f + 0.04f * std::sin(t * 2.3f);
 

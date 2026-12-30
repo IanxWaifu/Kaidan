@@ -3410,6 +3410,7 @@ static int g_dev_board_load = -1, g_dev_board_ui = -1;
 //   rev p loc c1 c2 c3 up to three cards turned up off the Deck (1) or Extra Deck (64)
 //   top p code         the top card of that Deck is face-up from now on (0 = no longer)
 //   conf p loc seq     a Set card is shown and put back
+//   act p code loc     that player activates the card there, if it may be
 //   rec                start the capture
 static int g_dev_glow = -1;      // the "glow" op: whose row is lit
 static void DevFxLive(duel::State& st) {
@@ -3622,6 +3623,7 @@ static void DevFxLive(duel::State& st) {
         }
         else if (o == "core") engine::DevFxScript(std::getenv("KAIDAN_DEV_LUA"));
         else if (o == "sys")  engine::SummonToFieldIdleByCode((uint8_t)a, (uint16_t)b, (uint32_t)c, (uint8_t)d, 0xff, 0);     // the SYS menu's own
+        else if (o == "act")  { const engine::IdleAction* q = engine::ActivatableByCodeAt((uint32_t)b, (uint32_t)c, (uint8_t)a); engine::DebugLog("[dev] act %d: %s\n", b, q ? "yes" : "no"); if (q) engine::ChooseIdleAction(*q); }     // a player activates that card
         else if (o == "at")   { if (engine::AwaitingPlace()) engine::ChoosePlacement((uint8_t)b, (uint32_t)c, (uint8_t)a); else if (engine::AwaitingChain()) engine::DeclineChain(); }
         else if (o == "bsave") { boards::Board bd_; if (engine::TakeBoard(bd_)) { bd_.name = "dev" + std::to_string(a); bd_.date = "2026-12-24 12:00"; std::string er; boards::Save(bd_, &er); } else engine::DebugLog("[dev] no board: %s\n", engine::WhyNoBoard()); }
         else if (o == "bload") g_dev_board_load = a;
@@ -3646,7 +3648,7 @@ static engine::OwnCutin OwnCutinFor(const signature_fx::Moment& m) {
     const int which = signature_fx::For(m);
     if (!which) return {};
     const float lead = m.kind == signature_fx::Moment::Summon ? 0.0f : kOwnCutinLead;
-    return { which, lead, lead + signature_fx::Duration(which) };
+    return { which, lead, lead + (signature_fx::Rises(which) ? signature_fx::RiseDuration(which) : signature_fx::Duration(which)) };
 }
 static constexpr float kXyzCutinClear = 1.78f;       // how far into the Xyz cut-in it falls in on itself, off the field
 // A piercing attack on a Set monster, strong enough to end the duel if there is little behind it.
@@ -5168,6 +5170,10 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
         }
         if (top > 0 && fl[top].in >= 1.0f && fl[top].out <= 0.0f) fl.erase(fl.begin(), fl.begin() + top);
         fl.erase(std::remove_if(fl.begin(), fl.end(), [](const FieldLayer& l) { return l.out >= 1.0f; }), fl.end());
+        signature_fx::Mat live_mat;
+        live_mat.x = mat_x; live_mat.y = mat_y; live_mat.w = mat_w; live_mat.h = mat_h; live_mat.light = strength; live_mat.deep = persp3d;
+        std::copy(kH, kH + 9, live_mat.warp);
+        signature_fx::SetMat(live_mat);
         if (!fl.empty() && strength > 0.0f) {
             // The grid over the mat, fading out just inside the mat's own border. Worked out
             // again only when the mat has moved.
@@ -5186,8 +5192,31 @@ void ScreenDuel::RenderField(App& app, float fx, float fy, float fw, float fh) {
             }
             dfx::Sheet sh[4];
             int n = 0;
+            // Where a Field Spell that lives on the mat is drawn (signature_fx::Mat): the same picture of the mat as above.
+            static struct { signature_fx::Mat mat; ImTextureID cloth; float dt; int which; float (*seen)(float, float); } s_live;
+            {
+                int cw = 0, ch = 0;
+                s_live.mat = live_mat; s_live.dt = wdt;
+                s_live.cloth = textures::GetUIScaled(persp3d ? "field/3D_duel_field_blank" : "field/duel_field_blank", (int)(mat_h + 0.5f), &cw, &ch);
+            }
             for (size_t li = 0; li < fl.size() && n < 4; ++li) {
                 int aw = 0, ah = 0; ImVec2 uv0, uv1;
+                if (const int scene = signature_fx::MatFor(fl[li].code); scene && s_live.cloth) {
+                    if (fl[li].in < 1.0f) signature_fx::Warm(scene);      // before Ready, which would load it in the middle of this frame
+                    const int ready = signature_fx::Ready(scene);
+                    if (ready == 0) { if ((int)li == top && fl[li].in < 1.0f) fl[li].in = 0.0f; continue; }
+                    if (ready == 1) {
+                        const bool own = fl[li].owner == me;
+                        const float zx = (own ? 0.0850f : 0.8350f) + ZNW_ * 0.5f, zy = (own ? 0.6296f : 0.2247f) + ZNH_ * 0.5f;
+                        s_live.which = scene;
+                        sh[n++] = { 0, uv0, uv1, ImVec2((zx - 0.05f) / 0.90f, (zy - 0.045f) / 0.91f), fl[li].in, fl[li].out, 0u, [](ImDrawList* to, float (*seen)(float, float)) {
+                            s_live.seen = seen;
+                            s_live.mat.seen = [](float nx, float ny) { return s_live.seen((nx - 0.05f) / 0.90f, (ny - 0.045f) / 0.91f); };
+                            signature_fx::OnMat(s_live.which, to, s_live.mat, s_live.cloth, s_live.dt);
+                        } };
+                        continue;
+                    }
+                }
                 const ImTextureID art = textures::GetFieldArt(fl[li].code, &aw, &ah, &uv0, &uv1);
                 if (!art || aw <= 0 || ah <= 0) { if ((int)li == top && fl[li].in < 1.0f) fl[li].in = 0.0f; continue; }     // still loading: it has not started
                 // Cover the flat mat's own shape with it, cut about its centre.
@@ -17180,7 +17209,7 @@ void ScreenDuel::Render(App& app) {
         const uint32_t oid = engine::OwnCutinId();
         if (oid != own_seen_id_) {
             own_seen_id_ = oid;
-            if (oid != 0 && cut_own) { const engine::OwnCutin c = engine::LastOwnCutin(); signature_fx::Warm(own_which_ = c.which); own_cutin_on_ = true; own_cutin_t_ = -c.lead; own_wait_ = 0.0f; }
+            if (oid != 0 && cut_own) { const engine::OwnCutin c = engine::LastOwnCutin(); signature_fx::Warm(own_which_ = c.which); own_cutin_on_ = true; own_rises_ = signature_fx::Rises(c.which); own_cutin_t_ = -c.lead; own_wait_ = 0.0f; }
         }
     }
     // Dev: KAIDAN_DEV_FIRE_CUTIN="kind,seconds" starts that cut-in (aeternum, binghoul, ritual,
@@ -17199,7 +17228,7 @@ void ScreenDuel::Render(App& app) {
                     s_fired = nextEffect == 5;
                 } else s_fired = true;
                 cutin_fx::Warm();
-                if (const int own = signature_fx::Named(k.c_str())) { signature_fx::Warm(own_which_ = own); own_cutin_on_ = true; own_cutin_t_ = own_wait_ = 0.0f; }
+                if (const int own = signature_fx::Named(k.c_str())) { signature_fx::Warm(own_which_ = own); own_cutin_on_ = true; own_rises_ = signature_fx::Rises(own); own_cutin_t_ = own_wait_ = 0.0f; }
                 if (k == "ritual")  ritual_cutin_t_ = 0.0f;
                 if (k == "fusion")  fusion_cutin_t_ = 0.0f;
                 if (k == "xyz")     xyz_cutin_t_ = 0.0f;

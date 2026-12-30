@@ -41,6 +41,8 @@ struct RepoConfig {
 // Reads repositories/sync.cfg. Missing file or unreadable lines are skipped
 // silently (this is a best-effort convenience feature, not a hard requirement).
 std::vector<RepoConfig> LoadConfig();
+// Its name as the player sees it.
+std::string DisplayName(const RepoConfig& rc);
 
 // Adds a repo to repositories/sync.cfg (creating it if needed) and re-saves.
 // Returns false if a repo with the same owner+repo already exists (no dupes).
@@ -94,7 +96,7 @@ bool TakeReloadRequest();
 // no sync has finished yet).
 
 // One card a sync brought or changed, and what about it.
-enum : uint8_t { kCardNew = 1, kCardText = 2, kCardStats = 4, kCardEffect = 8, kCardArt = 16 };
+enum : uint8_t { kCardNew = 1, kCardText = 2, kCardStats = 4, kCardEffect = 8, kCardArt = 16, kCardCutIn = 32 };      // kCardCutIn: a cut-in of its own it did not have before
 // was / now: the card as the database had it before and has it since, when that differs:
 // name \x1f type,atk,def,level,race,attribute,setcode \x1f text (the numbers as stored).
 struct CardChange { uint32_t id = 0; uint8_t what = 0; std::string name, was, now; };

@@ -4,7 +4,7 @@
 
 namespace kaidan::signature_fx::angramalog {
 constexpr const char* kPicture = "cut-ins/angramalog";
-constexpr float kEnd = 3.70f;
+constexpr float kEnd = 2.84f;
 // Draws it `t` seconds in, centred on the board (screen pixels); returns how far it darkens the duel.
 float Draw(ImDrawList* dl, ImTextureID pic, float t, float board_x, float board_y);
 }

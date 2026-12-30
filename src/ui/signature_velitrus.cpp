@@ -15,7 +15,7 @@ constexpr float kPi = 3.14159265f;
 constexpr float kClaws = 0.98f;                        // his claws open, and the sparks light
 constexpr float kDraw = 1.42f, kApex = 1.76f;          // he draws himself in, and throws his arms out
 constexpr float kFling = 0.26f;                        // how long that takes
-constexpr float kLeave = 3.16f;                        // he goes
+constexpr float kLeave = 2.48f;                        // he goes
 constexpr float kMiddle = 985.0f;                      // of him, wings and fires and all: it stands on the middle of the mat
 
 struct V2 { float x, y; };

@@ -14,7 +14,7 @@ namespace {
 constexpr float kPi = 3.14159265f;
 constexpr float kWake = 0.30f;                         // the first of the fire
 constexpr float kApex = 1.95f;                         // where it burns highest
-constexpr float kLeave = 3.20f;                        // she goes
+constexpr float kLeave = 2.70f;                        // she goes
 constexpr float kMiddle = 1222.0f;                     // of her: it stands on the middle of the mat
 
 struct V2 { float x, y; };

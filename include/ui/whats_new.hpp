@@ -6,9 +6,10 @@
 //     or restart for, the version just installed, and the cards the last sync
 //     brought down, fanned out. Each has More Info; the last two can be closed;
 //   * the Recent Updates window it opens: every version's changes, and every
-//     card repository update with the cards that are new or changed.
+//     card repository update with the cards that are new, changed or have a new cut-in.
 //
-// Card updates are kept in configs/updates.log, newest last.
+// Card updates are kept in configs/updates.log, newest last. The cut-ins a player has
+// already been told of are in configs/cut-ins.seen.
 // ─────────────────────────────────────────────────────────────────────────────
 #include "imgui.h"
 #include <vector>
@@ -19,6 +20,8 @@ namespace kaidan::ui::whats_new {
 
 // Once, after prefs::Init(): notices that the game has been updated since it last ran.
 void Init();
+// Once, after signature_fx::LoadRules() and the cards are loaded: keeps the cut-ins the game or a sync has brought since it last ran.
+void InitCutIns();
 // A finished card sync, on the main thread. Keeps what it changed.
 void OnSync(const std::vector<net::repo_sync::SyncStats>& results);
 

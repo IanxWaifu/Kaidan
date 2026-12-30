@@ -13,7 +13,7 @@ using namespace pen;
 
 constexpr float kShine = 1.30f;                        // the ring lights up
 constexpr float kGrasp = 2.12f;                        // lightning goes into her hand
-constexpr float kLeave = 3.30f;                        // the ring closes
+constexpr float kLeave = 2.72f;                        // the ring closes
 constexpr V2 kRing{ 850, 640 };                        // its middle, behind her head and shoulders
 constexpr float kRadius = 575.0f;
 constexpr V2 kHand{ 425, 1075 };                       // her palm
@@ -330,8 +330,8 @@ float Draw(ImDrawList* dl, ImTextureID pic, float t, float bx, float /*by*/) {
         const float k = sm(0.15f, 0.70f, out) * (1.0f - sm(0.72f, 1.0f, out));
         p.sprite(pRound, mid, 760 * (1.0f - 0.7f * shut), 760 * (1.0f - 0.7f * shut), 0, kRose, 0.65f * k);
         p.sprite(pRound, mid, 330 * (1.0f - 0.5f * shut), 330 * (1.0f - 0.5f * shut), 0, kPale, 0.95f * k);
-        Strike(p, mid, { mid.x - 620, mid.y - 170 }, t - kLeave - 0.62f, 0.30f, 701, 0.80f, 0.9f, 0.14f, 2);
-        Strike(p, mid, { mid.x + 640, mid.y + 120 }, t - kLeave - 0.66f, 0.28f, 719, 0.80f, 0.9f, 0.14f, 2);
+        Strike(p, mid, { mid.x - 620, mid.y - 170 }, t - kLeave - 0.32f, 0.30f, 701, 0.80f, 0.9f, 0.14f, 2);
+        Strike(p, mid, { mid.x + 640, mid.y + 120 }, t - kLeave - 0.36f, 0.28f, 719, 0.80f, 0.9f, 0.14f, 2);
     }
     dl->PopTexture();
     return dim;

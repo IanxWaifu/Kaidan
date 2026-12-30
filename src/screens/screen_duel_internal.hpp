@@ -296,7 +296,9 @@ namespace dfx {
     // from there once nothing takes its place.
     static constexpr int kSheetU = 150, kSheetV = 120, kSheetN = (kSheetU + 1) * (kSheetV + 1);
     static constexpr float kSheetIn = 1.05f, kSheetOut = 1.20f;
-    struct Sheet { ImTextureID art; ImVec2 uv0, uv1, from; float in, out; uint32_t seed; };        // from: the card, across and down the grid (0..1); in, out: 0..1
+    // scene: draws this one itself, a moving scene instead of the still `art`; it asks `seen` how much of it is
+    // there at a point of the sheet (0..1 across and down).
+    struct Sheet { ImTextureID art; ImVec2 uv0, uv1, from; float in, out; uint32_t seed; void (*scene)(ImDrawList* dl, float (*seen)(float u, float v)) = nullptr; };        // from: the card, across and down the grid (0..1); in, out: 0..1
     void DrawSheets(ImDrawList* dl, const Sheet* s, int n, const ImVec2* at, const float* edge, float strength);     // the lowest first; edge: how strong each point is
     // Advance and draw the ghosts and the tears. Once per frame, over the piles.
     void DrawExits(ImDrawList* dl, float dt);

@@ -16,7 +16,7 @@ constexpr float kOpen = 0.30f;                         // the hole: a point
 constexpr float kLight = 0.54f, kNext = 0.105f;        // the first crystal lights, and each after it
 constexpr float kDraw = 1.36f, kApex = 1.70f;          // he draws himself in, and throws his arms out
 constexpr float kFling = 0.28f;                        // how long that takes
-constexpr float kLeave = 3.12f;                        // he goes
+constexpr float kLeave = 2.44f;                        // he goes
 constexpr float kMiddle = 1066.0f;                     // of him, cloth and staff and all: it stands on the middle of the mat
 
 struct V2 { float x, y; };

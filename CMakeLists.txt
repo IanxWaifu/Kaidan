@@ -215,6 +215,42 @@ add_executable(kaidan-client WIN32
     src/ui/signature_plagrixva.cpp
     src/ui/signature_belial.cpp
     src/ui/signature_astaroth.cpp
+    src/ui/signature_grimalsveil.cpp
+    src/ui/signature_nihilazanthis.cpp
+    src/ui/signature_divineeye.cpp
+    src/ui/signature_akumanohinoo.cpp
+    src/ui/signature_naturanthis.cpp
+    src/ui/signature_sibylonetter.cpp
+    src/ui/signature_draganthis.cpp
+    src/ui/signature_hakkai.cpp
+    src/ui/signature_wraithlord.cpp
+    src/ui/signature_ledger.cpp
+    src/ui/signature_tennohinojoo.cpp
+    src/ui/signature_crux.cpp
+    src/ui/signature_castigation.cpp
+    src/ui/signature_conduit.cpp
+    src/ui/signature_verdantine.cpp
+    src/ui/signature_castigationalt.cpp
+    src/ui/signature_liasboar.cpp
+    src/ui/signature_armanent.cpp
+    src/ui/signature_zorgaalt.cpp
+    src/ui/signature_kokuka.cpp
+    src/ui/signature_entrophyra.cpp
+    src/ui/signature_temporis.cpp
+    src/ui/signature_anomalith.cpp
+    src/ui/signature_gaiaranthis.cpp
+    src/ui/signature_garupegrim.cpp
+    src/ui/signature_yosai.cpp
+    src/ui/signature_phases.cpp
+    src/ui/signature_gilgamesh.cpp
+    src/ui/signature_miasma.cpp
+    src/ui/signature_andrometeor.cpp
+    src/ui/signature_crystalgon.cpp
+    src/ui/signature_finalwill.cpp
+    src/ui/signature_tetraannexed.cpp
+    src/ui/signature_library.cpp
+    src/ui/signature_voldragocyene.cpp
+    src/ui/signature_amalgamation.cpp
     src/ui/signature_rules.cpp
     src/ui/skin.cpp
     src/ui/rps.cpp

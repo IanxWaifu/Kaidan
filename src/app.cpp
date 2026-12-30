@@ -1217,6 +1217,7 @@ bool App::Init() {
 
     // The screens (and everything after) may read cards and strings.
     if (db_loader.joinable()) db_loader.join();
+    ui::whats_new::InitCutIns();
     lap("wait for cards + strings");
 
     // ── Screens ───────────────────────────────────────────────────────────────

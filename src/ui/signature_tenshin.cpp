@@ -14,7 +14,7 @@ using namespace pen;
 
 constexpr float kLand = 1.55f;                         // the feather is in her hand, and the mist opens
 constexpr float kFree = 2.62f;                         // the flame leaves it
-constexpr float kLeave = 3.98f;                        // the light takes her
+constexpr float kLeave = 3.16f;                        // the light takes her
 constexpr V2 kHand{ 1862, 1478 }, kHeart{ 1290, 1240 };
 constexpr Tint kWhite{ 1, 1, 1 };
 

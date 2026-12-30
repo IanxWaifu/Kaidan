@@ -5978,11 +5978,24 @@ void DrawSheets(ImDrawList* dl, const Sheet* s, int n, const ImVec2* at, const f
     const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
     zonefx::Additive(dl, true);
     for (int l = 0; l < n; ++l) {
-        if (!s[l].art) continue;
+        if (!s[l].art && !s[l].scene) continue;
         const bool in = s[l].in < 1.0f, out = s[l].out > 0.0f;
         // Light adds up, so each gives way by as much as those over it have come over it.
-        auto left = [&](int k) { float a = 1.0f; for (int o = l + 1; o < n; ++o) if (s[o].art) a *= 1.0f - (s[o].in < 1.0f || s[o].out > 0.0f ? cover[o][k] : 1.0f); return a; };
+        auto left = [&](int k) { float a = 1.0f; for (int o = l + 1; o < n; ++o) if (s[o].art || s[o].scene) a *= 1.0f - (s[o].in < 1.0f || s[o].out > 0.0f ? cover[o][k] : 1.0f); return a; };
         const float wane = in ? 1.0f - s[l].in * s[l].in * s[l].in : 0.0f;
+        if (s[l].scene) {
+            static float there[kSheetN];
+            for (int k = 0; k < kSheetN; ++k) there[k] = edge[k] * left(k) * (in || out ? cover[l][k] : 1.0f);
+            zonefx::Additive(dl, false);
+            s[l].scene(dl, [](float u, float v) {
+                if (u <= 0.0f || v <= 0.0f || u >= 1.0f || v >= 1.0f) return 0.0f;
+                const float x = u * NU, y = v * NV;
+                const int i = std::min((int)x, NU - 1), j = std::min((int)y, NV - 1);
+                const float fx = x - i, fy = y - j, *a = there + j * W + i;
+                return (a[0] * (1.0f - fx) + a[1] * fx) * (1.0f - fy) + (a[W] * (1.0f - fx) + a[W + 1] * fx) * fy;
+            });
+            zonefx::Additive(dl, true);
+        } else {
         dl->PushTexture(s[l].art);
         grid([&](int k, float u, float v) {
             float a = strength * left(k) * (in || out ? cover[l][k] : 1.0f);
@@ -5991,6 +6004,7 @@ void DrawSheets(ImDrawList* dl, const Sheet* s, int n, const ImVec2* at, const f
             dl->PrimWriteVtx(at[k], ImVec2(s[l].uv0.x + (s[l].uv1.x - s[l].uv0.x) * u, s[l].uv0.y + (s[l].uv1.y - s[l].uv0.y) * v), IM_COL32(255, 255, 255, (int)(255.0f * std::min(1.0f, a * edge[k]))));
         }, false, in || out ? front[l] : nullptr);
         dl->PopTexture();
+        }
         if (!in && !out) continue;
         const float k0 = std::min(1.0f, strength / 0.70f);
         grid([&](int k, float, float) {
